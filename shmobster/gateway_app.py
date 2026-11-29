@@ -1293,8 +1293,28 @@ def _taken(mid):
 _TURNS = {}
 
 
+# A message that ends in an ellipsis is how a streaming sender's placeholder looks:
+# its full text is edited in a few seconds later (#455; 2-4s seen). Its turn waits
+# this long first, so an edit inside the hold folds into it (the waiting-turn
+# branch of _edited) and the message gets one answer, to its settled text. Only
+# that shape waits, from any sender; any other message starts at once. An edit
+# after the hold is a follow-up, as before (#404).
+_SETTLE = 6.0
+_PLACEHOLDER = re.compile(r"(…|\.\.\.)\s*$")
+
+
+def _placeholder(data):
+    """Whether the message's own text ends like a streaming placeholder."""
+    retval = not data.get("edit_event") and bool(_PLACEHOLDER.search(_text(data, names=False, files=False)))
+    return retval
+
+
 def _run_turn(mid, started):
     """Run the message's waiting turn, then whatever was queued behind it, in order."""
+    with _EDIT_LOCK:
+        hold = _placeholder(_TURNS[mid]["next"])
+    if hold:                              # outside the lock, so the edit can get in
+        time.sleep(_SETTLE)
     while True:
         with _EDIT_LOCK:
             entry = _TURNS[mid]

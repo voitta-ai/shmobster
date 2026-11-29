@@ -30,6 +30,9 @@ oauth_config:
       - mpim:history
       - reactions:write
       - files:read
+      # The channels the bot is in, for the upgrade announcement: public, private.
+      - channels:read
+      - groups:read
 settings:
   socket_mode_enabled: true
   # Approve/Deny buttons on parked commands (#50). Over Socket Mode this needs

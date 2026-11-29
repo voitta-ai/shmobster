@@ -681,23 +681,53 @@ def main():
         logging.info("skills: %d indexed from %d path(s)", count, len(config.SKILL_PATHS))
         for name, path in skills.shadowed():
             logging.info("skills: %s at %s shadowed by a higher-precedence path", name, path)
-    # Probe every configured channel once at startup (#93, follow-up to #89):
-    # a stale id or a channel the bot was never invited to otherwise surfaces
-    # only when a post fails, deep in a turn. conversations.history is the
-    # probe because nothing here holds channels:read (see README, Slack
-    # scopes): channel_not_found from it means NOT A MEMBER (or a dead id),
-    # not a bad token -- fix with /invite, or correct the id in the config.
-    for _ch in config.CHANNELS:
+    # Where this agent works: the channels the bot is a member of, read from
+    # Slack (users.conversations, channels:read + groups:read), so a channel it
+    # was invited to gets the upgrade notice without being listed anywhere.
+    # None when Slack will not say (a token without those scopes): then the
+    # listed slack.channels stand in, as before.
+    def _member_channels():
+        found, cursor = set(), None
         try:
-            app.client.conversations_history(channel=_ch, limit=1)
+            while True:
+                resp = app.client.users_conversations(
+                    types="public_channel,private_channel", exclude_archived=True,
+                    limit=200, cursor=cursor)
+                found.update(c["id"] for c in resp.get("channels") or [] if c.get("id"))
+                cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+                if not cursor:
+                    break
         except Exception as exc:
             _err = getattr(exc, "response", {})
             _err = _err.get("error", "") if hasattr(_err, "get") else ""
-            logging.warning(
-                "channel %s (%s) does not resolve at startup: %s -- "
-                "channel_not_found means the bot is not a member (or the id is "
-                "stale); /invite it there or fix slack.channels",
-                config.CHANNEL_NAMES.get(_ch, _ch), _ch, _err or exc)
+            logging.warning("announce: cannot list the channels this bot is in (%s); "
+                            "announcing to slack.channels instead -- add channels:read "
+                            "and groups:read to the Slack app", _err or type(exc).__name__)
+            return None
+        return found
+
+    _members = _member_channels()
+    if _members is not None:
+        logging.info("slack: a member of %d channel(s)", len(_members))
+        for _ch in sorted(config.CHANNELS - _members):
+            logging.warning("channel %s (%s) is in slack.channels but the bot is not a member "
+                            "(or the id is stale); /invite it there or fix slack.channels",
+                            config.CHANNEL_NAMES.get(_ch, _ch), _ch)
+    else:
+        # Probe every listed channel once at startup (#93, follow-up to #89):
+        # conversations.history works without channels:read; channel_not_found
+        # from it means NOT A MEMBER (or a dead id), not a bad token.
+        for _ch in config.CHANNELS:
+            try:
+                app.client.conversations_history(channel=_ch, limit=1)
+            except Exception as exc:
+                _err = getattr(exc, "response", {})
+                _err = _err.get("error", "") if hasattr(_err, "get") else ""
+                logging.warning(
+                    "channel %s (%s) does not resolve at startup: %s -- "
+                    "channel_not_found means the bot is not a member (or the id is "
+                    "stale); /invite it there or fix slack.channels",
+                    config.CHANNEL_NAMES.get(_ch, _ch), _ch, _err or exc)
     # Say so in the channels when this instance came back on a new version (#77).
     # Ingest-agnostic: announce knows only how to call post(text).
     #
@@ -715,7 +745,7 @@ def main():
     # comparison and the state file and knows only post(text).
     def _post(text):
         delivered = 0
-        for channel in config.CHANNELS:
+        for channel in sorted(_members if _members is not None else config.CHANNELS):
             try:
                 app.client.chat_postMessage(channel=channel, **_reply_payload(text))   # Markdown (#397)
                 delivered += 1

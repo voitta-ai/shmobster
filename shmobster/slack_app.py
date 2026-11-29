@@ -5,6 +5,7 @@ Works with a fresh app (from deploy/slack-app-manifest.yaml) or the existing
 @Shmobster bot's tokens -- same code; only .env differs."""
 import logging
 import os
+import re
 import threading
 
 from slack_bolt import App
@@ -563,6 +564,11 @@ def _turn(event, say, client, logger):
     parts, notes = attachments.to_parts(
         event.get("files"), save_under=save_under, no_save=no_save)
     text = event.get("text", "")
+    # Only <@...>/<!here> and the agent's name, nothing attached: it asks
+    # nothing, and gets the same note as on the gateway (#453).
+    if not event.get("files") and handler.addressed_only(
+            re.sub(r"<[@!][^>]*>", " ", text), [n for n in (config.AGENT_LABEL,) if n]):
+        text = handler.BARE_ADDRESS + "\n" + text
     if notes:
         text += "\n\n[attachments I could not read: " + "; ".join(notes) + "]"
     # A bot's post carries the bot user's id in `user`. Passed on, it reads as

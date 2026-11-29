@@ -339,6 +339,12 @@ class GatewaySurface(Surface):
             "nothing else: tables and headings arrive as plain lines, so keep answers "
             "short and plainly laid out. There are no Slack tools here."
         )
+        agents = _account_agents(channel)
+        if agents is not None:
+            me = config.AGENT_LABEL or "you"
+            others = [a for a in agents if a != config.GATEWAY_CONSUMER]
+            retval += (f" Here this account serves you ({me})"
+                       + (" and " + ", ".join(others) if others else " and no other agent") + ".")
         if _image_root(channel)[0]:
             retval += (" You can send an image you made (PNG, JPEG, GIF or WebP, up to "
                        f"{attachments._MAX_BYTES // (1024 * 1024)} MB, saved inside your working "
@@ -358,7 +364,10 @@ class GatewaySurface(Surface):
         account = f" (its profile name is {config.GATEWAY_ACCOUNT_NAME})" if config.GATEWAY_ACCOUNT_NAME else ""
         me = config.AGENT_LABEL or "you"
         retval = (
-            f"On {self.medium.title()} you share one account with other agents{account}. People "
+            f"On {self.medium.title()} you speak through an account{account} that more than one "
+            "agent may use; the agents it serves in this conversation are named with where you "
+            "are, when the gateway says. Those share the account but are separate agents, not "
+            "instances of you; any other agent in a group is on an account of its own. People "
             f"reach you by @mentioning the account (you see that as @{me}), by saying your name, "
             "or by quoting one of your messages; the gateway hands you only the messages "
             f"addressed to you, so a message you are reading is for you. Your replies there are "
@@ -615,6 +624,24 @@ def send_image(channel, path, caption=""):
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
     retval = f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation"
+    return retval
+
+
+def _account_agents(channel):
+    """The agents this account serves in a listed conversation (its `consumers`
+    in the gateway's conversations map), or None when that is not known: a DM,
+    a conversation every consumer serves, or a gateway that could not say."""
+    medium, _, label = str(channel or "").partition(":")
+    if not label or label.startswith("id:"):
+        return None
+    try:
+        body = _call("GET", "/v1/conversations", timeout=5)
+    except Exception as exc:  # noqa: BLE001 -- the line is left out, the turn goes on
+        logging.warning("gateway: could not list conversations for %s (%s)", channel, type(exc).__name__)
+        return None
+    hit = next((c for c in body.get("conversations") or []
+                if c.get("channel") == medium and c.get("label") == label), None)
+    retval = list(hit["consumers"]) if hit and hit.get("consumers") else None
     return retval
 
 
@@ -883,17 +910,19 @@ def _mentioned(text, mentions, channel=None):
     """Signal puts each @mention on one U+FFFC. A mention of this account reads as
     @<agent label> -- the account's profile name is shared by every agent on it, and
     the model knows itself by its label -- and anyone else by the name _name gives
-    them in this conversation (@someone when there is no conversation to ask)."""
+    them in this conversation, or by their stable handle when there is no
+    conversation to ask (#453: "@someone" read as nobody in particular, and the
+    model filled the gap). @someone only for a mention that names no one."""
     units = text.encode("utf-16-le")
     valid = [m for m in mentions if isinstance(m, dict) and type(m.get("start")) is int and m["start"] >= 0]
     for m in sorted(valid, key=lambda m: m["start"], reverse=True):
         at = m["start"]
         if units[2 * at:2 * at + 2] != _MARK.encode("utf-16-le"):
             continue
-        if m.get("self"):
+        if m.get("self") or (m.get("id") and (_member(channel, m["id"]) or {}).get("self")):
             name = f"@{config.AGENT_LABEL or 'me'}"
         else:
-            name = f"@{_name(channel, m.get('id'))}" if channel and m.get("id") else "@someone"
+            name = f"@{_name(channel, m['id'])}" if m.get("id") else "@someone"
         units = units[:2 * at] + name.encode("utf-16-le") + units[2 * at + 2:]
     retval = units.decode("utf-16-le").replace(_MARK, "@someone")
     return retval
@@ -906,13 +935,15 @@ def _text(data, channel=None, names=True, files=True):
     off, other file parts are left to the caller, which reads them (#413);
     otherwise they are named as sent then and not attached now, which is what
     history can truthfully say (#456)."""
-    if channel is None and names and data.get("conversation"):
+    if channel is None and names and (data.get("conversation") or data.get("conversation_id")):
         channel = channel_of(data)
     pieces, unread = [], []
     mentions = data.get("mentions") or []
     for p in data.get("parts") or []:
         if p.get("type") == "text":
-            pieces.append(_mentioned(p.get("text", ""), mentions, channel))
+            # A person's message carries its mentions beside the parts; a tool
+            # post and this account's own messages carry them in the part (#453).
+            pieces.append(_mentioned(p.get("text", ""), p.get("mentions") or mentions, channel))
             mentions = []                         # offsets are into the message's one text part
         elif p.get("transcript"):
             pieces.append(f"[voice note] {p['transcript']}")
@@ -945,8 +976,8 @@ def _history(conversation_id, current, medium="signal", channel=None):
             mine = consumer == config.GATEWAY_CONSUMER
             if mine:
                 who, text = f"{config.AGENT_LABEL or 'me'} (me)", unsigned(text)
-            elif consumer:
-                who = f"{consumer} (another agent)"
+            elif consumer:                # same account, a different agent (#453: not "another instance")
+                who = f"{consumer} (another agent on this account)"
             else:                         # the gateway's own reply, e.g. to /help
                 who = "the gateway (this account's notice, not an agent)"
             if mine and _MIRRORED in text:
@@ -956,7 +987,8 @@ def _history(conversation_id, current, medium="signal", channel=None):
             # name the sender chose (#336 review)
             user = f"{medium}:{sender.get('id')}"
             who = (_name(channel, sender.get("id")) if channel else identity.handle(user))
-            who += " (another agent)" if channel and (_member(channel, sender.get("id")) or {}).get("agent") else ""
+            who += (" (another agent, on its own account)"
+                    if channel and (_member(channel, sender.get("id")) or {}).get("agent") else "")
             who += " (trusted)" if admin_tools.is_trusted(user) else ""
         if text:
             lines.append(f"[{who}] {text}")
@@ -1038,6 +1070,20 @@ def _approval(data):
     return retval
 
 
+def _bare(data):
+    """Whether the message only addresses the agent (#453): text that is nothing
+    but mentions (anyone's) and this agent's name, with no file, no quote or
+    reply, and not an edit or a tool post. Read from the raw parts, before any
+    mention is turned into a name."""
+    parts = data.get("parts") or []
+    if (data.get("reply_to") or data.get("edit_event") or _tool(data)
+            or not parts or any(p.get("type") != "text" for p in parts)):
+        return False
+    raw = " ".join(p.get("text", "") for p in parts).replace(_MARK, " ")
+    retval = handler.addressed_only(raw, [n for n in (config.AGENT_LABEL, config.GATEWAY_CONSUMER) if n])
+    return retval
+
+
 def _turn(data):
     channel = channel_of(data)
     medium = data.get("channel", "gateway")
@@ -1070,7 +1116,8 @@ def _turn(data):
         pass
     context = _history(data["conversation_id"], data["message_id"], channel=channel)
     try:
-        reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=_THREAD,
+        asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
+        reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=_THREAD,
                                user_id=user, surface=surface, attachments=parts)
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])

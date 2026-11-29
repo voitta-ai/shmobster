@@ -6,6 +6,7 @@ Per-channel policy (Iter 2) and multi-user (Iter 4) layer on top."""
 import datetime
 import json
 import logging
+import re
 
 from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, policy as policy_mod, projectdocs, redact, skills, slack_tools, spine, tools, trajectory
 from .surface import Surface
@@ -32,6 +33,26 @@ def failure_line(exc):
         return ("\u26a0\ufe0f No language model is available right now, so I could not "
                 "answer. Please try again in a few minutes; the details are in my log.")
     return "\u26a0\ufe0f Something went wrong and I could not finish this. The details are in my log."
+
+
+# The note a message that only addresses the agent gets (#453), decided by the
+# ingest before the model is called, never by the model. Observed without it:
+# "<agent> @<other agent>" made the agent dig a two-hour-old question out of the
+# history, put it to the other agent, and tell the room the sender had asked.
+BARE_ADDRESS = ("[This message only addresses you -- names and mentions, no request, no file. "
+                "Answer its sender, not anyone it names, with one short line asking what they "
+                "need. Do not take up anything from earlier in the conversation, run nothing, "
+                "mention no one, and do not say anyone asked for or meant anything.]")
+
+
+def addressed_only(text, names=()):
+    """Whether `text` asks nothing once the names it addressed are taken out:
+    no letter or digit left, only spaces and punctuation. The ingest removes
+    its own mention markup first."""
+    for n in names:
+        text = re.sub(rf"@?(?<!\w){re.escape(n)}(?!\w)", " ", text, flags=re.IGNORECASE)
+    retval = not re.search(r"[^\W_]", text)
+    return retval
 
 
 def _system_prompt():

@@ -642,18 +642,19 @@ def _account_agents(channel):
     if not label or label.startswith("id:"):
         return None
     now = time.time()
-    with _LOCK:
+    with _LOCK:                          # check and claim together: one refresh at a time
         at, convs = _CONV_MAP
-    if now - at >= (_CONV_TTL if convs is not None else _CONV_FAIL_TTL):
-        with _LOCK:
-            _CONV_MAP[0] = now           # claimed: concurrent turns use the old value meanwhile
+        mine = now - at >= (_CONV_TTL if convs is not None else _CONV_FAIL_TTL)
+        if mine:
+            _CONV_MAP[0] = now           # concurrent turns use the old value meanwhile
+    if mine:
         try:
             convs = _call("GET", "/v1/conversations", timeout=5).get("conversations") or []
         except Exception as exc:  # noqa: BLE001 -- the line is left out, the turn goes on
             logging.warning("gateway: could not list conversations (%s)", type(exc).__name__)
             convs = None
         with _LOCK:
-            _CONV_MAP[:] = [now, convs]
+            _CONV_MAP[:] = [now, convs]  # only the claimant publishes
     hit = next((c for c in convs or [] if c.get("channel") == medium and c.get("label") == label), None)
     retval = list(hit["consumers"]) if hit and hit.get("consumers") else None
     return retval

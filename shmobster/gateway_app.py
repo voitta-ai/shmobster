@@ -640,7 +640,8 @@ def _text(data, channel=None, names=True, files=True):
     `channel` names other people's mentions; an event carries its own. With
     `names` off (the poll thread's parsing) nobody is looked up. With `files`
     off, other file parts are left to the caller, which reads them (#413);
-    otherwise they are named as unread, which is right for history."""
+    otherwise they are named as sent then and not attached now, which is what
+    history can truthfully say (#456)."""
     if channel is None and names and data.get("conversation"):
         channel = channel_of(data)
     pieces, unread = [], []
@@ -655,7 +656,7 @@ def _text(data, channel=None, names=True, files=True):
             unread.append(p.get("filename") or p.get("content_type") or "a file")
     retval = "\n".join(pieces).strip()
     if unread:
-        retval += "\n\n[attachments I could not read: " + "; ".join(unread) + "]"
+        retval += "\n\n" + attachments.EARLIER_FILE + "; ".join(unread) + "]"
     return retval
 
 
@@ -667,7 +668,7 @@ def _history(conversation_id, current, medium="signal", channel=None):
         msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}").get("messages", [])
     except Exception:  # noqa: BLE001
         return None
-    lines = []
+    lines, sent_files = [], False
     for m in msgs:
         if m.get("message_id") == current:
             continue
@@ -695,7 +696,11 @@ def _history(conversation_id, current, medium="signal", channel=None):
             who += " (trusted)" if admin_tools.is_trusted(user) else ""
         if text:
             lines.append(f"[{who}] {text}")
+        sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
+                                       for p in m.get("parts") or [])
     retval = "\n".join(lines) or None
+    if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
+        retval += "\n\n" + attachments.EARLIER_FILES
     return retval
 
 

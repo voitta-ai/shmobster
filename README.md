@@ -279,7 +279,8 @@ name and, ideally, a dedicated test channel to avoid cross-talk.
    (`xapp-...`) into `slack.app_token`.
 5. In Slack, invite the bot: `/invite @<app name>` in your test channel.
 6. Get the channel ID: right-click the channel -> **Copy link** and take the
-   `C...` segment. Put `{ "name": "...", "id": "C..." }` into `slack.channels`.
+   `C...` segment. Optionally put `{ "name": "...", "id": "C..." }` into
+   `slack.channels` (log labels; announcement fallback).
 7. Run (below) and mention `@<app name>` in that channel.
 
 > One app = one running process, and nothing else may connect with its app-level
@@ -318,6 +319,7 @@ Every bot scope the loop actually uses, all granted by
 | `message.im` event | receive direct messages, which are answered without a mention (#23) |
 | `reactions:write` | the `:eyes:` "on it" ack |
 | `files:read` | download image and text attachments on a mention (#68) |
+| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes |
 
 One the manifest deliberately leaves out:
 
@@ -326,12 +328,21 @@ One the manifest deliberately leaves out:
   fails and the label falls back to the bot handle, usually the same string.
   Set `agent.label` and you never need this scope.
 
-`channels:read` / `groups:read` are **not** needed -- nothing calls
-`conversations.info`. That has one consequence when debugging: you cannot use
-`conversations.info` to check whether the bot is in a channel. Call
-`conversations.history` instead and read the error -- `channel_not_found` there
-means **not a member**, not a bad token and not a bad channel ID. Fix it with
-`/invite @<app name>` in that channel.
+An app created before `channels:read` / `groups:read` were in the manifest
+must add them and **reinstall**: api.slack.com/apps -> the app -> **OAuth &
+Permissions** -> **Scopes** -> **Bot Token Scopes** -> **Add an OAuth Scope**
+-> `channels:read`, then again for `groups:read` -> **Reinstall to Workspace**
+(the banner at the top of the page) -> **Allow**. The bot token stays the same,
+so no config change and no restart is needed beyond the next boot, and the bot
+stays in its channels. To check what a token holds, read the `x-oauth-scopes`
+header of an `auth.test` call (never print the token). Until it has them the
+agent logs `announce: cannot list the channels this bot is in` at startup and
+announces to `slack.channels` instead.
+
+When debugging membership without those scopes, call `conversations.history`
+and read the error -- `channel_not_found` there means **not a member**, not a
+bad token and not a bad channel ID. Fix it with `/invite @<app name>` in that
+channel.
 
 #### What a live app actually holds
 
@@ -404,8 +415,11 @@ One JSON config, no `.env`. Copy the example and fill it in:
 
 - `slack.bot_token` / `slack.app_token` -- from your Slack app (see
   **Create the Slack app** above).
-- `slack.channels` -- list of `{name, id}` channels Shmobster responds in
-  (Iter 0: just m-and-a). `name` is for humans; `id` is what Slack matches.
+- `slack.channels` -- optional list of `{name, id}`. It does not decide where
+  the agent answers: it answers a mention in any channel it is a member of. The
+  upgrade announcement goes to every channel the bot is a member of (read from
+  Slack, see **Slack scopes**); this list is the fallback when the token cannot
+  list them, and `name` labels the channel in log lines.
 - `agent.label` -- name shown in the post marker `[agent: <label>]`. Leave empty
   (or omit) to auto-derive from the Slack app's display name on boot (#8), so the
   label matches whatever you named the app.

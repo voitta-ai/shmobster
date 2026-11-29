@@ -627,20 +627,34 @@ def send_image(channel, path, caption=""):
     return retval
 
 
+_CONV_MAP = [0.0, None]     # (fetched at, the gateway's conversations list or None)
+_CONV_TTL = 300
+_CONV_FAIL_TTL = 60          # a failed read is not retried on every turn
+
+
 def _account_agents(channel):
     """The agents this account serves in a listed conversation (its `consumers`
     in the gateway's conversations map), or None when that is not known: a DM,
-    a conversation every consumer serves, or a gateway that could not say."""
+    a conversation every consumer serves, or a gateway that could not say.
+    Cached, success and failure both, so a slow gateway costs a turn this read
+    at most once a minute rather than on every turn."""
     medium, _, label = str(channel or "").partition(":")
     if not label or label.startswith("id:"):
         return None
-    try:
-        body = _call("GET", "/v1/conversations", timeout=5)
-    except Exception as exc:  # noqa: BLE001 -- the line is left out, the turn goes on
-        logging.warning("gateway: could not list conversations for %s (%s)", channel, type(exc).__name__)
-        return None
-    hit = next((c for c in body.get("conversations") or []
-                if c.get("channel") == medium and c.get("label") == label), None)
+    now = time.time()
+    with _LOCK:
+        at, convs = _CONV_MAP
+    if now - at >= (_CONV_TTL if convs is not None else _CONV_FAIL_TTL):
+        with _LOCK:
+            _CONV_MAP[0] = now           # claimed: concurrent turns use the old value meanwhile
+        try:
+            convs = _call("GET", "/v1/conversations", timeout=5).get("conversations") or []
+        except Exception as exc:  # noqa: BLE001 -- the line is left out, the turn goes on
+            logging.warning("gateway: could not list conversations (%s)", type(exc).__name__)
+            convs = None
+        with _LOCK:
+            _CONV_MAP[:] = [now, convs]
+    hit = next((c for c in convs or [] if c.get("channel") == medium and c.get("label") == label), None)
     retval = list(hit["consumers"]) if hit and hit.get("consumers") else None
     return retval
 

@@ -121,13 +121,13 @@ IMAGES_NOT_SHOWN = ("## Attached images\nThe images attached to this message wer
 # because someone typed the mark.
 EARLIER_FILE = "[a file was sent with this message; it is not attached to this turn: "
 EARLIER_FILES = ("## Files sent earlier in this conversation\nA message above marked \"a "
-                 "file was sent with this message\" carried that file. If you answered "
-                 "that message, the file was given to you as input then. It is not "
-                 "attached again now; that is all the mark means, and it says nothing "
-                 "about whether you can read files like it. A reply of yours above that "
-                 "describes such a file is your reading of it from then, not an "
-                 "invention: do not disown it. If no reply of yours describes it, you "
-                 "have not seen it; say so, and ask for it to be sent again if it matters.")
+                 "file was sent with this message\" carried that file. It is not attached "
+                 "again now; that is all the mark means, and it says nothing about whether "
+                 "you can read files like it. If a reply of yours above describes the "
+                 "file, that is your reading of it from when it arrived, not an "
+                 "invention: do not disown it. If no reply of yours describes it, you have "
+                 "not seen it (it may not have been addressed to you, or could not be read "
+                 "then); say so, and ask for it to be sent again if it matters.")
 
 
 def _part(name, mime, blob):

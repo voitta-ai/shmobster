@@ -659,6 +659,7 @@ def _describe(channel, mid):
         f"Reach it: start a message with \"{me.lower()}\", mention this account, or quote one of its messages.",
         f"Here its GitHub repositories are: {repos}. It {asks}.",
         "A card names a request id; a trusted person replies `approve <id>` or `deny <id>`.",
+        "A \"Worth a skill?\" card names a proposal id; a trusted person asks it, in words, to open the PR or decline it.",
         "/help lists every agent on this account.",
     ]
     send(channel, redact.scrub("\n".join(lines)), reply_to=mid, key=f"reply:{mid}")

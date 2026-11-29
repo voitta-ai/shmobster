@@ -1097,7 +1097,8 @@ only the messages addressed to this one.
   signature the model writes itself is dropped.
 - **`/help`.** A shared gateway answers a bare `/help` with the agents on the account.
   `/help <label>` reaches the agent, which answers without the model: what it is, how to reach
-  it, and its GitHub repositories and whether it asks before changing anything there. No paths:
+  it, its GitHub repositories and whether it asks before changing anything there, and how a
+  trusted person answers an approval card or a skill proposal. No paths:
   anyone the gateway lets in can ask. Any other `/help ...` is a normal turn. Release announcements on Signal end with a line saying the same.
 - **Closed groups only.** shmobster serves a Signal group only while the gateway
   reports it closed: no group link, and only admins can add members. An open

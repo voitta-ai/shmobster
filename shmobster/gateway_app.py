@@ -483,7 +483,8 @@ def _agent_answers(channel, conversation_id, current):
     before the gateway kept it) counts as a person: it is older than anything
     the gateway can tell apart. The account's own posts (agents, the gateway,
     tooling) neither count nor end the run. A full window with no person in it
-    may have cut the run off, so it cannot be counted either: None."""
+    may have cut the run off, and a sender no longer in the group may have been
+    a person or an agent, so neither can be counted either: None."""
     try:
         q = urllib.parse.urlencode({"limit": _AGENT_RUN_HISTORY, "unaddressed": "true"})
         msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}", timeout=10).get("messages")
@@ -495,7 +496,7 @@ def _agent_answers(channel, conversation_id, current):
     with _ANSWERED_LOCK:
         answered = _answered()
     now = time.time()
-    retval = 0
+    retval, refetched = 0, False
     for m in reversed(msgs):
         if not isinstance(m, dict) or m.get("message_id") == current:
             continue
@@ -508,8 +509,17 @@ def _agent_answers(channel, conversation_id, current):
             continue                      # another agent, to no one: not answered here
         if sender.get("kind") in ("self", "tool"):
             continue
-        if not (_member(channel, sender.get("id")) or {}).get("agent"):
-            break                         # a person (or someone no longer in the group)
+        who = _member(channel, sender.get("id"))
+        if who is None and not refetched:   # joined since the cache was filled: ask again
+            refetched = True
+            members(channel, fresh=True)
+            who = _member(channel, sender.get("id"))
+        if who is None:
+            logging.warning("gateway: a sender in the history of %s is no longer in the group; "
+                            "the run cannot be counted", channel)
+            return None                   # a person or an agent, now gone: cannot tell which
+        if not who.get("agent"):
+            break                         # a person
         mid = m.get("message_id")
         t = answered.get(mid)
         if mid in _ADMITTED or (t is not None and now - t < _ANSWERED_TTL):

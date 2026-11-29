@@ -366,7 +366,7 @@ _LOCK = threading.Lock()
 _REFUSED = {}             # channel -> when the last refusal was posted there
 _REFUSE_EVERY = 3600
 _AGENT_RUN_MAX = 3       # answers to other agents since a person last spoke in the group
-_AGENT_RUN_HISTORY = 50   # how far back the guard looks for that person
+_AGENT_RUN_HISTORY = 200  # how far back the guard looks for that person (the gateway's most)
 _RUN_LOCK = threading.Lock()
 # Agent messages this process admitted, so two read at once both count; the saved
 # answered record (_took) only has them once their turns begin.
@@ -482,7 +482,8 @@ def _agent_answers(channel, conversation_id, current):
     person or an agent wrote them. An unaddressed row without that (recorded
     before the gateway kept it) counts as a person: it is older than anything
     the gateway can tell apart. The account's own posts (agents, the gateway,
-    tooling) neither count nor end the run."""
+    tooling) neither count nor end the run. A full window with no person in it
+    may have cut the run off, so it cannot be counted either: None."""
     try:
         q = urllib.parse.urlencode({"limit": _AGENT_RUN_HISTORY, "unaddressed": "true"})
         msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}", timeout=10).get("messages")
@@ -513,6 +514,13 @@ def _agent_answers(channel, conversation_id, current):
         t = answered.get(mid)
         if mid in _ADMITTED or (t is not None and now - t < _ANSWERED_TTL):
             retval += 1
+            if retval >= _AGENT_RUN_MAX:
+                break
+    else:
+        if len(msgs) >= _AGENT_RUN_HISTORY:
+            logging.warning("gateway: no person in the last %d messages of %s; the run cannot be counted",
+                            len(msgs), channel)
+            return None
     return retval
 
 
@@ -520,8 +528,8 @@ def _guard(fn, data, *args):
     """Run `fn(*args)` for a message, unless its group is open (refused, said at
     most hourly) or it comes from another agent that has had its run of answers
     since a person last spoke here (dropped, logged). The run is counted from
-    the gateway's history, and dropped when that cannot be read: a person is
-    never asked about the history, and an agent can ask again."""
+    the gateway's history, and dropped when it cannot be counted from it: a
+    person is never asked about the history, and an agent can ask again."""
     channel = channel_of(data)
     why = _closed(channel)
     if why is not None:
@@ -549,7 +557,7 @@ def _guard(fn, data, *args):
                 run = _agent_answers(channel, data.get("conversation_id"), mid)
                 if run is None or run >= _AGENT_RUN_MAX:
                     logging.warning("gateway: not answering another agent in %s: %s", channel,
-                                    "its history could not be read" if run is None
+                                    "its run could not be counted" if run is None
                                     else f"{run} answers to agents since a person spoke")
                     return
                 _ADMITTED[mid] = None

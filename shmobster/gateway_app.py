@@ -365,8 +365,12 @@ _MEMBERS_FAIL_TTL = 5     # a failed read refuses only briefly, then is tried ag
 _LOCK = threading.Lock()
 _REFUSED = {}             # channel -> when the last refusal was posted there
 _REFUSE_EVERY = 3600
-_AGENT_RUN = {}           # channel -> answers to agents in a row, since a person spoke
-_AGENT_RUN_MAX = 3
+_AGENT_RUN_MAX = 3       # answers to other agents since a person last spoke in the group
+_AGENT_RUN_HISTORY = 200  # how far back the guard looks for that person (the gateway's most)
+_RUN_LOCK = threading.Lock()
+# Agent messages this process admitted, so two read at once both count; the saved
+# answered record (_took) only has them once their turns begin.
+_ADMITTED = {}
 
 
 def _group(channel):
@@ -448,10 +452,94 @@ def _may_post(channel):
     return retval
 
 
+def _tool(data):
+    """The poster's name when the message is a tool post (POST /v1/posts): files
+    the gateway account posted for the operator's tooling, handed to this agent
+    under the post's own message id. Never a person, never trusted."""
+    sender = data.get("sender") or {}
+    retval = (str(sender.get("id") or "tooling")) if sender.get("kind") == "tool" else None
+    return retval
+
+
+# message id -> poster, for the tool posts this process took, so history names
+# them as tooling: the gateway records a post as the account's own message.
+_TOOL_POSTS = {}
+
+
+def _tool_label(poster):
+    retval = f"files posted by the operator's tooling ({poster}), not a person"
+    return retval
+
+
+def _agent_answers(channel, conversation_id, current):
+    """How many messages from other agents this agent answered here since a
+    person last spoke, addressed to anyone or to no one; None when the history
+    cannot be read.
+
+    Only messages addressed to this agent reach it, so a person talking to the
+    group is visible only in the gateway's history, which with `unaddressed`
+    also lists the group's other messages: no words, no sender, only whether a
+    person or an agent wrote them. An unaddressed row without that (recorded
+    before the gateway kept it) counts as a person: it is older than anything
+    the gateway can tell apart. The account's own posts (agents, the gateway,
+    tooling) neither count nor end the run. A full window with no person in it
+    may have cut the run off, and a sender no longer in the group may have been
+    a person or an agent, so neither can be counted either: None."""
+    try:
+        q = urllib.parse.urlencode({"limit": _AGENT_RUN_HISTORY, "unaddressed": "true"})
+        msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}", timeout=10).get("messages")
+        if not isinstance(msgs, list):
+            raise ValueError("history answered without a messages list")
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: could not read the history of %s (%s)", channel, type(exc).__name__)
+        return None
+    with _ANSWERED_LOCK:
+        answered = _answered()
+    now = time.time()
+    retval, refetched = 0, False
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("message_id") == current:
+            continue
+        sender = m.get("sender")
+        if not isinstance(sender, dict):
+            sender = {}
+        if m.get("unaddressed"):
+            if not sender.get("kind") or (sender.get("kind") == "human" and not sender.get("agent")):
+                break                     # a person spoke
+            continue                      # another agent, to no one: not answered here
+        if sender.get("kind") in ("self", "tool"):
+            continue
+        who = _member(channel, sender.get("id"))
+        if who is None and not refetched:   # joined since the cache was filled: ask again
+            refetched = True
+            members(channel, fresh=True)
+            who = _member(channel, sender.get("id"))
+        if who is None:
+            logging.warning("gateway: a sender in the history of %s is no longer in the group; "
+                            "the run cannot be counted", channel)
+            return None                   # a person or an agent, now gone: cannot tell which
+        if not who.get("agent"):
+            break                         # a person
+        mid = m.get("message_id")
+        t = answered.get(mid)
+        if mid in _ADMITTED or (t is not None and now - t < _ANSWERED_TTL):
+            retval += 1
+            if retval >= _AGENT_RUN_MAX:
+                break
+    else:
+        if len(msgs) >= _AGENT_RUN_HISTORY:
+            logging.warning("gateway: no person in the last %d messages of %s; the run cannot be counted",
+                            len(msgs), channel)
+            return None
+    return retval
+
+
 def _guard(fn, data, *args):
     """Run `fn(*args)` for a message, unless its group is open (refused, said at
     most hourly) or it comes from another agent that has had its run of answers
-    since a person last spoke here (dropped, logged)."""
+    since a person last spoke here (dropped, logged). The run is counted from
+    the gateway's history, and dropped when it cannot be counted from it: a
+    person is never asked about the history, and an agent can ask again."""
     channel = channel_of(data)
     why = _closed(channel)
     if why is not None:
@@ -467,22 +555,24 @@ def _guard(fn, data, *args):
                           "Add members to Only admins; then ask me again.",
                  reply_to=data.get("message_id"), force=True)
         return
-    if _group(channel) is not None:
+    if _group(channel) is not None and not _tool(data):   # a tool post is never a member
         sender_id = (data.get("sender") or {}).get("id")
         sender = _member(channel, sender_id)
         if sender is None:                # joined since the cache was filled: ask again
             info = members(channel, fresh=True)
             sender = next((m for m in (info or {}).get("members") or [] if m.get("id") == sender_id), None)
-        with _LOCK:
-            if sender and sender.get("agent"):
-                run = _AGENT_RUN.get(channel, 0)
-                if run >= _AGENT_RUN_MAX:
-                    logging.warning("gateway: not answering another agent in %s: %d answers in a row "
-                                    "since a person spoke", channel, run)
+        if sender and sender.get("agent"):
+            mid = data.get("message_id")
+            with _RUN_LOCK:               # count and admit together
+                run = _agent_answers(channel, data.get("conversation_id"), mid)
+                if run is None or run >= _AGENT_RUN_MAX:
+                    logging.warning("gateway: not answering another agent in %s: %s", channel,
+                                    "its run could not be counted" if run is None
+                                    else f"{run} answers to agents since a person spoke")
                     return
-                _AGENT_RUN[channel] = run + 1
-            else:
-                _AGENT_RUN[channel] = 0
+                _ADMITTED[mid] = None
+                if len(_ADMITTED) > 500:
+                    del _ADMITTED[next(iter(_ADMITTED))]
     fn(*args)
 
 
@@ -583,7 +673,9 @@ def _history(conversation_id, current, medium="signal", channel=None):
             continue
         sender = m.get("sender") or {}
         text = _text(m, channel)
-        if sender.get("kind") == "self":
+        if m.get("message_id") in _TOOL_POSTS:
+            who = _tool_label(_TOOL_POSTS[m["message_id"]])
+        elif sender.get("kind") == "self":
             consumer = sender.get("consumer")
             mine = consumer == config.GATEWAY_CONSUMER
             if mine:
@@ -671,7 +763,7 @@ def _approval(data):
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
     m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user)):
+    if not (m and admin_tools.is_trusted(user)) or _tool(data):
         return None
     retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium))
     return retval
@@ -688,6 +780,15 @@ def _turn(data):
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
+    poster = _tool(data)
+    if poster:                            # no asker: nobody typed it, and nobody is trusted by it
+        user = None
+        with _LOCK:
+            _TOOL_POSTS[data["message_id"]] = poster
+            if len(_TOOL_POSTS) > 500:
+                del _TOOL_POSTS[next(iter(_TOOL_POSTS))]
+        text = (f"[These are {_tool_label(poster)}. Nobody typed this message: it names who the "
+                "files are for and may carry a title.]\n" + text)
     # The message's files, read the way slack_app reads Slack's (#413): same caps,
     # same content parts, same save rules, fetched from the gateway.
     _remember_files(channel, _files(data))

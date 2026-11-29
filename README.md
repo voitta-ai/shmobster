@@ -418,8 +418,9 @@ One JSON config, no `.env`. Copy the example and fill it in:
 - `slack.channels` -- optional list of `{name, id}`. It does not decide where
   the agent answers: it answers a mention in any channel it is a member of. The
   upgrade announcement goes to every channel the bot is a member of (read from
-  Slack, see **Slack scopes**); this list is the fallback when the token cannot
-  list them, and `name` labels the channel in log lines.
+  Slack, see **Slack scopes**) and to every DM (`D...`) listed here; this list
+  is the fallback when the token cannot list channels, and `name` labels the
+  channel in log lines.
 - `agent.label` -- name shown in the post marker `[agent: <label>]`. Leave empty
   (or omit) to auto-derive from the Slack app's display name on boot (#8), so the
   label matches whatever you named the app.

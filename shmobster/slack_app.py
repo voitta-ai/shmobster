@@ -707,9 +707,13 @@ def main():
         return found
 
     _members = _member_channels()
+    # A DM listed in slack.channels (an operator's, say) is not a channel the
+    # bot is a member of, so users.conversations never returns it: it stays an
+    # announcement target, and is not reported as a channel the bot left.
+    _listed_dms = {c for c in config.CHANNELS if c.startswith("D")}
     if _members is not None:
         logging.info("slack: a member of %d channel(s)", len(_members))
-        for _ch in sorted(config.CHANNELS - _members):
+        for _ch in sorted(config.CHANNELS - _members - _listed_dms):
             logging.warning("channel %s (%s) is in slack.channels but the bot is not a member "
                             "(or the id is stale); /invite it there or fix slack.channels",
                             config.CHANNEL_NAMES.get(_ch, _ch), _ch)
@@ -745,7 +749,7 @@ def main():
     # comparison and the state file and knows only post(text).
     def _post(text):
         delivered = 0
-        for channel in sorted(_members if _members is not None else config.CHANNELS):
+        for channel in sorted((_members | _listed_dms) if _members is not None else config.CHANNELS):
             try:
                 app.client.chat_postMessage(channel=channel, **_reply_payload(text))   # Markdown (#397)
                 delivered += 1

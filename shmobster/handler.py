@@ -280,6 +280,8 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
         system += "\n\n" + _proj
     if thread_context:
         system += "\n\n## Conversation so far in this thread\n" + thread_context
+        if attachments_mod.EARLIER_FILE in thread_context:
+            system += "\n\n" + attachments_mod.EARLIER_FILES      # #456
     if any(isinstance(p, dict) and p.get("type") == "image_url" for p in attachments or ()):
         # After the thread, so it is the last word on the subject (#437): an
         # answer in that history saying you could not read images was true

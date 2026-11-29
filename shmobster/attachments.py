@@ -111,6 +111,21 @@ IMAGES_NOT_SHOWN = ("## Attached images\nThe images attached to this message wer
                     "shown to you: the model answering now is text-only. Say you cannot "
                     "see them this time, and do not describe or guess at their content.")
 
+# How the thread history names a file an earlier message carried (#456). History
+# is text, so the file is not sent again. The old label, "attachments I could not
+# read", read as the agent's own admission, and the agent disowned images it had
+# described correctly on the turn they arrived. The mark says only what is true:
+# the file came with that message and is not attached to this turn. EARLIER_FILES
+# follows the thread, as IMAGES_SENT does, so it is the last word on the subject.
+EARLIER_FILE = "[a file was sent with this message; it is not attached to this turn: "
+EARLIER_FILES = ("## Files sent earlier in this conversation\nA message above marked \"a "
+                 "file was sent with this message\" carried that file when it arrived, and "
+                 "it was given to the model answering then as input. It is not attached "
+                 "again now; that is all the mark means, and it says nothing about whether "
+                 "you can read files like it. A reply above that describes such a file is "
+                 "that earlier reading of it, not an invention: do not disown it. If you "
+                 "need to look at the file again, ask for it to be sent again.")
+
 
 def _part(name, mime, blob):
     """One downloaded file as an OpenAI-style content part. LiteLLM translates

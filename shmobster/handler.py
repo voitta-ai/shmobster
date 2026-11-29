@@ -45,13 +45,16 @@ BARE_ADDRESS = ("[This message only addresses you -- names and mentions, no requ
                 "mention no one, and do not say anyone asked for or meant anything.]")
 
 
-def addressed_only(text, names=()):
-    """Whether `text` asks nothing once the names it addressed are taken out:
-    no letter or digit left, only spaces and punctuation. The ingest removes
-    its own mention markup first."""
+def addressed_only(text, names=(), mentioned=False):
+    """Whether `text` only addresses: it named the agent (one of `names`) or
+    carried a mention (`mentioned`, the ingest removes its own mention markup
+    first), and once the names are taken out no letter or digit is left. A
+    message with no address at all -- a "?" or a thumbs-up in a DM -- is not one."""
+    found = mentioned
     for n in names:
-        text = re.sub(rf"@?(?<!\w){re.escape(n)}(?!\w)", " ", text, flags=re.IGNORECASE)
-    retval = not re.search(r"[^\W_]", text)
+        text, hits = re.subn(rf"@?(?<!\w){re.escape(n)}(?!\w)", " ", text, flags=re.IGNORECASE)
+        found = found or hits > 0
+    retval = found and not re.search(r"[^\W_]", text)
     return retval
 
 

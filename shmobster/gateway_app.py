@@ -1094,8 +1094,9 @@ def _bare(data):
     if (data.get("reply_to") or data.get("edit_event") or _tool(data)
             or not parts or any(p.get("type") != "text" for p in parts)):
         return False
-    raw = " ".join(p.get("text", "") for p in parts).replace(_MARK, " ")
-    retval = handler.addressed_only(raw, [n for n in (config.AGENT_LABEL, config.GATEWAY_CONSUMER) if n])
+    raw = " ".join(p.get("text", "") for p in parts)
+    retval = handler.addressed_only(raw.replace(_MARK, " "), [n for n in (config.AGENT_LABEL, config.GATEWAY_CONSUMER) if n],
+                                    mentioned=_MARK in raw)
     return retval
 
 

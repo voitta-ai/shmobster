@@ -695,6 +695,15 @@ machine's channel layout is versioned separately from the token/key config:
     that must always shape the answer, such as a channel's reply format. Each
     one costs its length on every turn; an unknown name is skipped with a
     warning.
+  - `voice` -- the name of one skill (from `skills` or the global paths) that
+    sets how the agent sounds in this channel: humor, references, register,
+    profanity. Its full text goes into the system prompt after the thread
+    history, framed as replacing `SOUL.md`'s terse register for this channel
+    and as register only -- it cannot loosen the honesty rules, the approval
+    gates or the plain-language rule for non-operators, and cards, commands
+    and errors stay literal. A channel without it keeps the default voice; an
+    unknown name is skipped with a warning. Example:
+    `"voice": "acme-enterprises-voice"`.
   - `env` -- extra environment variables injected only for this channel's
     commands, e.g. a per-project `VERCEL_TOKEN` or `HEROKU_API_KEY`. Write them
     as `${VAR}` references like everything else (#104), not literals:

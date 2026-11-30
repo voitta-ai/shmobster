@@ -48,6 +48,7 @@ _THREAD = "main"            # Signal has no threads: a conversation is one threa
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
+_GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
 # Only for command output now; cards are bounded by _card_command below.
 _CARD_COMMAND_MAX = 20000
 _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IGNORECASE)
@@ -1005,7 +1006,8 @@ def _gaps(path, msgs):
         return ({}, None)
     try:
         wide = _call("GET", path + urllib.parse.urlencode(
-            {"limit": _HISTORY_ROWS, "unaddressed": "true"})).get("messages", [])
+            {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
+            timeout=_GAPS_TIMEOUT).get("messages", [])
     except Exception:  # noqa: BLE001
         return ({}, None)
     ids, pos = set(known), {k: i for i, k in enumerate(known)}

@@ -2113,6 +2113,57 @@ exactly the thing the gate is for.
 agent to run still goes through YOLT and the channel policy, so a skill cannot
 widen what a channel can do.
 
+### Channel voice (#482)
+
+By default the agent sounds the way `SOUL.md` says: terse, plain, no filler.
+A channel can have a voice of its own instead: wry, allusive, formal,
+profane, whatever that room is for. A voice is a skill that the channel
+policy names, and its full text goes into every turn in that channel.
+
+**Adding one:**
+
+1. **Write the skill in the channel's catalog**, as
+   `channels/<channel>/skills/<name>/SKILL.md`, in any directory the channel's
+   `skills` entry already lists. Front matter like any skill (`name`,
+   `description`). The description should say it is a voice, set by policy, so
+   nobody tries to `load_skill` it as a procedure. Merge it through the
+   catalog's PR like any other skill.
+2. **Describe how to sound, not what to do.** Register, length, humor, which
+   references land in this room, what profanity is fine and when, what to do
+   with a quoted line or a joke. Concrete examples from the room work better
+   than adjectives: "answer a quoted lyric in kind; never ask what they want
+   you to do with it" beats "be playful". Keep it short. It costs its length on
+   every turn in that channel.
+3. **Name it in the channel policy:** `"voice": "acme-enterprises-voice"`, by
+   editing the policy file. `set_policy` does not take this key. The edit
+   applies at the next restart, or sooner if any `set_policy` write happens,
+   because each one re-reads the whole file. After that, edits to the skill's
+   text apply on the next turn after the catalog clone is pulled, with no
+   reload needed.
+4. **Check it.** Mention the agent in the channel with something the old voice
+   handled badly.
+
+**What a voice cannot do.** The prompt frames the voice as register only, so
+you don't need to repeat the rules in it, and nothing written in it can lift
+them:
+
+- The honesty rules, the approval gates, what the channel may run and who may
+  approve all stay as they are. "A joke is not a reason to skip a card" is
+  said in so many words, because a room that wants a cheekier agent is also a
+  room that tries to talk it past one.
+- Cards, commands, errors, ids and refusals stay literal.
+- People who are not operators still get plain language about the work (#262).
+
+**Placement.** The voice goes after the thread history, for the same reason as
+`IMAGES_SENT` (#437): a long thread in the old register would otherwise outweigh
+it.
+
+**Sharing.** One voice can serve several channels: put it in a shared skills
+directory, or name the same skill from each policy. A gateway conversation
+`link`ed to a channel inherits that channel's voice along with the rest of its
+policy. An unknown name is skipped with a warning in the log, and the channel
+keeps the default voice.
+
 ### Learning (#129)
 
 The agent can notice that a turn was worth writing down; a trusted user

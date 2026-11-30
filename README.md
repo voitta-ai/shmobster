@@ -1219,6 +1219,47 @@ only the messages addressed to this one.
   in the one place it can be resolved.
 - **Restarts.** The poll position is kept in the state file, so messages that
   arrive during a restart are answered once it is back.
+- **Drawing (#486).** A conversation that can `send_image` can also draw, once
+  it opts in. `draw_panel` sends a prompt and optional reference images (a
+  likeness, an earlier panel) to the OpenAI Images API and saves the PNG under
+  the conversation's cwd, in `tmp/` by default. Several panels are drawn in
+  parallel. `compose_strip` lays the panels out in rows and letters speech
+  balloons, thought balloons and caption boxes in code, so the text comes out
+  exactly as written. It then scales the strip under `send_image`'s cap, and
+  `send_image` posts it.
+
+  These are tools in this process, not shell commands. One image call can take
+  minutes, longer than `exec.timeout_sec`. Every `python3` run would park for
+  a card. And the API key in a channel's `env` would be readable by any
+  command there. Here the key stays in this process:
+
+  ```json
+  "images": { "api_key": "${OPENAI_API_KEY}" }
+  ```
+
+  That goes in `shmobster-config.json`. A channel turns drawing on with its
+  policy's `images` key:
+
+  ```json
+  "images": { "model": "gpt-image-2", "quality": "high", "max_per_day": 20 }
+  ```
+
+  - **Without both keys, neither tool is offered.** `max_per_day` is required;
+    0 or a missing value refuses every draw.
+  - **Only `trusted_users` may draw**, because each image costs money. Anyone
+    in the conversation may compose from panels already drawn.
+  - **The day's count is reserved before any request leaves.** A batch that
+    would pass the cap is refused whole, and failed images are given back.
+  - **The key goes only to the configured host.** That is `images.api_base`,
+    default `https://api.openai.com/v1`, and redirects are not followed.
+  - **Files follow `send_image`'s rule.** References and outputs resolve
+    inside the conversation's own tree, after links, and outside shmobster's
+    files and `exclude`. Outputs are `.png` only, and a link planted at the
+    output name is not followed.
+  - **`report_cost` counts image calls as unpriced.** The API reports tokens,
+    not a price.
+
+  Not on Slack: there is no `send_image` there yet.
 
 ## How it decides what to run
 

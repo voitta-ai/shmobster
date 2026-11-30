@@ -191,6 +191,10 @@ GATEWAY_URL = _gateway.get("url", "")
 GATEWAY_TOKEN = _gateway.get("token", "")
 GATEWAY_CONSUMER = _gateway.get("consumer", "shmobster")  # this agent's consumer name there
 GATEWAY_ACCOUNT_NAME = _gateway.get("account_name", "")   # the shared account's profile name, if known
+
+# The image API for draw_panel (#486): {"api_key": "${OPENAI_API_KEY}", "api_base": ...}.
+# Held by this process only; a channel opts in with its policy's `images` key.
+IMAGES = _cfg.get("images") or {}
 if _gateway.get("conversations") and GATEWAY_URL:
     # Ignoring it would quietly drop each group's link (its policy) and mirror.
     # With no url the key never did anything (the shipped example carried one).

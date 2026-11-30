@@ -73,6 +73,18 @@ def note(resp, vendor=None):
         logging.exception("cost: could not record a call")
 
 
+def note_image(model, usage=None):
+    """Record one image-model call (#486). Unpriced: the Images API reports
+    tokens, not a price, and None is the honest cost (module docstring)."""
+    try:
+        get = (usage or {}).get if isinstance(usage, dict) else (lambda k, d=None: None)
+        _calls().append({"vendor": "images", "model": model or None,
+                         "prompt_tokens": get("input_tokens"), "completion_tokens": get("output_tokens"),
+                         "cached_tokens": None, "cost": None})
+    except Exception:
+        logging.exception("cost: could not record an image call")
+
+
 def peek():
     """This turn's calls so far, without clearing -- what a mid-turn question
     about cost has to read, since the turn has not been recorded yet."""

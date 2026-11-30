@@ -41,7 +41,7 @@ import urllib.request
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, policy, proposals, redact, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, policy, proposals, redact, sandbox, spine, state
 from .surface import Surface
 
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
@@ -351,15 +351,25 @@ class GatewaySurface(Surface):
             retval += (" You can send an image you made (PNG, JPEG, GIF or WebP, up to "
                        f"{attachments._MAX_BYTES // (1024 * 1024)} MB, saved inside your working "
                        "directory) into this conversation with send_image.")
+            retval += images.location_line(policy.resolve(channel))
         return retval
 
     def tools(self, channel):
-        retval = [SEND_IMAGE] if _image_root(channel)[0] else []
+        # draw_panel/compose_strip only where send_image can carry the result (#486).
+        retval = [SEND_IMAGE] + images.tools(policy.resolve(channel)) if _image_root(channel)[0] else []
         return retval
 
-    def call_tool(self, name, args, channel):
-        retval = (send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
-                  if name == "send_image" else f"unknown tool: {name}")
+    def call_tool(self, name, args, channel, user_id=None):
+        if name == "send_image":
+            retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
+        elif name == "draw_panel":
+            retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
+                                       _image_file, _image_root)
+        elif name == "compose_strip":
+            retval = images.compose_strip(channel, policy.resolve(channel, user_id), args,
+                                          _image_file, _image_root)
+        else:
+            retval = f"unknown tool: {name}"
         return retval
 
     def self_line(self):

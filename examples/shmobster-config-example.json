@@ -85,5 +85,8 @@
     "token": "${SHMOBSTER_GATEWAY_TOKEN}",
     "consumer": "shmobster",
     "account_name": ""
+  },
+  "images": {
+    "api_key": "${OPENAI_API_KEY}"
   }
 }

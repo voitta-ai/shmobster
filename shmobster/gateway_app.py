@@ -47,6 +47,8 @@ from .surface import Surface
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
+_HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
+_GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
 # Only for command output now; cards are bounded by _card_command below.
 _CARD_COMMAND_MAX = 20000
 _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IGNORECASE)
@@ -970,16 +972,95 @@ def _text(data, channel=None, names=True, files=True):
     return retval
 
 
+def _gap_line(gap):
+    """One line for a run of group messages that addressed no agent. The gateway
+    keeps only that they happened and whether a person or an agent wrote them,
+    so that is all this can say -- but saying it is the point: without it the
+    model reads the conversation as complete, and when another agent (which sees
+    the whole group on its own account) cites one of those messages, it denies
+    the message exists."""
+    people, agents = gap
+    who = " and ".join(p for p in (
+        f"{people} from {'a person' if people == 1 else 'people'}" if people else "",
+        f"{agents} from {'an agent' if agents == 1 else 'agents'}" if agents else "") if p)
+    n = people + agents
+    retval = (f"[not shown to me] {n} message{'s' if n != 1 else ''} here ({who}) did not "
+              "address me, so I was not given their words or who wrote them. Someone "
+              "who refers to them saw them; I did not.")
+    return retval
+
+
+def _gaps(path, msgs):
+    """({message_id: [people, agents]}, [people, agents] or None): the withheld
+    group messages just before each of `msgs`, and after the last of them.
+
+    A second, wider request, because withheld rows count against the gateway's
+    limit and it has no paging. It only places gaps: a row it returns that is
+    not in `msgs` (older than them, or a message without a gateway id) ends the
+    run before it rather than being shown. Nothing when the two requests
+    disagree about the order of the messages they share -- an edit or deletion
+    landed between them -- or when `msgs` carries no ids to place gaps against
+    (history the platform serves itself, which has no gaps to report)."""
+    known = [m["message_id"] for m in msgs if m.get("message_id")]
+    if msgs and not known:
+        return ({}, None)
+    try:
+        wide = _call("GET", path + urllib.parse.urlencode(
+            {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
+            timeout=_GAPS_TIMEOUT).get("messages", [])
+    except Exception:  # noqa: BLE001
+        return ({}, None)
+    ids, pos = set(known), {k: i for i, k in enumerate(known)}
+    before, run, seen, last = {}, None, [], None
+    for m in wide:
+        if m.get("unaddressed"):
+            run = run or [0, 0]
+            run[1 if (m.get("sender") or {}).get("agent") else 0] += 1
+            continue
+        mid = m.get("message_id")
+        if mid in ids:
+            seen.append(mid)
+            # Only between two messages that are neighbours in the first read:
+            # otherwise one of them changed between the reads (deleted, or
+            # newer than the first read), and the run cannot be placed.
+            if run and last in pos and pos[last] == pos[mid] - 1:
+                before[mid] = run
+        run, last = None, mid
+    if seen != [k for k in known if k in set(seen)]:
+        return ({}, None)
+    # A trailing run belongs after the last message shown only if nothing else
+    # came between: a message that arrived after the first read is not shown.
+    # With nothing in the first read, any message in the wider one is newer than
+    # it, so a run after it is not after anything shown.
+    if (known and last != known[-1]) or (not known and any(not m.get("unaddressed") for m in wide)):
+        run = None
+    retval = (before, run)
+    return retval
+
+
 def _history(conversation_id, current, medium="signal", channel=None):
     """The conversation so far, labelled by speaker, as slack_app does for a
-    thread. Best-effort: no history is a turn without context, not a failure."""
+    thread. Best-effort: no history is a turn without context, not a failure.
+
+    Group messages that addressed no agent are shown as gaps (`_gap_line`).
+    The messages, and their order, come only from the addressed-only history,
+    as they always did, so a busy stretch of chatter cannot push them out;
+    `_gaps` only says where gaps fall among them."""
+    path = f"/v1/conversations/{conversation_id}/history?"
     try:
-        q = urllib.parse.urlencode({"limit": _HISTORY})
-        msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}").get("messages", [])
+        msgs = _call("GET", path + urllib.parse.urlencode({"limit": _HISTORY})).get("messages", [])
     except Exception:  # noqa: BLE001
         return None
-    lines, sent_files = [], False
-    for m in msgs:
+    try:
+        before, trailing = _gaps(path, msgs)
+    except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
+        logging.warning("gateway: could not place withheld messages in history", exc_info=True)
+        before, trailing = {}, None
+    entries, sent_files = [], False      # lines, and a gap's line where one falls
+    for i, m in enumerate(msgs):
+        gap = before.get(m.get("message_id")) if i else None   # before the oldest shown: not part of it
+        if gap:
+            entries.append(_gap_line(gap))
         if m.get("message_id") == current:
             continue
         sender = m.get("sender") or {}
@@ -1006,10 +1087,12 @@ def _history(conversation_id, current, medium="signal", channel=None):
                     if channel and (_member(channel, sender.get("id")) or {}).get("agent") else "")
             who += " (trusted)" if admin_tools.is_trusted(user) else ""
         if text:
-            lines.append(f"[{who}] {text}")
+            entries.append(f"[{who}] {text}")
         sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
                                        for p in m.get("parts") or [])
-    retval = "\n".join(lines) or None
+    if trailing:
+        entries.append(_gap_line(trailing))
+    retval = "\n".join(entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES
     return retval

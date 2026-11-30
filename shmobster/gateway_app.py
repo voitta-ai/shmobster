@@ -1008,19 +1008,22 @@ def _gaps(path, msgs):
             {"limit": _HISTORY_ROWS, "unaddressed": "true"})).get("messages", [])
     except Exception:  # noqa: BLE001
         return ({}, None)
-    ids = set(known)
+    ids, pos = set(known), {k: i for i, k in enumerate(known)}
     before, run, seen, last = {}, None, [], None
     for m in wide:
         if m.get("unaddressed"):
             run = run or [0, 0]
             run[1 if (m.get("sender") or {}).get("agent") else 0] += 1
             continue
-        mid = last = m.get("message_id")
+        mid = m.get("message_id")
         if mid in ids:
             seen.append(mid)
-            if run:
+            # Only between two messages that are neighbours in the first read:
+            # otherwise one of them changed between the reads (deleted, or
+            # newer than the first read), and the run cannot be placed.
+            if run and last in pos and pos[last] == pos[mid] - 1:
                 before[mid] = run
-        run = None
+        run, last = None, mid
     if seen != [k for k in known if k in set(seen)]:
         return ({}, None)
     # A trailing run belongs after the last message shown only if nothing else

@@ -668,6 +668,15 @@ machine's channel layout is versioned separately from the token/key config:
     (#116) -- so what bounds the blast radius is the token's own scope, and a
     channel whose token can reach a repo it must not touch is a token problem
     rather than a policy one.
+
+    It grants nothing either. `gh`, and git over https through gh's credential
+    helper, authenticate with `GH_TOKEN` from the channel's `env` or
+    `user_env`, or else with the host's own keychain `gh` login. A channel
+    with `github_repos` set, no `GH_TOKEN`, on a host where `gh` is not logged
+    in, fails every `gh` call with exit 4 ("not logged into any GitHub
+    hosts"), and private repos read as not found. Give such a channel
+    `"env": {"GH_TOKEN": "${GH_TOKEN}"}`. git over ssh is no substitute: it
+    reaches code only, never issues or pull requests.
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
     overriding to another profile is blocked. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.

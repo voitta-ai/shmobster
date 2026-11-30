@@ -23,6 +23,7 @@ import datetime
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -32,8 +33,11 @@ from . import admin_tools, attachments, config, cost, sandbox, spine, state
 
 _API = (config.IMAGES.get("api_base") or "https://api.openai.com/v1").rstrip("/")
 _TIMEOUT = 600            # one image call; the model can take minutes
-_TRIES = 2                # a 5xx or a timeout is tried once more
+_TRIES = 2                # only a 5xx, a confirmed refusal, is tried once more
 _PARALLEL = 4
+_MAX_STRIP_PANELS = 12
+_MAX_CANVAS = 24_000_000  # strip pixels: about 70 MB of RGB, bounded before anything is decoded
+_COMPOSE_LOCK = threading.Lock()  # one strip in memory at a time
 _MAX_PANELS = 8           # per draw_panel call
 _SIZES = ("1024x1024", "1536x1024", "1024x1536", "auto")
 _FONT = "/System/Library/Fonts/Supplemental/Georgia.ttf"
@@ -206,11 +210,23 @@ def _write(where, blob):
             nxt = os.open(name, flags, dir_fd=fd)
             os.close(fd)
             fd = nxt
-        out = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        # A fresh name, then a rename over the leaf: a failed write leaves the
+        # old image whole, two writers to one path each publish a complete
+        # file, and a link at the leaf is replaced, never followed.
+        tmp = f".{leaf}.{os.getpid()}.{threading.get_ident()}.tmp"
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        try:
+            with os.fdopen(out, "wb") as fh:
+                fh.write(blob)
+            os.rename(tmp, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except OSError:
+                pass
+            raise
     finally:
         os.close(fd)
-    with os.fdopen(out, "wb") as fh:
-        fh.write(blob)
 
 
 def _shown(where, root):
@@ -268,7 +284,10 @@ def _multipart(fields, files):
 
 
 def _call(prompt, refs, size, model, quality):
-    """One image: (png bytes, usage, None) or (None, None, why)."""
+    """One image: (png bytes, usage, None, False), or (None, None, why, maybe)
+    where `maybe` says the request may have been carried out and billed --
+    a timeout, a reset, a garbled answer. Only a refusal the API answered with
+    is certain not to have drawn, so only that is retried (a 5xx) or refunded."""
     fields = {"model": model, "prompt": prompt, "size": size, "quality": quality, "n": "1"}
     if refs:
         body, ctype = _multipart(fields, refs)
@@ -284,7 +303,7 @@ def _call(prompt, refs, size, model, quality):
             with _OPENER.open(req, timeout=_TIMEOUT) as resp:
                 data = json.loads(resp.read())
             png = base64.b64decode(data["data"][0]["b64_json"])
-            return png, data.get("usage"), None
+            return png, data.get("usage"), None, False
         except urllib.error.HTTPError as exc:
             try:
                 err = (json.loads(exc.read() or b"{}").get("error") or {}).get("message") or ""
@@ -294,10 +313,11 @@ def _call(prompt, refs, size, model, quality):
             if exc.code < 500:
                 break
         except Exception as exc:  # noqa: BLE001 -- timeouts, resets, a malformed answer
-            why = f"the image call failed ({type(exc).__name__})"
+            # Not retried: a second POST could draw, and bill, a second image.
+            return None, None, f"the image call failed ({type(exc).__name__})", True
         if attempt + 1 < _TRIES:
             time.sleep(5)
-    return None, None, why
+    return None, None, why, False
 
 
 def _draw_panel(channel, pol, user_id, args, read_image, image_root):
@@ -354,17 +374,17 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
     def one(job):
         i, prompt, refs, target = job
         started = time.monotonic()
-        png, usage, why = _call(prompt, refs, size, model, quality)
+        png, usage, why, maybe = _call(prompt, refs, size, model, quality)
         took = time.monotonic() - started
         logging.info("images: panel %d in %s took %.0fs: %s", i, channel, took, "drawn" if png else why)
-        return i, target, png, usage, why
+        return i, target, png, usage, why, maybe
 
     with ThreadPoolExecutor(max_workers=_PARALLEL, thread_name_prefix="images") as pool:
         results = list(pool.map(one, jobs))
-    failed = 0
-    for i, target, png, usage, why in sorted(results):
+    refused = 0
+    for i, target, png, usage, why, maybe in sorted(results, key=lambda r: r[0]):
         if png is None:
-            failed += 1
+            refused += 0 if maybe else 1   # one that may have been billed stays counted
             lines.append(f"panel {i}: not drawn: {why}")
             continue
         # cost is thread-local to the turn, so it is recorded here, not in the pool.
@@ -374,8 +394,8 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
             lines.append(f"panel {i}: saved {_shown(target, root)}")
         except OSError as exc:
             lines.append(f"panel {i}: drawn but not saved ({exc.strerror or type(exc).__name__})")
-    if failed:
-        _refund(channel, failed)
+    if refused:
+        _refund(channel, refused)
     retval = "\n".join(sorted(lines, key=lambda s: int(s.split()[1].rstrip(":"))))
     return retval
 
@@ -470,14 +490,18 @@ def _compose_strip(channel, pol, args, read_image, image_root):
     if root is None:
         return f"could not compose: {why}"
     rows = [r for r in (args.get("rows") or []) if isinstance(r, list) and r]
-    if not rows or sum(len(r) for r in rows) > 4 * _MAX_PANELS:
+    if not rows:
         return "could not compose: give one or more rows of panel paths"
+    if sum(len(r) for r in rows) > _MAX_STRIP_PANELS:
+        return f"could not compose: at most {_MAX_STRIP_PANELS} panels in a strip"
     target, why = _out_path(root, pol, args.get("out"), "tmp/strip.png")
     if target is None:
         return f"could not compose: {why}"
     width = min(max(int(args.get("width") or 1536), 600), 3000)
     gutter = 8
     cells, sized = [], []
+    if not _COMPOSE_LOCK.acquire(timeout=120):
+        return "could not compose: another strip is being composed; try again shortly"
     try:
         for r in rows:
             ims = []
@@ -485,18 +509,22 @@ def _compose_strip(channel, pol, args, read_image, image_root):
                 img, why = read_image(channel, str(path))
                 if img is None:
                     return f"could not compose: {path}: {why}"
-                ims.append(Image.open(io.BytesIO(img[0])).convert("RGB"))
+                ims.append(Image.open(io.BytesIO(img[0])))  # header only; decoded at paste
             cw = (width - gutter * (len(ims) + 1)) // len(ims)
-            ch = round(cw * ims[0].height / ims[0].width)
+            ch = round(cw * ims[0].height / max(ims[0].width, 1))
             sized.append((ims, cw, ch))
         height = sum(ch for _, _, ch in sized) + gutter * (len(sized) + 1)
+        if width * height > _MAX_CANVAS:
+            return (f"could not compose: the strip would be {width}x{height}, over the "
+                    f"{_MAX_CANVAS // 1_000_000} megapixel limit; use fewer rows or a smaller width")
         strip = Image.new("RGB", (width, height), _INK)
         draw = ImageDraw.Draw(strip)
         y = gutter
         for ims, cw, ch in sized:
             x = gutter
             for im in ims:
-                strip.paste(_fit(im, cw, ch), (x, y))
+                strip.paste(_fit(im.convert("RGB"), cw, ch), (x, y))
+                im.close()
                 cells.append((x, y, cw, ch))
                 x += cw + gutter
             y += ch + gutter
@@ -521,6 +549,8 @@ def _compose_strip(channel, pol, args, read_image, image_root):
         _write(target, blob)
     except (OSError, ValueError, TypeError) as exc:
         return f"could not compose: {type(exc).__name__}: {exc}"
+    finally:
+        _COMPOSE_LOCK.release()
     retval = (f"saved {_shown(target, root)} ({strip.width}x{strip.height}, "
               f"{len(blob)} bytes, {len(cells)} panels); send it with send_image")
     return retval

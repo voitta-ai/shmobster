@@ -183,16 +183,40 @@ def _out_path(root, pol, path, default):
     if any(sandbox._under(target, b) or target == b for b in banned) or target in {
             os.path.realpath(p) for p in tuple(config.SELF_FILES) + tuple(spine.files())}:
         return None, f"{raw}: off-limits in this conversation"
-    retval = (target, None)
+    retval = ((tree, os.path.relpath(target, tree)), None)
     return retval
 
 
-def _write(target, blob):
-    """Write without following a link planted at the name."""
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
-    with os.fdopen(fd, "wb") as fh:
+def _write(where, blob):
+    """Write `rel` under `tree` walking from the tree's own fd, no component
+    followed if it is a link, missing directories made on the way. The path was
+    checked minutes earlier (a draw is slow); a directory swapped for a link
+    since then fails here (ELOOP/ENOTDIR) instead of leading this unsandboxed
+    write out of the tree."""
+    tree, rel = where
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    *dirs, leaf = rel.split(os.sep)
+    fd = os.open(tree, flags)
+    try:
+        for name in dirs:
+            try:
+                os.mkdir(name, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            nxt = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        out = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+    finally:
+        os.close(fd)
+    with os.fdopen(out, "wb") as fh:
         fh.write(blob)
+
+
+def _shown(where, root):
+    tree, rel = where
+    retval = os.path.relpath(os.path.join(tree, rel), root)
+    return retval
 
 
 # ------------------------------------------------------------------ the cap
@@ -276,8 +300,8 @@ def _call(prompt, refs, size, model, quality):
     return None, None, why
 
 
-def draw_panel(channel, pol, user_id, args, read_image, image_root):
-    """The draw_panel tool: a status line per panel, never raising.
+def _draw_panel(channel, pol, user_id, args, read_image, image_root):
+    """The draw_panel tool's body: a status line per panel.
 
     `read_image(channel, path)` is send_image's reader (contained, re-encoded,
     metadata-free PNG), so a reference obeys the same rule as an outgoing image."""
@@ -347,7 +371,7 @@ def draw_panel(channel, pol, user_id, args, read_image, image_root):
         cost.note_image(model, usage)
         try:
             _write(target, png)
-            lines.append(f"panel {i}: saved {os.path.relpath(target, root)}")
+            lines.append(f"panel {i}: saved {_shown(target, root)}")
         except OSError as exc:
             lines.append(f"panel {i}: drawn but not saved ({exc.strerror or type(exc).__name__})")
     if failed:
@@ -434,8 +458,8 @@ def _letter(draw, box, item, size):
         y += lh
 
 
-def compose_strip(channel, pol, args, read_image, image_root):
-    """The compose_strip tool: a status line, never raising."""
+def _compose_strip(channel, pol, args, read_image, image_root):
+    """The compose_strip tool's body: a status line."""
     if settings(pol) is None:
         return "could not compose: images are not enabled in this conversation"
     if not _pillow():
@@ -495,10 +519,31 @@ def compose_strip(channel, pol, args, read_image, image_root):
         if len(blob) > _FIT:
             return "could not compose: the strip stays over the size cap even scaled down"
         _write(target, blob)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         return f"could not compose: {type(exc).__name__}: {exc}"
-    retval = (f"saved {os.path.relpath(target, root)} ({strip.width}x{strip.height}, "
+    retval = (f"saved {_shown(target, root)} ({strip.width}x{strip.height}, "
               f"{len(blob)} bytes, {len(cells)} panels); send it with send_image")
+    return retval
+
+
+def draw_panel(channel, pol, user_id, args, read_image, image_root):
+    """The draw_panel tool: a status line, never raising. Malformed arguments
+    (a non-numeric cap, a null field) are the model's to fix, not a dead turn."""
+    try:
+        retval = _draw_panel(channel, pol, user_id, args if isinstance(args, dict) else {}, read_image, image_root)
+    except Exception as exc:  # noqa: BLE001
+        logging.exception("images: draw_panel failed in %s", channel)
+        retval = f"could not draw: {type(exc).__name__}"
+    return retval
+
+
+def compose_strip(channel, pol, args, read_image, image_root):
+    """The compose_strip tool: a status line, never raising."""
+    try:
+        retval = _compose_strip(channel, pol, args if isinstance(args, dict) else {}, read_image, image_root)
+    except Exception as exc:  # noqa: BLE001
+        logging.exception("images: compose_strip failed in %s", channel)
+        retval = f"could not compose: {type(exc).__name__}"
     return retval
 
 

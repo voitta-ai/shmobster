@@ -97,6 +97,64 @@ def _remember_files(channel, thread_ts, files):
         _TASK_FILES.pop(key, None)
 
 
+# The verdict a turn leaves on the message that started it (#475), in place of
+# the :eyes: it got on arrival. :eyes: alone could not say "answered": a turn can
+# post an interim reply, a card and later a resumed result, and an answered
+# mention looked the same as a wedged one. A caller waiting on the thread -- a
+# human, or another agent's session -- reads the mark instead of guessing.
+_MARK_DONE = "white_check_mark"
+_MARK_WAITING = "raised_hand"
+_MARK_FAILED = "x"
+# (channel, thread_ts) -> ts of the messages in that thread marked waiting, so
+# the turn or resume that ends the task can mark them done. In memory, like the
+# parked requests they mirror: a restart drops both together.
+_AWAITING = {}
+_AWAITING_MAX = 200
+
+
+def _set_mark(client, channel, ts, mark):
+    """Replace whatever this ingest left on `ts` with `mark`. Best-effort."""
+    for old in ("eyes", _MARK_WAITING):
+        if old != mark:
+            slack_tools.react(client, channel, ts, remove=old)
+    slack_tools.react(client, channel, ts, add=mark)
+
+
+def _mark_turn_end(client, channel, thread_ts, ts=None, failed=False):
+    """Mark the end of a turn or a resume in this thread (#475).
+
+    `ts` is the message that started this turn (None for a resume, which has
+    no message of its own). A failure marks only that message, or on a resume
+    the ones waiting on it. Otherwise the thread decides: anything still parked
+    means every message that led to it is waiting on a human; a command still
+    running or a resume in flight means the task is not over, so this message
+    keeps :eyes: and joins the ones that resume will mark (#476 review: a
+    follow-up during an approved run must not read as "done"); nothing under
+    way means the task is over, and so is every earlier wait in the thread --
+    a typed "approve", a resume or a withdrawal can be what ended it."""
+    key = (channel, thread_ts)
+    try:
+        if failed:
+            targets = [ts] if ts else list(_AWAITING.pop(key, ()))
+            for t in targets:
+                _set_mark(client, channel, t, _MARK_FAILED)
+        elif approvals.busy(channel, thread_ts):
+            held = _AWAITING.pop(key, [])
+            if ts and ts not in held:
+                held.append(ts)
+            _AWAITING[key] = held
+            if len(_AWAITING) > _AWAITING_MAX:
+                del _AWAITING[next(iter(_AWAITING))]
+            if approvals.pending_in(channel, thread_ts):
+                for t in held:
+                    _set_mark(client, channel, t, _MARK_WAITING)
+        else:
+            for t in list(_AWAITING.pop(key, ())) + ([ts] if ts else []):
+                _set_mark(client, channel, t, _MARK_DONE)
+    except Exception:  # noqa: BLE001 -- a mark is cosmetic; it never costs the turn
+        logging.exception("could not mark the end of the turn in %s", thread_ts)
+
+
 _SEEN = {}  # message ts -> None; dedup duplicate Slack deliveries / retries
 
 # Slack's cap on all markdown blocks in one message.
@@ -272,6 +330,11 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
                        {"command": outcome["command"], "requester": outcome["requester"]},
                        approved=outcome["approved"], result=outcome["result"],
                        user_id=outcome["user_id"])
+    elif not approvals.busy(channel, thread_ts):
+        # The task was waiting on this request alone, and it will never run:
+        # the messages marked waiting on it did not get their answer (#476
+        # review), and nothing else would ever take the hand down.
+        _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
 def _post_pending(client, channel, thread_ts):
@@ -518,8 +581,12 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
         # too -- otherwise the task stops one command later, for the same
         # reason it used to stop here.
         _post_pending(client, channel, thread_ts)
+        # The mention that parked is still marked waiting (#475): it is done
+        # now, or waiting on the step this resume just parked.
+        _mark_turn_end(client, channel, thread_ts)
     except Exception:
         logging.exception("could not resume the thread after [%s]", req_id)
+        _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
 @app.action("approve_command")
@@ -593,9 +660,11 @@ def _turn(event, say, client, logger):
     # changed the reply's shape when a voice listener posted as a bot. A bot is
     # not an audience: it gets what a webhook post (no user) gets.
     asker = None if event.get("bot_id") else event.get("user")
+    failed = False
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker, surface=SlackSurface(client), attachments=parts)
     except Exception as exc:  # one clear message, no dozen "did not run" cards
+        failed = True
         # The exception goes to the log only (#352). A router failure's text is
         # the whole multi-provider dump -- deployment hashes, fallback groups,
         # vendor JSON with account ids -- which nobody in the channel can act on
@@ -603,10 +672,19 @@ def _turn(event, say, client, logger):
         # redact.install_logging(), the traceback included (#72).
         logger.exception("handler failed: channel=%s thread=%s", channel, thread_ts)
         reply = handler.failure_line(exc)
-    say(thread_ts=thread_ts, **_reply_payload(reply))
+    try:
+        say(thread_ts=thread_ts, **_reply_payload(reply))
+    except Exception:
+        # The answer never reached the thread, and a redelivery is deduplicated
+        # away, so nothing would replace :eyes: (#476 review). Mark it failed
+        # and let the delivery error propagate to the log as before.
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        raise
     # Anything the turn parked gets Approve/Deny buttons (#50), so a trusted
     # user answers with a click instead of another round-trip through the model.
     _post_pending(client, channel, thread_ts)
+    # After the cards, so "waiting" means a card a human can see (#475).
+    _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=failed)
     # A rung found dead during this or an earlier turn (#353), told once, as its
     # own post so a mirror never carries it. Only in a trusted user's turn: an
     # operator notice belongs to an operator, not a client channel, a stranger's

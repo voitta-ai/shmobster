@@ -209,7 +209,10 @@ someone who has done it before.
 @mention it in a channel it has been invited to, **or just message it
 directly** -- in a DM the message is the address, so no mention is needed
 (#23). It reacts `:eyes:` as soon as it has the message (#32) and replies in
-the thread; the thread is the session, so a follow-up does not have to repeat
+the thread. When the turn is over, `:eyes:` becomes a verdict (#475):
+`:white_check_mark:` when it is finished, `:raised_hand:` while a card in the
+thread waits on a human (it turns into a check mark once the task resumes and
+finishes), `:x:` when the turn failed. The thread is the session, so a follow-up does not have to repeat
 itself (#11). Attach an image or a text file and it reads it (#68).
 
 A DM is the same turn as a mention: same handler, same policy lookup, same
@@ -299,7 +302,7 @@ name and, ideally, a dedicated test channel to avoid cross-talk.
 > `slack.app_token`, and look for other long-running Socket Mode jobs
 > (`launchctl list`). An incoming webhook cannot be the cause: it only posts.
 
-> The manifest includes `reactions:write` (for the `:eyes:` "on it" ack). Apps
+> The manifest includes `reactions:write` (for the `:eyes:` "on it" ack and the end-of-turn mark). Apps
 > created from the manifest get it automatically; an app that predates the scope
 > must **reinstall** to grant it (OAuth & Permissions -> add the scope ->
 > Reinstall to Workspace) -- until then the reaction just no-ops.
@@ -317,7 +320,7 @@ Every bot scope the loop actually uses, all granted by
 | `groups:history` | the same, in private channels |
 | `im:history`, `mpim:history` | the same, in DMs and group DMs |
 | `message.im` event | receive direct messages, which are answered without a mention (#23) |
-| `reactions:write` | the `:eyes:` "on it" ack |
+| `reactions:write` | the `:eyes:` "on it" ack, and the end-of-turn mark that replaces it (#475) |
 | `files:read` | download image and text attachments on a mention (#68) |
 | `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes |
 

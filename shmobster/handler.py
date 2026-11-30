@@ -396,7 +396,7 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
                 ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                 result = learning.dispatch(name, args, ctx)
             elif name in surface_tools:
-                result = surface.call_tool(name, args, channel)
+                result = surface.call_tool(name, args, channel, user_id)
             elif name in skills.NAMES:
                 result = skills.dispatch(name, args, channel)
             elif name in mcp.names(channel, policy):

@@ -37,7 +37,7 @@ class Surface:
         """Tool schemas only this surface can serve (#450's send_image)."""
         return []
 
-    def call_tool(self, name, args, channel):
+    def call_tool(self, name, args, channel, user_id=None):
         return f"unknown tool: {name}"
 
     def withdrawn(self, channel, thread_ts, req_id, req, note):

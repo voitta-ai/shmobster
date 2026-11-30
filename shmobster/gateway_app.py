@@ -1047,7 +1047,11 @@ def _history(conversation_id, current, medium="signal", channel=None):
         msgs = _call("GET", path + urllib.parse.urlencode({"limit": _HISTORY})).get("messages", [])
     except Exception:  # noqa: BLE001
         return None
-    before, trailing = _gaps(path, msgs)
+    try:
+        before, trailing = _gaps(path, msgs)
+    except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
+        logging.warning("gateway: could not place withheld messages in history", exc_info=True)
+        before, trailing = {}, None
     entries, sent_files = [], False      # lines, and a gap's line where one falls
     for i, m in enumerate(msgs):
         gap = before.get(m.get("message_id")) if i else None   # before the oldest shown: not part of it

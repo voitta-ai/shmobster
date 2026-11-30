@@ -1030,7 +1030,9 @@ def _gaps(path, msgs):
         return ({}, None)
     # A trailing run belongs after the last message shown only if nothing else
     # came between: a message that arrived after the first read is not shown.
-    if known and last != known[-1]:
+    # With nothing in the first read, any message in the wider one is newer than
+    # it, so a run after it is not after anything shown.
+    if (known and last != known[-1]) or (not known and any(not m.get("unaddressed") for m in wide)):
         run = None
     retval = (before, run)
     return retval

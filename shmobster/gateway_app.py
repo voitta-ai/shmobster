@@ -47,7 +47,7 @@ from .surface import Surface
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
-_HISTORY_ROWS = 100      # rows asked for, gaps included, to find _HISTORY real messages
+_HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
 # Only for command output now; cards are bounded by _card_command below.
 _CARD_COMMAND_MAX = 20000
 _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IGNORECASE)
@@ -993,14 +993,29 @@ def _history(conversation_id, current, medium="signal", channel=None):
     """The conversation so far, labelled by speaker, as slack_app does for a
     thread. Best-effort: no history is a turn without context, not a failure.
 
-    Group messages that addressed no agent come back as gaps and are shown as
-    gaps (`_gap_line`). They count against the gateway's limit, so this asks for
-    more rows than it shows and keeps the last `_HISTORY` real messages."""
+    Group messages that addressed no agent are shown as gaps (`_gap_line`).
+    Two requests, because those rows count against the gateway's limit and it
+    has no paging: the real messages come from the addressed-only history, as
+    they always did, so a busy stretch of chatter cannot push them out; a second,
+    wider request only says where the gaps fall among them. If that one fails or
+    does not reach back far enough, the older messages are shown without gaps."""
+    path = f"/v1/conversations/{conversation_id}/history?"
     try:
-        q = urllib.parse.urlencode({"limit": _HISTORY_ROWS, "unaddressed": "true"})
-        msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}").get("messages", [])
+        real = _call("GET", path + urllib.parse.urlencode({"limit": _HISTORY})).get("messages", [])
     except Exception:  # noqa: BLE001
         return None
+    try:
+        wide = _call("GET", path + urllib.parse.urlencode(
+            {"limit": _HISTORY_ROWS, "unaddressed": "true"})).get("messages", [])
+    except Exception:  # noqa: BLE001
+        wide = []
+    real_ids = {m.get("message_id") for m in real}
+    wide_ids = {m.get("message_id") for m in wide}
+    msgs = ([m for m in real if m.get("message_id") not in wide_ids]
+            + [m for m in wide if m.get("unaddressed") or m.get("message_id") in real_ids])
+    while real and msgs and msgs[0].get("unaddressed"):
+        msgs.pop(0)                      # before the oldest message shown: not part of it.
+                                         # With nothing shown, the gaps are all there is to say.
     entries, sent_files = [], False      # each a line (str) or a gap [people, agents]
     for m in msgs:
         if m.get("message_id") == current:
@@ -1037,17 +1052,7 @@ def _history(conversation_id, current, medium="signal", channel=None):
             entries.append(f"[{who}] {text}")
         sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
                                        for p in m.get("parts") or [])
-    kept, shown = [], 0
-    for e in reversed(entries):
-        if isinstance(e, str):
-            if shown == _HISTORY:
-                break
-            shown += 1
-        kept.append(e if isinstance(e, str) else _gap_line(e))
-    lines = list(reversed(kept))
-    if lines and not any(not ln.startswith("[not shown to me]") for ln in lines):
-        lines = []                       # only gaps: no conversation to show
-    retval = "\n".join(lines) or None
+    retval = "\n".join(e if isinstance(e, str) else _gap_line(e) for e in entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES
     return retval

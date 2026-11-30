@@ -126,24 +126,28 @@ def _mark_turn_end(client, channel, thread_ts, ts=None, failed=False):
     `ts` is the message that started this turn (None for a resume, which has
     no message of its own). A failure marks only that message, or on a resume
     the ones waiting on it. Otherwise the thread decides: anything still parked
-    means every message that led to it is waiting on a human; nothing parked
-    means the task is over, and so is every earlier wait in the thread -- a
-    typed "approve", a resume or a withdrawal can be what ended it."""
+    means every message that led to it is waiting on a human; a command still
+    running or a resume in flight means the task is not over, so this message
+    keeps :eyes: and joins the ones that resume will mark (#476 review: a
+    follow-up during an approved run must not read as "done"); nothing under
+    way means the task is over, and so is every earlier wait in the thread --
+    a typed "approve", a resume or a withdrawal can be what ended it."""
     key = (channel, thread_ts)
     try:
         if failed:
             targets = [ts] if ts else list(_AWAITING.pop(key, ()))
             for t in targets:
                 _set_mark(client, channel, t, _MARK_FAILED)
-        elif approvals.pending_in(channel, thread_ts):
+        elif approvals.busy(channel, thread_ts):
             held = _AWAITING.pop(key, [])
             if ts and ts not in held:
                 held.append(ts)
             _AWAITING[key] = held
             if len(_AWAITING) > _AWAITING_MAX:
                 del _AWAITING[next(iter(_AWAITING))]
-            if ts:
-                _set_mark(client, channel, ts, _MARK_WAITING)
+            if approvals.pending_in(channel, thread_ts):
+                for t in held:
+                    _set_mark(client, channel, t, _MARK_WAITING)
         else:
             for t in list(_AWAITING.pop(key, ())) + ([ts] if ts else []):
                 _set_mark(client, channel, t, _MARK_DONE)
@@ -326,6 +330,11 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
                        {"command": outcome["command"], "requester": outcome["requester"]},
                        approved=outcome["approved"], result=outcome["result"],
                        user_id=outcome["user_id"])
+    elif not approvals.busy(channel, thread_ts):
+        # The task was waiting on this request alone, and it will never run:
+        # the messages marked waiting on it did not get their answer (#476
+        # review), and nothing else would ever take the hand down.
+        _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
 def _post_pending(client, channel, thread_ts):
@@ -663,7 +672,14 @@ def _turn(event, say, client, logger):
         # redact.install_logging(), the traceback included (#72).
         logger.exception("handler failed: channel=%s thread=%s", channel, thread_ts)
         reply = handler.failure_line(exc)
-    say(thread_ts=thread_ts, **_reply_payload(reply))
+    try:
+        say(thread_ts=thread_ts, **_reply_payload(reply))
+    except Exception:
+        # The answer never reached the thread, and a redelivery is deduplicated
+        # away, so nothing would replace :eyes: (#476 review). Mark it failed
+        # and let the delivery error propagate to the log as before.
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        raise
     # Anything the turn parked gets Approve/Deny buttons (#50), so a trusted
     # user answers with a click instead of another round-trip through the model.
     _post_pending(client, channel, thread_ts)

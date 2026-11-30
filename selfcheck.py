@@ -40,6 +40,8 @@ for _var in (
     "HEROKU_API_KEY",
     # the example gateway token (#336)
     "SHMOBSTER_GATEWAY_TOKEN",
+    # the example image API key (#486)
+    "OPENAI_API_KEY",
 ):
     os.environ.setdefault(_var, f"selfcheck-placeholder-{_var.lower()}")
 

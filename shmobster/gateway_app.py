@@ -47,6 +47,7 @@ from .surface import Surface
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
+_HISTORY_ROWS = 100      # rows asked for, gaps included, to find _HISTORY real messages
 # Only for command output now; cards are bounded by _card_command below.
 _CARD_COMMAND_MAX = 20000
 _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IGNORECASE)
@@ -970,19 +971,46 @@ def _text(data, channel=None, names=True, files=True):
     return retval
 
 
+def _gap_line(gap):
+    """One line for a run of group messages that addressed no agent. The gateway
+    keeps only that they happened and whether a person or an agent wrote them,
+    so that is all this can say -- but saying it is the point: without it the
+    model reads the conversation as complete, and when another agent (which sees
+    the whole group on its own account) cites one of those messages, it denies
+    the message exists."""
+    people, agents = gap
+    who = " and ".join(p for p in (
+        f"{people} from {'a person' if people == 1 else 'people'}" if people else "",
+        f"{agents} from {'an agent' if agents == 1 else 'agents'}" if agents else "") if p)
+    n = people + agents
+    retval = (f"[not shown to me] {n} message{'s' if n != 1 else ''} here ({who}) did not "
+              "address me, so I was not given their words or who wrote them. Someone "
+              "who refers to them saw them; I did not.")
+    return retval
+
+
 def _history(conversation_id, current, medium="signal", channel=None):
     """The conversation so far, labelled by speaker, as slack_app does for a
-    thread. Best-effort: no history is a turn without context, not a failure."""
+    thread. Best-effort: no history is a turn without context, not a failure.
+
+    Group messages that addressed no agent come back as gaps and are shown as
+    gaps (`_gap_line`). They count against the gateway's limit, so this asks for
+    more rows than it shows and keeps the last `_HISTORY` real messages."""
     try:
-        q = urllib.parse.urlencode({"limit": _HISTORY})
+        q = urllib.parse.urlencode({"limit": _HISTORY_ROWS, "unaddressed": "true"})
         msgs = _call("GET", f"/v1/conversations/{conversation_id}/history?{q}").get("messages", [])
     except Exception:  # noqa: BLE001
         return None
-    lines, sent_files = [], False
+    entries, sent_files = [], False      # each a line (str) or a gap [people, agents]
     for m in msgs:
         if m.get("message_id") == current:
             continue
         sender = m.get("sender") or {}
+        if m.get("unaddressed"):
+            if not entries or isinstance(entries[-1], str):
+                entries.append([0, 0])
+            entries[-1][1 if sender.get("agent") else 0] += 1
+            continue
         text = _text(m, channel)
         if m.get("message_id") in _TOOL_POSTS:
             who = _tool_label(_TOOL_POSTS[m["message_id"]])
@@ -1006,9 +1034,19 @@ def _history(conversation_id, current, medium="signal", channel=None):
                     if channel and (_member(channel, sender.get("id")) or {}).get("agent") else "")
             who += " (trusted)" if admin_tools.is_trusted(user) else ""
         if text:
-            lines.append(f"[{who}] {text}")
+            entries.append(f"[{who}] {text}")
         sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
                                        for p in m.get("parts") or [])
+    kept, shown = [], 0
+    for e in reversed(entries):
+        if isinstance(e, str):
+            if shown == _HISTORY:
+                break
+            shown += 1
+        kept.append(e if isinstance(e, str) else _gap_line(e))
+    lines = list(reversed(kept))
+    if lines and not any(not ln.startswith("[not shown to me]") for ln in lines):
+        lines = []                       # only gaps: no conversation to show
     retval = "\n".join(lines) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES

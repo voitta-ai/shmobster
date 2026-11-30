@@ -311,6 +311,11 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
         system += "\n\n" + _proj
     if thread_context:
         system += "\n\n## Conversation so far in this thread\n" + thread_context
+    # After the thread, for the reason IMAGES_SENT is (#437): a history written
+    # in the old register would otherwise outweigh the voice it replaces.
+    _voice = skills.voice_block(channel)
+    if _voice:
+        system += "\n\n" + _voice
     if any(isinstance(p, dict) and p.get("type") == "image_url" for p in attachments or ()):
         # After the thread, so it is the last word on the subject (#437): an
         # answer in that history saying you could not read images was true

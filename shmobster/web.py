@@ -239,7 +239,13 @@ class _PinnedHTTP(urllib.request.HTTPHandler):
 
 class _PinnedHTTPS(urllib.request.HTTPSHandler):
     def __init__(self, pinned, watch):
-        super().__init__(context=ssl.create_default_context())
+        # ALPN by hand: http.client adds `http/1.1` only to a context it builds
+        # itself, and a ClientHello without ALPN is a bot fingerprint to some
+        # edges -- WordPress.com answered every fetch with a 403 while curl and
+        # plain urllib, same User-Agent, got 200.
+        context = ssl.create_default_context()
+        context.set_alpn_protocols(["http/1.1"])
+        super().__init__(context=context)
         self._pinned = pinned
         self._watch = watch
 

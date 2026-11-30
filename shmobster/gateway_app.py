@@ -1009,13 +1009,13 @@ def _gaps(path, msgs):
     except Exception:  # noqa: BLE001
         return ({}, None)
     ids = set(known)
-    before, run, seen = {}, None, []
+    before, run, seen, last = {}, None, [], None
     for m in wide:
         if m.get("unaddressed"):
             run = run or [0, 0]
             run[1 if (m.get("sender") or {}).get("agent") else 0] += 1
             continue
-        mid = m.get("message_id")
+        mid = last = m.get("message_id")
         if mid in ids:
             seen.append(mid)
             if run:
@@ -1023,6 +1023,10 @@ def _gaps(path, msgs):
         run = None
     if seen != [k for k in known if k in set(seen)]:
         return ({}, None)
+    # A trailing run belongs after the last message shown only if nothing else
+    # came between: a message that arrived after the first read is not shown.
+    if known and last != known[-1]:
+        run = None
     retval = (before, run)
     return retval
 

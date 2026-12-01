@@ -205,6 +205,11 @@ _DEFERRED = {}  # (channel, thread_ts) -> the resume() arguments
 # coming. take_deferred() reads this so a withdrawal cannot resume the thread
 # under a click that is still running -- that click resumes it when it is done.
 _RESOLVING = {}  # request id -> the request dict
+# Everyone whose resolution feeds a thread's next resume (#519). The resumed
+# turn reads the whole thread, so an outcome deferred while other cards were
+# parked shapes it as much as the last click does; each of those people caps
+# what that turn's admin tools may do, not only the one who resolved last.
+_RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
 
 
 def _parked(channel, thread_ts, pool):
@@ -247,6 +252,10 @@ def begin_resume(channel, thread_ts, outcome=None):
     keeping it would let a later withdrawal resume the thread a second time."""
     key = (channel, thread_ts)
     with _LOCK:
+        if outcome is not None and outcome.get("user_id"):
+            _RESOLVERS.setdefault(key, set()).add(outcome["user_id"])
+            while len(_RESOLVERS) > _MAX:
+                del _RESOLVERS[next(iter(_RESOLVERS))]
         if key in _RESUMING:
             retval = False
         elif _parked(channel, thread_ts, _PENDING.values()):
@@ -284,6 +293,14 @@ def take_deferred(channel, thread_ts):
             retval = None
         else:
             retval = _DEFERRED.pop(key, None)
+    return retval
+
+
+def take_resolvers(channel, thread_ts):
+    """Everyone who resolved a request feeding the resume just claimed (#519),
+    taken so the next round of parks starts empty."""
+    with _LOCK:
+        retval = _RESOLVERS.pop((channel, thread_ts), set())
     return retval
 
 

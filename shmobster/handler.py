@@ -159,10 +159,11 @@ def resume(req_id, approved, command, result, thread_context=None, channel=None,
         logging.info("resume: [%s] resolved, but this thread is not ready to continue "
                      "(still parked, or already resuming)", req_id)
         return None
+    resolvers = {user_id} | (approvals.take_resolvers(channel, thread_ts) if channel is not None else set())
     try:
         retval = _resume_turn(req_id, approved, command, result, thread_context,
                               channel, thread_ts, user_id, surface, requester,
-                              attachments, attachment_notes)
+                              attachments, attachment_notes, resolvers)
     finally:
         if channel is not None:
             approvals.end_resume(channel, thread_ts)
@@ -178,7 +179,7 @@ def _who(channel, user_id, surface):
 
 def _resume_turn(req_id, approved, command, result, thread_context, channel,
                  thread_ts, user_id, surface, requester=None,
-                 attachments=None, attachment_notes=None):
+                 attachments=None, attachment_notes=None, resolvers=None):
     # Scrubbed here as well as upstream: a command line carries credentials
     # routinely, and this text becomes a turn, a trajectory record and whatever
     # the model quotes back (#72, and the same rule approvals follows).
@@ -209,12 +210,13 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # The turn is answered to whoever ASKED, not to whoever approved (#262):
     # the approver is named in the text above, and a task a designer started
     # must not come back written for an operator because an operator clicked.
-    # The approver still caps what the turn may do (#519): a channel delegate
-    # resolving an operator's card must not hand the continuation the
-    # operator's deployment-wide tools.
+    # Every approver feeding this turn still caps what it may do (#519): a
+    # channel delegate resolving one of an operator's cards must not hand the
+    # continuation the operator's deployment-wide tools.
     retval = handle(text, thread_context=thread_context, channel=channel,
                     thread_ts=thread_ts, user_id=requester or user_id,
-                    surface=surface, attachments=attachments, resumed_by=user_id)
+                    surface=surface, attachments=attachments,
+                    resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
 
 

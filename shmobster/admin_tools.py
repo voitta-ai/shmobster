@@ -535,10 +535,9 @@ def dispatch(name, args, ctx):
         return f"unknown admin tool: {name}"
     user_id = ctx.get("user_id")
     # A resumed turn runs as the requester but was set going by whoever
-    # resolved the card, so both must be allowed (#519).
-    resumer = ctx.get("resumed_by")
+    # resolved its cards, so all of them must be allowed (#519).
     channel = ctx.get("channel")
-    if not (_may(name, user_id, channel) and (not resumer or _may(name, resumer, channel))):
+    if not (_may(name, user_id, channel) and all(_may(name, r, channel) for r in ctx.get("resumed_by") or ())):
         what = {
             "set_policy": "change my config restrictions",
             "reload_skills": "reload my skills",

@@ -8,7 +8,7 @@ import json
 import logging
 import re
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, policy as policy_mod, projectdocs, redact, skills, slack_tools, spine, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -216,12 +216,24 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None):
+    """One turn: the reply to post, or None when there is nothing to post -- a
+    channel past its daily spending cap that was already told this hour (#496)."""
+    try:
+        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments)
+    finally:
+        spend.end()
+    return retval
+
+
+def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
     # Resolved for the asker (#338): with `user_env`, the credentials a command
     # runs with are that person's, not the channel's.
     policy = policy_mod.resolve(channel, user_id)
+    # Every model call this turn reserves against the channel's daily cap (#496).
+    spend.begin(channel, policy)
     flagging = False
     surface_tools = set()
     tool_schemas = list(tools.TOOLS)
@@ -399,83 +411,96 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
         retval = _finalize(answer, steps, capped)
         return retval
 
-    while steps < config.MAX_TOOL_STEPS:
-        steps += 1
-        msg = llm.complete(messages, tools=tool_schemas)
-        calls = getattr(msg, "tool_calls", None)
-        if not calls:
-            retval = _done(msg.content)
-            return retval
-        messages.append(msg.model_dump())
-        pending_images = []      # view_image output, shown after every tool result of this step
-        for call in calls:
-            try:
-                args = json.loads(call.function.arguments or "{}")
-            except ValueError:
-                args = {}
-            name = call.function.name
-            if name in admin_tools.NAMES:
-                ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
-                result = admin_tools.dispatch(name, args, ctx)
-                # An admin tool (set_policy) may have just changed this channel's
-                # policy; re-resolve so the rest of THIS turn's tool calls see the
-                # new scope instead of the stale dict from turn start (#58).
-                policy = policy_mod.resolve(channel, user_id)
-            elif name in learning.NAMES:
-                ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
-                result = learning.dispatch(name, args, ctx)
-            elif name in surface_tools:
-                result = surface.call_tool(name, args, channel, user_id)
-            elif name in skills.NAMES:
-                result = skills.dispatch(name, args, channel)
-            elif name in mcp.names(channel, policy):
-                # A read tool runs here; a mutate tool parks and returns the
-                # pending message, resumed later like any approved command (#299).
-                result = mcp.dispatch(name, args, policy, channel, thread_ts, user_id)
-            elif name in slack_tools.NAMES:
-                # The turn's channel and policy, so a slack tool is scoped to
-                # where the turn is happening rather than to any channel the
-                # bot belongs to (#151).
-                result = slack_tools.dispatch(
-                    name, args, surface.client if surface is not None else None,
-                    {"channel": channel, "policy": policy, "thread_ts": thread_ts},
+    try:
+        while steps < config.MAX_TOOL_STEPS:
+            steps += 1
+            msg = llm.complete(messages, tools=tool_schemas)
+            calls = getattr(msg, "tool_calls", None)
+            if not calls:
+                retval = _done(msg.content)
+                return retval
+            messages.append(msg.model_dump())
+            pending_images = []      # view_image output, shown after every tool result of this step
+            for call in calls:
+                try:
+                    args = json.loads(call.function.arguments or "{}")
+                except ValueError:
+                    args = {}
+                name = call.function.name
+                if name in admin_tools.NAMES:
+                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
+                    result = admin_tools.dispatch(name, args, ctx)
+                    # An admin tool (set_policy) may have just changed this channel's
+                    # policy; re-resolve so the rest of THIS turn's tool calls see the
+                    # new scope instead of the stale dict from turn start (#58).
+                    policy = policy_mod.resolve(channel, user_id)
+                    spend.begin(channel, policy)
+                elif name in learning.NAMES:
+                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
+                    result = learning.dispatch(name, args, ctx)
+                elif name in surface_tools:
+                    result = surface.call_tool(name, args, channel, user_id)
+                elif name in skills.NAMES:
+                    result = skills.dispatch(name, args, channel)
+                elif name in mcp.names(channel, policy):
+                    # A read tool runs here; a mutate tool parks and returns the
+                    # pending message, resumed later like any approved command (#299).
+                    result = mcp.dispatch(name, args, policy, channel, thread_ts, user_id)
+                elif name in slack_tools.NAMES:
+                    # The turn's channel and policy, so a slack tool is scoped to
+                    # where the turn is happening rather than to any channel the
+                    # bot belongs to (#151).
+                    result = slack_tools.dispatch(
+                        name, args, surface.client if surface is not None else None,
+                        {"channel": channel, "policy": policy, "thread_ts": thread_ts},
+                    )
+                elif name == "withdraw_request":
+                    # Routed here, not through tools.dispatch, because retiring the
+                    # card needs the surface (#350).
+                    result = tools.withdraw_request(args.get("request_id", ""), channel, thread_ts,
+                                                    surface=surface, replaced_by=args.get("replaced_by"),
+                                                    user_id=user_id)
+                else:
+                    result = tools.dispatch(name, args, policy, channel, thread_ts, user_id)
+                # A tool can hand back pixels (view_image): {"text", "images"}. A
+                # tool message carries text only on most vendors, so the images
+                # follow as a user message the model reads next, labelled as the
+                # tool's output, never as something a person sent.
+                shown = []
+                if isinstance(result, dict) and isinstance(result.get("images"), list):
+                    shown = [p for p in result["images"] if isinstance(p, dict) and p.get("type") == "image_url"]
+                    result = str(result.get("text") or "")
+                # Redact at collection (#72): every downstream copy -- this context,
+                # the vendor's logs, the Slack message -- inherits the scrub, and a
+                # credential never reaches the model to be repeated later.
+                messages.append(
+                    {"role": "tool", "tool_call_id": call.id, "content": redact.scrub(result)}
                 )
-            elif name == "withdraw_request":
-                # Routed here, not through tools.dispatch, because retiring the
-                # card needs the surface (#350).
-                result = tools.withdraw_request(args.get("request_id", ""), channel, thread_ts,
-                                                surface=surface, replaced_by=args.get("replaced_by"),
-                                                user_id=user_id)
-            else:
-                result = tools.dispatch(name, args, policy, channel, thread_ts, user_id)
-            # A tool can hand back pixels (view_image): {"text", "images"}. A
-            # tool message carries text only on most vendors, so the images
-            # follow as a user message the model reads next, labelled as the
-            # tool's output, never as something a person sent.
-            shown = []
-            if isinstance(result, dict) and isinstance(result.get("images"), list):
-                shown = [p for p in result["images"] if isinstance(p, dict) and p.get("type") == "image_url"]
-                result = str(result.get("text") or "")
-            # Redact at collection (#72): every downstream copy -- this context,
-            # the vendor's logs, the Slack message -- inherits the scrub, and a
-            # credential never reaches the model to be repeated later.
-            messages.append(
-                {"role": "tool", "tool_call_id": call.id, "content": redact.scrub(result)}
-            )
-            if shown:
-                pending_images.append((name, shown))
-            trace.append(trajectory.step(name, args, result))
-        # After the whole step: a vendor expects every tool result directly
-        # after the call that asked for it, so the images cannot sit between.
-        for _name, _shown in pending_images:
-            messages.append({"role": "user", "content": [
-                {"type": "text", "text": f"[{_name} output: the image you asked to see. Nobody sent it. "
-                                         "Describe only what you actually see in it; if no image "
-                                         "reaches you here (a model that reads text only), say "
-                                         "you could not view it, and do not guess.]"}] + _shown})
-    # Hit the step cap -> one final tools-less call so the user gets a real
-    # answer from what we gathered, instead of a dead-end "(stopped)" message.
-    final = llm.complete(messages)
-    answer = final.content or "(reached the tool-step limit without a definitive answer)"
-    retval = _done(answer, capped=True)
-    return retval
+                if shown:
+                    pending_images.append((name, shown))
+                trace.append(trajectory.step(name, args, result))
+            # After the whole step: a vendor expects every tool result directly
+            # after the call that asked for it, so the images cannot sit between.
+            for _name, _shown in pending_images:
+                messages.append({"role": "user", "content": [
+                    {"type": "text", "text": f"[{_name} output: the image you asked to see. Nobody sent it. "
+                                             "Describe only what you actually see in it; if no image "
+                                             "reaches you here (a model that reads text only), say "
+                                             "you could not view it, and do not guess.]"}] + _shown})
+        # Hit the step cap -> one final tools-less call so the user gets a real
+        # answer from what we gathered, instead of a dead-end "(stopped)" message.
+        final = llm.complete(messages)
+        answer = final.content or "(reached the tool-step limit without a definitive answer)"
+        retval = _done(answer, capped=True)
+        return retval
+    except spend.CapReached as exc:
+        # Refused before the first model call: nothing was done, so this is a
+        # refusal, said at most hourly (#496). Past it, a turn that had started
+        # says where it stopped, every time.
+        logging.info("spend: refused a model call in %s: %s", channel, exc.why or "cap reached")
+        if steps <= 1:
+            note = spend.notice(exc)
+            retval = _finalize(note, 0) if note else None
+            return retval
+        retval = _done(spend.line(exc) + " I stopped partway through, so this is not finished.")
+        return retval

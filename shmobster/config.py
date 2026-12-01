@@ -195,6 +195,10 @@ GATEWAY_ACCOUNT_NAME = _gateway.get("account_name", "")   # the shared account's
 # The image API for draw_panel (#486): {"api_key": "${OPENAI_API_KEY}", "api_base": ...}.
 # Held by this process only; a channel opts in with its policy's `images` key.
 IMAGES = _cfg.get("images") or {}
+
+# The daily dollar cap (#496): what one model call reserves against a channel's
+# `max_usd_per_day` before it is made. The cap itself is per channel policy.
+SPEND = _cfg.get("spend") or {}
 if _gateway.get("conversations") and GATEWAY_URL:
     # Ignoring it would quietly drop each group's link (its policy) and mirror.
     # With no url the key never did anything (the shipped example carried one).
@@ -457,6 +461,19 @@ if isinstance(LOG_BACKUPS, bool) or not isinstance(LOG_BACKUPS, int) or LOG_BACK
     raise SystemExit(f"config logging.backups must be a non-negative integer (got {LOG_BACKUPS!r})")
 _positive_int("max_tool_steps", MAX_TOOL_STEPS)
 _positive_int("warn_tool_steps", WARN_TOOL_STEPS)
+
+
+def _positive_usd(name, v):
+    if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0):
+        raise SystemExit(f"config {name} must be a positive number of dollars (got {v!r})")
+
+
+_positive_usd("spend.model_call_reserve_usd", SPEND.get("model_call_reserve_usd"))
+for _model, _rates in (IMAGES.get("prices") or {}).items():
+    if not isinstance(_rates, dict):
+        raise SystemExit(f"config images.prices.{_model} must be an object")
+    for _k in ("input_per_mtok", "output_per_mtok", "worst_case_usd"):
+        _positive_usd(f"images.prices.{_model}.{_k}", _rates.get(_k))
 if WARN_TOOL_STEPS >= MAX_TOOL_STEPS:
     raise SystemExit(
         f"config warn_tool_steps ({WARN_TOOL_STEPS}) must be < "

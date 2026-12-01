@@ -1560,6 +1560,8 @@ def _turn(data):
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
         reply = handler.failure_line(exc)
+    if reply is None:    # past the spending cap, and told so this hour (#496)
+        return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
     send(channel, reply, reply_to=data["message_id"], key=key)
     _post_pending(channel, surface)

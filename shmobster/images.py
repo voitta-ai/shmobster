@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, attachments, config, cost, sandbox, spine, state
+from . import admin_tools, attachments, config, cost, sandbox, spend, spine, state
 
 _API = (config.IMAGES.get("api_base") or "https://api.openai.com/v1").rstrip("/")
 _TIMEOUT = 600            # one image call; the model can take minutes
@@ -370,13 +370,32 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
         jobs.append((i, prompt, refs, target))
     if not jobs:
         return "\n".join(lines)
+    model = str(conf.get("model") or "gpt-image-2")
+    quality = str(conf.get("quality") or "high")
+    # The dollar cap (#496), beside the count and independent of it: each image
+    # reserves its model's worst case before any request leaves.
+    usd_cap = spend.cap(pol)
+    worst = ((config.IMAGES.get("prices") or {}).get(model) or {}).get("worst_case_usd")
+    if usd_cap is not None and not worst:
+        return (f"could not draw: this conversation has a daily spending cap, and {model} has no "
+                f"images.prices worst_case_usd to reserve against it; an operator has to set it")
     cap = int(conf.get("max_per_day") or 0)
     ok, left = _reserve(channel, len(jobs), cap)
     if not ok:
         return (f"could not draw: the channel's daily cap is {cap} images and {max(left, 0)} "
                 f"remain today, short of the {len(jobs)} asked for")
-    model = str(conf.get("model") or "gpt-image-2")
-    quality = str(conf.get("quality") or "high")
+    held = []
+    if usd_cap is not None:
+        for _ in jobs:
+            token = spend.reserve(channel, float(worst), usd_cap)
+            if token is None:
+                for t in held:
+                    spend.settle(t, 0.0)
+                _refund(channel, len(jobs))
+                return (f"could not draw: this conversation's daily spending cap is "
+                        f"${usd_cap:.2f}, and {len(jobs)} image(s) at up to ${float(worst):.2f} "
+                        f"each would pass it; ${spend.spent(channel):.2f} is spent or reserved today")
+            held.append(token)
 
     def one(job):
         i, prompt, refs, target = job
@@ -389,13 +408,18 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
     with ThreadPoolExecutor(max_workers=_PARALLEL, thread_name_prefix="images") as pool:
         results = list(pool.map(one, jobs))
     refused = 0
-    for i, target, png, usage, why, maybe in sorted(results, key=lambda r: r[0]):
+    for n, (i, target, png, usage, why, maybe) in enumerate(sorted(results, key=lambda r: r[0])):
+        token = held[n] if held else None
         if png is None:
             refused += 0 if maybe else 1   # one that may have been billed stays counted
+            if not maybe:
+                spend.settle(token, 0.0)
             lines.append(f"panel {i}: not drawn: {why}")
             continue
         # cost is thread-local to the turn, so it is recorded here, not in the pool.
-        cost.note_image(model, usage)
+        price = cost.image_price(model, usage)
+        cost.note_image(model, usage, price)
+        spend.settle(token, price)         # None, unpriced, keeps the worst case
         try:
             _write(target, png)
             lines.append(f"panel {i}: saved {_shown(target, root)}")

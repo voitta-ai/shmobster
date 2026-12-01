@@ -21,6 +21,8 @@ one, and two channels talking at once cannot pour into each other's total.
 import logging
 import threading
 
+from . import config
+
 _local = threading.local()
 
 
@@ -53,8 +55,10 @@ def _tokens(usage):
 
 
 def note(resp, vendor=None):
-    """Record one completed call. Never raises: a turn that answered is not one
-    to fail over bookkeeping."""
+    """Record one completed call and return its cost, None when unpriced or
+    unreadable. Never raises: a turn that answered is not one to fail over
+    bookkeeping."""
+    retval = None
     try:
         hidden = getattr(resp, "_hidden_params", None) or {}
         cost = hidden.get("response_cost")
@@ -69,18 +73,34 @@ def note(resp, vendor=None):
             "cost": float(cost) if isinstance(cost, (int, float)) else None,
         }
         _calls().append(entry)
+        retval = entry["cost"]
     except Exception:
         logging.exception("cost: could not record a call")
+    return retval
 
 
-def note_image(model, usage=None):
-    """Record one image-model call (#486). Unpriced: the Images API reports
-    tokens, not a price, and None is the honest cost (module docstring)."""
+def image_price(model, usage):
+    """An image call's cost from its token usage and `images.prices[model]`
+    (#496), or None when either is missing: the Images API reports tokens, not
+    a price."""
+    rates = (config.IMAGES.get("prices") or {}).get(model) if model else None
+    retval = None
+    if isinstance(rates, dict) and isinstance(usage, dict):
+        tin, tout = usage.get("input_tokens"), usage.get("output_tokens")
+        pin, pout = rates.get("input_per_mtok"), rates.get("output_per_mtok")
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (tin, tout, pin, pout)):
+            retval = round((tin * pin + tout * pout) / 1_000_000, 6)
+    return retval
+
+
+def note_image(model, usage=None, price=None):
+    """Record one image-model call (#486) at `price`, None when unpriced
+    (module docstring)."""
     try:
         get = (usage or {}).get if isinstance(usage, dict) else (lambda k, d=None: None)
         _calls().append({"vendor": "images", "model": model or None,
                          "prompt_tokens": get("input_tokens"), "completion_tokens": get("output_tokens"),
-                         "cached_tokens": None, "cost": None})
+                         "cached_tokens": None, "cost": price})
     except Exception:
         logging.exception("cost: could not record an image call")
 

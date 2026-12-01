@@ -205,6 +205,13 @@ def clone_repo(repo, policy):
     repo = str(repo or "").strip().removesuffix(".git")
     if not _REPO_NAME.match(repo) or ".." in repo:
         return "could not clone: give the repository as owner/name"
+    # Per-user credentials (#338) mean each person reaches only what their own
+    # token reaches. A clone lands in the channel's shared tree, readable by
+    # everyone in it without their token, so it would hand one person's access
+    # to all of them (#500 review). Such a channel reads GitHub through gh.
+    if policy.get("per_user_env") or policy.get("user_env"):
+        return ("could not clone: this channel uses per-user GitHub credentials, and a clone "
+                "would be readable by everyone in it; read the repository with gh instead")
     allowed = policy.get("github_repos") or []
     if not allowed:
         return "could not clone: this channel has no github_repos to read from"
@@ -250,17 +257,6 @@ def clone_repo(repo, policy):
             # come from the environment and still apply.
             env = {**child_env(policy), "GIT_CONFIG_GLOBAL": os.devnull,
                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
-            # Per-user credentials (#338): the sandbox takes the keychain away
-            # from such a channel's commands so gh cannot fall back to the
-            # operator; this clone runs outside it, so the same holds here by
-            # construction -- gh gets an empty config directory and only the
-            # requester's own GH_TOKEN, if any (#500 review).
-            if policy.get("per_user_env") or policy.get("user_env"):
-                env["GH_CONFIG_DIR"] = staging
-                env.pop("GH_ENTERPRISE_TOKEN", None)
-                if not env.get("GH_TOKEN"):
-                    return ("could not clone: this channel uses per-user GitHub credentials, "
-                            "and none are set for the person asking")
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
                                   env=env, cwd=staging)
         except subprocess.TimeoutExpired:

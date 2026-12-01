@@ -669,7 +669,9 @@ machine's channel layout is versioned separately from the token/key config:
     also why `git clone` fails in a channel. The agent's `clone_repo(owner/name)` tool
     clones a repo in `github_repos` into `repos/<owner>/<name>` under the
     working directory, from outside the sandbox, with no hook templates and no
-    submodules.
+    submodules. It is off in a channel with per-user GitHub credentials
+    (`user_env`): a clone in the shared tree would give everyone one person's
+    access.
 
     It resolves the **operation's target**, not just the checkout's origin
     (#150): `-R`/`--repo` in both spellings, a `GH_REPO=` environment prefix,

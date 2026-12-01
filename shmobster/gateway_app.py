@@ -45,6 +45,12 @@ from concurrent.futures import ThreadPoolExecutor
 from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, policy, proposals, redact, sandbox, spine, state
 from .surface import Surface
 
+# The oldest voitta-gateway this code is written against. An older one ignores
+# parameters it does not know (`unaddressed`, history paging) and answers as
+# if they were not asked, so the agent would degrade silently; below this, or
+# when the gateway does not say its version, nothing is served from it.
+GATEWAY_MIN = (0, 3, 0)
+_VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
@@ -1692,6 +1698,33 @@ def _edited(e, started):
     return retval
 
 
+def _gateway_version():
+    """The gateway's version as (major, minor, patch); None when it reports none.
+    Raises when it cannot be asked."""
+    body = _call("GET", "/v1/channels", timeout=10)
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", str((body or {}).get("gateway_version") or ""))
+    retval = tuple(int(x) for x in m.groups()) if m else None
+    return retval
+
+
+def _new_enough(last_log):
+    """Whether the gateway may be served; logs why not at most hourly. Returns
+    (ok, the time of the last such log)."""
+    try:
+        v = _gateway_version()
+        why = (None if v is not None and v >= GATEWAY_MIN else
+               f"voitta-gateway {'.'.join(map(str, v)) if v else 'without a reported version'} is older "
+               f"than {'.'.join(map(str, GATEWAY_MIN))}, the oldest this shmobster is written against; "
+               "upgrade the gateway")
+    except Exception as exc:  # noqa: BLE001
+        why = f"could not ask voitta-gateway its version ({type(exc).__name__})"
+    if why and time.time() - last_log >= 3600:
+        logging.error("gateway: not serving: %s", why)
+        last_log = time.time()
+    retval = (why is None, last_log)
+    return retval
+
+
 def _loop():
     """Poll, hand each message to a worker, and ack (persist the cursor) only
     up to the oldest message whose turn has not finished, so a restart re-reads
@@ -1701,6 +1734,12 @@ def _loop():
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
+    ok, last_log = False, 0.0
+    while not ok:                         # nothing is served from a gateway too old to trust
+        ok, last_log = _new_enough(last_log)
+        if not ok:
+            time.sleep(_VERSION_RECHECK)
+    logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
     while True:
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):

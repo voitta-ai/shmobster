@@ -1099,6 +1099,15 @@ Signal reaches the agent through voitta-gateway. The gateway holds the one
 signal-cli process for the account, shared with other agents, and passes on
 only the messages addressed to this one.
 
+**Gateway version.** shmobster names the oldest voitta-gateway it is written
+against (`GATEWAY_MIN` in `gateway_app.py`; each release note says when it
+rises). At boot, and every minute until it passes, it reads `gateway_version`
+from `GET /v1/channels`. Below the minimum, or with no version reported, it
+serves nothing from the gateway and logs `gateway: not serving: ...` once an
+hour. An older gateway ignores parameters it does not know and answers as if
+they were not asked, so serving it would degrade the agent without a sign.
+Upgrade the gateway first, then shmobster.
+
 **Setup.**
 - In `gateway.yaml`:
   - give this agent a consumer with `names` and a `label`;

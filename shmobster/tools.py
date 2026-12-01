@@ -704,6 +704,10 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
     lines = [f"Withdrew [{key}]: it did not run and its card says so."]
     outcome = approvals.take_deferred(channel, thread_ts)
     if outcome is not None:
+        # This turn takes the round over, so nothing will resume it: its
+        # resolvers would otherwise cap an unrelated later round (#520 review).
+        # This turn is capped by its own asker, the one who set it going.
+        approvals.take_resolvers(channel, thread_ts)
         if not outcome["approved"]:
             body = "it did not run."
         else:

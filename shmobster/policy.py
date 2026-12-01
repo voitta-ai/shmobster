@@ -788,6 +788,45 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
     return None
 
 
+def push_destinations(cwd, operand, policy):
+    """The GitHub repos (owner/name) a push to `operand` -- a remote name or a
+    URL -- reaches from `cwd`, resolved the way execution resolves it; [] when
+    any of them is not a GitHub repo or cannot be read."""
+    remotes = _remote_names(cwd, policy)
+    if remotes is None:
+        return []
+    if operand in remotes:
+        retval = _git_push_targets(cwd, policy, only=operand) or []
+        return retval
+    rules = _url_rules(cwd, policy)
+    m = _GITHUB_URL.match(_rewrite(operand, rules)) if rules is not None else None
+    retval = [m.group(1)] if m else []
+    return retval
+
+
+_DEFAULT_BRANCHES = {}       # repo -> (fetched at, default branch)
+
+
+def github_default_branch(repo, policy):
+    """The default branch GitHub reports for `repo`, asked with the channel's
+    own credentials, cached ten minutes; None when it cannot be asked."""
+    import time
+    hit = _DEFAULT_BRANCHES.get(repo.lower())
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    from . import tools  # deferred: tools imports this module
+    try:
+        proc = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"],
+                              capture_output=True, text=True, timeout=15, env=tools.child_env(policy))
+        branch = proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        branch = ""
+    if not branch:
+        return None
+    _DEFAULT_BRANCHES[repo.lower()] = (time.time(), branch)
+    return branch
+
+
 def _github_write(command, tokens):
     """Whether any git or gh segment of `command` may change GitHub."""
     gh = _gh_segment_tokens(command, "gh") if (_invokes(tokens, "gh") or _mentions(command, "gh")) else []

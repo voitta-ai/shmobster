@@ -157,11 +157,10 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # gh nouns whose writes `github_write_free` lets through without a card (#505):
 # issues, pull requests, and API calls; policy checks the repo either way.
 _FREE_GH_NOUNS = frozenset(("issue", "pr", "api", "label"))
-# git push options that rewrite or remove history, or push more than a branch.
-_PUSH_UNFREE = frozenset(("-f", "--force", "--force-with-lease", "--force-if-includes",
-                          "-d", "--delete", "--mirror", "--all", "--tags", "--prune",
-                          "--follow-tags", "--repo", "--receive-pack", "--exec", "-o",
-                          "--push-option"))
+# The only git push options a card-free push may carry (#505 review): no
+# force, delete, mirror, tags, destination overrides or push options.
+_PUSH_FREE_OPTS = frozenset(("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose",
+                             "--porcelain", "--progress"))
 _UNATTENDED_GH_NOUNS = frozenset((
     "pr", "issue", "repo", "run", "workflow", "release", "label", "api",
     "browse", "cache", "gist", "project", "org", "ruleset", "search",
@@ -2312,7 +2311,10 @@ class _Walker:
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
-        elif words and words[0] in _FREE_GH_NOUNS and self._github_write_free():
+        elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
+              and not (len(words) > 1 and words[0] == "issue" and words[1] == "transfer")):
+            # (`gh issue transfer` names a second repo policy does not bind,
+            # so it keeps its card -- #505 review.)
             # `github_write_free`: the operator said writes inside
             # `github_write` need no card. Where they may go is still policy's
             # call: execute() checks every target against `github_write`.
@@ -2343,32 +2345,42 @@ class _Walker:
         return retval
 
     def _free_push(self, rest, directory):
-        """(ok, reason) for `git push` under github_write_free: a plain push of
-        a branch other than the repository's default. Forcing, deleting,
-        mirroring, tags or every branch at once still park, and so does
-        anything whose destination branch this cannot read."""
+        """(ok, reason) for `git push` under github_write_free: a push that
+        names its remote and one or more single branches, none of them the
+        destination repository's default branch as GitHub reports it (#505
+        review). A push naming no refspec (git would use configured push
+        refspecs), a tag, a wildcard, a non-branch ref, any option beyond a
+        plain push, or a destination this cannot verify still parks."""
         if None in rest or self._git_globbed:
             return (False, "git push: an argument is not a literal")
-        bad = next((r for r in rest if r.split("=")[0] in _PUSH_UNFREE or r.startswith(("+", ":"))), None)
-        if bad:
+        if any(r.startswith("-") and r not in _PUSH_FREE_OPTS for r in rest):
+            bad = next(r for r in rest if r.startswith("-") and r not in _PUSH_FREE_OPTS)
             return (False, f"git push: {bad.split('=')[0]} needs a card")
-        st = self.probe.state(directory) if directory is not None else None
-        if st is None:
-            return (False, "git push: not a git working tree here")
-        default = st.get("default_branch")
-        if not default:
-            return (False, "git push: cannot tell the default branch")
         operands = [r for r in rest if not r.startswith("-")]
-        refspecs = operands[1:]
-        if refspecs:
-            targets = [r.split(":", 1)[-1] for r in refspecs]
-        elif st.get("detached"):
-            return (False, "git push: detached HEAD")
-        else:
-            targets = [st.get("branch")]
-        targets = [t.removeprefix("refs/heads/") for t in targets if t]
-        if not targets or any(t in (default, "HEAD") for t in targets):
-            return (False, f"git push: to the default branch ({default}) needs a card")
+        if len(operands) < 2:
+            return (False, "git push: name the remote and the branch to push without a card")
+        remote, refspecs = operands[0], operands[1:]
+        targets = []
+        for spec in refspecs:
+            dst = spec.split(":", 1)[-1]
+            if (spec.startswith(("+", ":")) or spec.count(":") > 1 or "*" in spec
+                    or (dst.startswith("refs/") and not dst.startswith("refs/heads/"))):
+                return (False, f"git push: {spec} is not a single branch")
+            dst = dst.removeprefix("refs/heads/")
+            if not dst or dst == "HEAD":
+                return (False, f"git push: {spec} is not a single branch")
+            targets.append(dst)
+        if directory is None:
+            return (False, "git push: directory not statically known")
+        repos = policy_mod.push_destinations(directory, remote, self.policy)
+        if not repos:
+            return (False, f"git push: cannot tell which GitHub repository {remote} is")
+        for repo in repos:
+            default = policy_mod.github_default_branch(repo, self.policy)
+            if not default:
+                return (False, f"git push: cannot read {repo}'s default branch")
+            if default in targets:
+                return (False, f"git push: to {repo}'s default branch ({default}) needs a card")
         retval = (True, f"git push: {', '.join(targets)}, which this channel's github_write allows")
         return retval
 

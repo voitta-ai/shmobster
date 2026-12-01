@@ -154,6 +154,41 @@ _GH_API_PATH = re.compile(
 )
 
 
+_GH_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull|pulls)(?:/|$)")
+
+
+# gh issue/pr options that take a value, so their value is not the selector.
+_GH_ITEM_VALUE_FLAGS = frozenset((
+    "-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--title", "-c", "--comment",
+    "-l", "--label", "-a", "--assignee", "-m", "--milestone", "-B", "--base", "-H", "--head",
+    "-r", "--reviewer", "-p", "--project", "-T", "--template", "--add-label", "--remove-label",
+    "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer",
+    "--add-project", "--remove-project", "-s", "--state", "-L", "--limit", "-q", "--jq",
+    "--json", "-S", "--search", "--reason", "-A", "--author"))
+
+
+def _gh_item_selector(tokens):
+    """The issue or PR operand of `gh issue|pr <action> <selector>`, or None."""
+    start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+    if start is None:
+        return None
+    words, i = [], start + 1
+    while i < len(tokens):
+        t = tokens[i]
+        if t in _GH_ITEM_VALUE_FLAGS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        words.append(t)
+        if len(words) == 3:
+            break
+        i += 1
+    retval = words[2] if len(words) == 3 and words[0] in ("issue", "pr") else None
+    return retval
+
+
 def _gh_repos(tokens):
     """(repos, unresolvable) for a `gh` command.
 
@@ -195,12 +230,24 @@ def _gh_repos(tokens):
                 unresolvable = True
             else:
                 repos.append(m.group(1))
+    # An issue or PR given as its URL names its repo (#505 review) -- in the
+    # selector position only (the first operand after `issue|pr <action>`,
+    # past option values), never a URL quoted in a body or comment.
+    sel = _gh_item_selector(tokens)
+    m = _GH_ITEM_URL.match(sel or "")
+    if m:
+        repos.append(m.group(1))
     if not repos:
-        # positional owner/repo, e.g. `gh repo view owner/repo`
-        for t in tokens[1:]:
-            if re.match(r"^[\w.-]+/[\w.-]+$", t):
-                repos.append(t)
-                break
+        # positional owner/repo, e.g. `gh repo view owner/repo` -- only for
+        # `gh repo`, whose operand it is. Anywhere else an owner/repo-shaped
+        # word is a title, a body or a path, not a target (#505 review).
+        start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+        nouns = [t for t in tokens[(start or 0) + 1:] if not t.startswith("-")][:1]
+        if nouns == ["repo"]:
+            for t in tokens[1:]:
+                if re.match(r"^[\w.-]+/[\w.-]+$", t):
+                    repos.append(t)
+                    break
     return (repos, unresolvable)
 
 
@@ -248,10 +295,13 @@ def _gh_writes(seg):
             method = t.split("=", 1)[1].upper()
         elif t.startswith("-X") and len(t) > 2:
             method = t[2:].upper()
-        # pflag spellings: `-f k=v`, `-fk=v`, `--field k=v`, `--field=k=v`.
+        # pflag spellings: `-f k=v`, `-fk=v`, `--field k=v`, `--field=k=v`,
+        # and short-flag clusters (`-iXDELETE`, `-pf k=v`): any cluster that
+        # holds X, f or F may set a method or a field, so it counts as a
+        # write (#505 review).
         if t in ("-f", "--raw-field", "-F", "--field", "--input") or t.startswith(
                 ("--raw-field=", "--field=", "--input=")) or (
-                len(t) > 2 and t[0] == "-" and t[1] in "fF"):
+                len(t) > 2 and t[0] == "-" and t[1] != "-" and set(t[1:]) & set("XfF")):
             fields = True
         if t in _GH_VALUE_FLAGS:
             i += 2
@@ -786,6 +836,38 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
                 if not in_scope(r):
                     return f"repo '{r}' not in this channel's {scope} {allowed}"
     return None
+
+
+def push_destinations(cwd, operand, policy):
+    """The GitHub repos (owner/name) a push to `operand` -- a remote name or a
+    URL -- reaches from `cwd`, resolved the way execution resolves it; [] when
+    any of them is not a GitHub repo or cannot be read."""
+    remotes = _remote_names(cwd, policy)
+    if remotes is None:
+        return []
+    if operand in remotes:
+        retval = _git_push_targets(cwd, policy, only=operand) or []
+        return retval
+    rules = _url_rules(cwd, policy)
+    m = _GITHUB_URL.match(_rewrite(operand, rules)) if rules is not None else None
+    retval = [m.group(1)] if m else []
+    return retval
+
+
+def github_default_branch(repo, policy):
+    """The default branch GitHub reports for `repo`, asked with the channel's
+    own credentials; None when it cannot be asked."""
+    # Fresh on every call, never cached (#505 review): a default branch that
+    # changed a minute ago must not let a push to it through.
+    from . import tools  # deferred: tools imports this module
+    try:
+        proc = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"],
+                              capture_output=True, text=True, timeout=15, env=tools.child_env(policy))
+        branch = proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        branch = ""
+    retval = branch or None
+    return retval
 
 
 def _github_write(command, tokens):

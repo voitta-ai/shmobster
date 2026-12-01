@@ -154,6 +154,28 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # (runs a third-party binary), `alias` (same shape as git's), `codespace` (ssh
 # into a remote machine), and `auth` (changes or prints the credential; `auth
 # status` is already granted on its own terms).
+# gh nouns whose writes `github_write_free` lets through without a card (#505):
+# issues, pull requests, and API calls; policy checks the repo either way.
+_FREE_GH_NOUNS = {
+    # Actions that write issues, PRs and labels but cannot move code: no
+    # `pr merge` (it lands on the base branch), no `issue transfer` (a second,
+    # unbound repo), no `issue develop` (creates a branch) -- #505 review.
+    "issue": frozenset(("create", "comment", "edit", "close", "reopen", "lock", "unlock",
+                        "pin", "unpin")),
+    "pr": frozenset(("create", "comment", "edit", "close", "reopen", "review", "ready")),
+    "label": frozenset(("create", "edit", "clone", "delete")),
+    "api": frozenset(),
+}
+# The gh api endpoints a card-free call may name: one repo's issues, pull
+# requests (not merging them) and labels (#505 review).
+_FREE_API_PATH = re.compile(
+    r"^/?repos/[\w.-]+/[\w.-]+/(?:issues(?:/\d+(?:/(?:comments|labels|assignees))?)?|issues/comments/\d+|"
+    r"pulls(?:/\d+(?:/(?:comments|reviews|requested_reviewers))?)?|pulls/comments/\d+|"
+    r"labels(?:/[^/]+)?)$")
+# The only git push options a card-free push may carry (#505 review): no
+# force, delete, mirror, tags, destination overrides or push options.
+_PUSH_FREE_OPTS = frozenset(("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose",
+                             "--porcelain", "--progress"))
 _UNATTENDED_GH_NOUNS = frozenset((
     "pr", "issue", "repo", "run", "workflow", "release", "label", "api",
     "browse", "cache", "gist", "project", "org", "ruleset", "search",
@@ -2215,6 +2237,8 @@ class _Walker:
             why = (f"git {sub}: an argument is not a literal" if None in rest
                    else _git_grep_refusal(rest) if sub == "grep" else None)
             retval = (False, why) if why else (True, f"git {sub}: read-only")
+        elif sub == "push" and self._github_write_free():
+            retval = self._free_push(rest, directory)
         elif sub is None:                 # `git -C <dir>` alone: nothing to vouch for
             retval = (False, "git: no subcommand")
         else:
@@ -2302,6 +2326,19 @@ class _Walker:
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
+        elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
+              and (self._free_api(args) if words[0] == "api"
+                   else len(words) > 1 and words[1] in _FREE_GH_NOUNS[words[0]])):
+            # (`gh issue transfer` names a second repo policy does not bind,
+            # so it keeps its card -- #505 review.)
+            # `github_write_free`: the operator said writes inside
+            # `github_write` need no card. Where they may go is still policy's
+            # call: execute() checks every target against `github_write`.
+            texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
+                retval = (False, "gh --hostname: another host is outside this channel's scope")
+            else:
+                retval = (True, f"gh {words[0]}: a GitHub write this channel's github_write allows")
         elif len(words) >= 2 and words[0] == "auth" and words[1] == _GH_AUTH_READ:
             # Which account is logged in is a read; every other `gh auth`
             # subcommand changes the credential (#236). `--show-token` prints
@@ -2310,6 +2347,91 @@ class _Walker:
             texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
             why = _gh_auth_refusal(texts)
             retval = (False, why) if why else (True, "gh auth status: read-only")
+        return retval
+
+    def _github_write_free(self):
+        """Whether this channel's GitHub writes need no card (#505):
+        `github_write_free` is "all", or "trusted" and the person asking is a
+        trusted user. Never without an explicit `github_write` list, which is
+        what execution checks the target against."""
+        mode = self.policy.get("github_write_free")
+        if not self.policy.get("github_write"):
+            return False
+        retval = mode == "all" or (mode == "trusted" and bool(self.policy.get("_asker_trusted")))
+        return retval
+
+    def _free_api(self, args):
+        """Whether a `gh api` call may skip its card: its endpoint is an issue,
+        pull request or label path of one repo (#505 review). Git refs,
+        contents, branches, merges and everything else that can move code
+        keep their card; policy still checks the repo."""
+        texts = ["gh"] + [_unquote(_text(a, self.src)) if _static(a) else "\x00" for a in args]
+        endpoint = policy_mod._gh_api_endpoint(texts)
+        m = _FREE_API_PATH.match(endpoint or "")
+        retval = bool(m)
+        return retval
+
+    def _free_push(self, rest, directory):
+        """(ok, reason) for `git push` under github_write_free: a push that
+        names its remote and one or more single branches, none of them the
+        destination repository's default branch as GitHub reports it (#505
+        review). A push naming no refspec (git would use configured push
+        refspecs), a tag, a wildcard, a non-branch ref, any option beyond a
+        plain push, or a destination this cannot verify still parks."""
+        if None in rest or self._git_globbed:
+            return (False, "git push: an argument is not a literal")
+        if directory is None:
+            return (False, "git push: directory not statically known")
+        if any(r.startswith("-") and r not in _PUSH_FREE_OPTS for r in rest):
+            bad = next(r for r in rest if r.startswith("-") and r not in _PUSH_FREE_OPTS)
+            return (False, f"git push: {bad.split('=')[0]} needs a card")
+        operands = [r for r in rest if not r.startswith("-")]
+        if len(operands) < 2:
+            return (False, "git push: name the remote and the branch to push without a card")
+        remote, refspecs = operands[0], operands[1:]
+        # A remote with configured push refspecs maps a bare source to a
+        # destination of its choosing; then only an explicit `src:dst` says
+        # where it lands (#505 review).
+        mapped = directory is not None and self.probe._config(directory, f"remote.{remote}.push")
+        targets = []
+        for spec in refspecs:
+            if mapped and ":" not in spec:
+                return (False, f"git push: {remote} has a configured push mapping; name the destination as src:dst")
+            # A destination must be a full refs/heads/ name: git resolves a
+            # shorthand (`heads/main`, `v1`) against the remote's refs, so the
+            # text is not the ref it lands on. A source-only refspec is fine
+            # when its source is a local branch: git pushes it to the same
+            # refs/heads/ name (#505 review).
+            if ":" in spec and not spec.split(":", 1)[1].startswith("refs/heads/"):
+                return (False, f"git push: name the destination of {spec} as refs/heads/<branch>")
+            if ":" not in spec and self.probe._runner(
+                    directory, ["show-ref", "--verify", "--quiet", "refs/heads/" + spec]) is None:
+                return (False, f"git push: {spec} is not a local branch")
+            dst = spec.split(":", 1)[-1]
+            if (spec.startswith(("+", ":")) or spec.count(":") > 1 or "*" in spec
+                    or (dst.startswith("refs/") and not dst.startswith("refs/heads/"))):
+                return (False, f"git push: {spec} is not a single branch")
+            dst = dst.removeprefix("refs/heads/")
+            if not dst or dst == "HEAD":
+                return (False, f"git push: {spec} is not a single branch")
+            targets.append(dst)
+        if directory is None:
+            return (False, "git push: directory not statically known")
+        # Submodules: push.recurseSubmodules can push them too, to remotes and
+        # branches nothing above checked (#505 review).
+        top = self.probe._runner(directory, ["rev-parse", "--show-toplevel"])
+        if top is None or os.path.exists(os.path.join(top.strip(), ".gitmodules")):
+            return (False, "git push: a repository with submodules needs a card")
+        repos = policy_mod.push_destinations(directory, remote, self.policy)
+        if not repos:
+            return (False, f"git push: cannot tell which GitHub repository {remote} is")
+        for repo in repos:
+            default = policy_mod.github_default_branch(repo, self.policy)
+            if not default:
+                return (False, f"git push: cannot read {repo}'s default branch")
+            if default in targets:
+                return (False, f"git push: to {repo}'s default branch ({default}) needs a card")
+        retval = (True, f"git push: {', '.join(targets)}, which this channel's github_write allows")
         return retval
 
     def npm(self, args):

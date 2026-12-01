@@ -660,6 +660,14 @@ machine's channel layout is versioned separately from the token/key config:
     scoped by `github_repos`, as before. On GitHub's side the channel's token
     is the operator's, so this list is shmobster's own enforcement; a
     fine-grained token per channel would make GitHub enforce it too.
+  - `github_write_free` -- `"all"` or `"trusted"`: GitHub writes inside
+    `github_write` need no card. That covers `gh issue`, `gh pr`, `gh label`,
+    `gh api`, and `git push` of a branch other than the repository's default.
+    With `"trusted"`, this applies only when the person asking is a trusted
+    user. Still carded: a push to the default branch, a force push, deleting,
+    mirroring, `--all` and `--tags`. Where a write may go is unchanged:
+    execution checks every target against `github_write`. Without the key,
+    every GitHub write is carded, as before.
   - **Local git, and `clone_repo`.** Git reads (log, show, diff, status, ...)
     run without a card in any checkout the channel's sandbox can see: its own,
     a repo under an `allow_read` root, and a `clone_repo` clone. Repos under

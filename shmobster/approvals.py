@@ -285,7 +285,7 @@ def begin_resume(channel, thread_ts, outcome=None):
     return retval
 
 
-def take_deferred(channel, thread_ts):
+def take_deferred(channel, thread_ts, drain=False):
     """The outcome a withdrawal should resume this thread with, or None (#356).
 
     Only when nothing is parked in the thread any more and a human resolved a
@@ -298,7 +298,12 @@ def take_deferred(channel, thread_ts):
     Not while a request in the thread is being resolved, either: that surface
     calls resume() when it is done, and resuming here first would leave its
     outcome to an "already resuming" refusal. The kept outcome stays; that
-    claim drops it."""
+    claim drops it.
+
+    `drain` is for a caller that takes the round over without resuming it
+    (#519): the round's resolvers go with its outcome, in the same critical
+    section, so a newer round's records cannot be caught in between. A surface
+    that resumes afterwards leaves them for handler.resume."""
     key = (channel, thread_ts)
     with _LOCK:
         if (_parked(channel, thread_ts, _PENDING.values())
@@ -306,6 +311,8 @@ def take_deferred(channel, thread_ts):
             retval = None
         else:
             retval = _DEFERRED.pop(key, None)
+            if retval is not None and drain:
+                _RESOLVERS.pop(key, None)
     return retval
 
 

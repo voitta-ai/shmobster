@@ -702,12 +702,11 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
         except Exception:  # noqa: BLE001 -- the request is gone either way; a stale card resolves to nothing
             logging.exception("could not retire the card for withdrawn [%s]", key)
     lines = [f"Withdrew [{key}]: it did not run and its card says so."]
-    outcome = approvals.take_deferred(channel, thread_ts)
+    # This turn takes the round over, so nothing will resume it: its resolvers
+    # go with the outcome, atomically (#520 review), or they would cap an
+    # unrelated later round. This turn is capped by its own asker.
+    outcome = approvals.take_deferred(channel, thread_ts, drain=True)
     if outcome is not None:
-        # This turn takes the round over, so nothing will resume it: its
-        # resolvers would otherwise cap an unrelated later round (#520 review).
-        # This turn is capped by its own asker, the one who set it going.
-        approvals.take_resolvers(channel, thread_ts)
         if not outcome["approved"]:
             body = "it did not run."
         else:

@@ -12,8 +12,8 @@
 # this file without recompiling is self-revealing instead: the package does not
 # get installed, and selfcheck says so.
 slack-bolt>=1.18
-litellm>=1.110.2
-tree-sitter>=0.26.1
+litellm>=1.111.0
+tree-sitter>=0.27.0
 tree-sitter-bash>=0.21
 pyyaml>=6.0.4
 

@@ -250,6 +250,17 @@ def clone_repo(repo, policy):
             # come from the environment and still apply.
             env = {**child_env(policy), "GIT_CONFIG_GLOBAL": os.devnull,
                    "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
+            # Per-user credentials (#338): the sandbox takes the keychain away
+            # from such a channel's commands so gh cannot fall back to the
+            # operator; this clone runs outside it, so the same holds here by
+            # construction -- gh gets an empty config directory and only the
+            # requester's own GH_TOKEN, if any (#500 review).
+            if policy.get("per_user_env") or policy.get("user_env"):
+                env["GH_CONFIG_DIR"] = staging
+                env.pop("GH_ENTERPRISE_TOKEN", None)
+                if not env.get("GH_TOKEN"):
+                    return ("could not clone: this channel uses per-user GitHub credentials, "
+                            "and none are set for the person asking")
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
                                   env=env, cwd=staging)
         except subprocess.TimeoutExpired:

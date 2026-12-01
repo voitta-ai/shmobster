@@ -181,6 +181,10 @@ def mention(user_id, channel=None):
                 retval = namer(channel, rest)
             except Exception:  # noqa: BLE001 -- a name is a label; the handle still identifies
                 retval = None
+            # In its own conversation a person is written `@name`: that is what
+            # the transport turns into a real mention, so an alert that names
+            # the trusted users also notifies them (#498 review).
+            retval = "@" + (retval or handle(user_id))
         return retval or handle(user_id)
     retval = f"<@{user_id}>"
     return retval

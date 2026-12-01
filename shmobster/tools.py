@@ -243,8 +243,15 @@ def clone_repo(repo, policy):
     logging.info("clone_repo: %s -> %s", repo, dest)
     try:
         try:
+            # Without the operator's global and system config (#500 review):
+            # a filter driver defined there would run on repository content,
+            # chosen by the repository's .gitattributes, outside the sandbox.
+            # gitcfg's entries (https rewrite, gh as the credential helper)
+            # come from the environment and still apply.
+            env = {**child_env(policy), "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1"}
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
-                                  env=child_env(policy), cwd=staging)
+                                  env=env, cwd=staging)
         except subprocess.TimeoutExpired:
             logging.info("clone_repo: %s timed out", repo)
             return f"could not clone: it took longer than {_CLONE_TIMEOUT}s"

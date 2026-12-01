@@ -12,7 +12,7 @@ import re
 import shlex
 import subprocess
 
-from . import config, spine
+from . import config, gitcfg, spine
 
 
 def resolve(channel, user_id=None):
@@ -105,13 +105,13 @@ def _git_push_targets(cwd):
     branch config), so all of them are checked rather than guessing which."""
     try:
         names = subprocess.run(["git", "-C", cwd, "remote"], capture_output=True,
-                               text=True, timeout=5)
+                               text=True, timeout=5, env=_git_env())
         if names.returncode != 0:
             return None
         out = []
         for name in names.stdout.split():
             proc = subprocess.run(["git", "-C", cwd, "remote", "get-url", "--push", "--all", name],
-                                  capture_output=True, text=True, timeout=5)
+                                  capture_output=True, text=True, timeout=5, env=_git_env())
             if proc.returncode != 0:
                 return None
             for url in proc.stdout.split():
@@ -262,9 +262,26 @@ def _gh_writes(seg):
     return retval
 
 
+# git subcommands that cannot change a GitHub repository (#500 review): local
+# reads and writes, and fetches. Anything else -- push, send-pack, an alias
+# (which can expand to a push), an external `git-foo` -- counts as a write.
+_GIT_NOT_REMOTE_WRITES = frozenset((
+    "add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle",
+    "cat-file", "check-attr", "check-ignore", "check-ref-format", "checkout", "cherry",
+    "cherry-pick", "clean", "clone", "commit", "commit-tree", "config", "count-objects",
+    "describe", "diff", "diff-files", "diff-index", "diff-tree", "fetch", "for-each-ref",
+    "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init", "log", "ls-files",
+    "ls-remote", "ls-tree", "merge", "merge-base", "mv", "name-rev", "notes", "pull",
+    "range-diff", "read-tree", "rebase", "reflog", "remote", "reset", "restore", "rev-list",
+    "rev-parse", "revert", "rm", "shortlog", "show", "show-branch", "show-ref", "sparse-checkout",
+    "stash", "status", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var",
+    "verify-commit", "verify-tag", "version", "whatchanged", "worktree", "write-tree",
+))
+
+
 def _git_writes(seg):
-    """Whether a `git` segment pushes: the one git subcommand that changes a
-    remote repository."""
+    """Whether a `git` segment may change a remote repository: `push` and
+    `send-pack`, and any subcommand not known to be local or a fetch."""
     start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), None)
     if start is None:
         return True
@@ -277,7 +294,7 @@ def _git_writes(seg):
         if t.startswith("-"):
             i += 1
             continue
-        return t in ("push", "send-pack")
+        return t not in _GIT_NOT_REMOTE_WRITES
     return False
 
 
@@ -561,6 +578,13 @@ def _check_github(command, policy):
     for repo in gh_repos:
         if not _in_scope(repo):
             return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
+    # A push is checked against where it actually goes (#500 review), before
+    # anything below can return early on an explicit URL.
+    push_segs = [seg for seg in (git_segments or []) if _git_writes(seg)] if is_git else []
+    if push_segs:
+        why = _push_refusal(command, tokens, push_segs, policy, _in_scope, scope, allowed)
+        if why:
+            return (False, why)
     # Every explicit target is checked above; none of them excuses a segment
     # that named nothing (#425 review). Only when no git or gh segment is
     # bare is the command done.
@@ -576,22 +600,90 @@ def _check_github(command, policy):
         _r = _git_origin(_d)
         if _r and not _in_scope(_r):
             return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
-    # A bare push goes to a remote's push URL, which need not be origin's
-    # fetch URL: another remote, a `pushurl`, a `pushInsteadOf` (#500 review).
-    if is_write and any(_git_writes(seg) for seg in (git_segments or [])):
-        for _d in (_dirs or [_base]):
-            _targets = _git_push_targets(_d)
-            if _targets is None:
-                return (False, "git push: a remote's push URL is not a GitHub repo this policy can name")
-            for _r in _targets:
-                if not _in_scope(_r):
-                    return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
     repo = _git_origin(_dirs[-1] if _dirs else _base)
     if not repo:
         return (False, "target github repo undeterminable; blocked by channel policy")
     if _in_scope(repo):
         return (True, "")
     return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
+
+
+def _git_env():
+    """The configuration git runs with in a channel (gitcfg's rewrites over the
+    operator's), so a destination is resolved the way execution resolves it."""
+    retval = {**os.environ, **gitcfg.env()}
+    return retval
+
+
+def _rewrite(url, rules, push=True):
+    """`url` after git's `url.<base>.pushInsteadOf` / `insteadOf` rewriting:
+    the longest matching prefix wins, and for a push a pushInsteadOf match
+    comes first. `rules` is [(kind, base, prefix)]."""
+    for kinds in ((("pushinsteadof",) if push else ()), ("insteadof",)):
+        best = None
+        for kind, base, prefix in rules:
+            if kind in kinds and url.startswith(prefix) and (best is None or len(prefix) > len(best[1])):
+                best = (base, prefix)
+        if best:
+            return best[0] + url[len(best[1]):]
+    return url
+
+
+def _url_rules(cwd):
+    """[(kind, base, prefix)] from the effective config in `cwd`, or None."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "config", "--get-regexp", r"^url\..*insteadof$"],
+                              capture_output=True, text=True, timeout=5, env=_git_env())
+    except Exception:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    rules = []
+    for line in proc.stdout.splitlines():
+        key, _, prefix = line.partition(" ")
+        base, _, kind = key[len("url."):].rpartition(".")
+        rules.append((kind.lower(), base, prefix))
+    return rules
+
+
+def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
+    """Why a command that may write to a remote cannot be allowed, or None.
+    Every push destination is resolved the way git will resolve it: a named
+    URL after rewriting, and a push that names no URL through every remote's
+    push URLs. A config override or a GIT_* variable on the command could
+    change either, so a push carrying one is refused; so is one whose
+    destination is not a GitHub repository this policy can name."""
+    url_like = re.compile(r"^(?:[\w+.-]+://|[\w.-]+@[\w.-]+:)")
+    for seg in push_segs:
+        if any(t == "--config-env" or t.startswith(("--config-env=", "-c")) for t in seg):
+            return "git push: a config override on a push cannot be checked"
+        if any(re.match(r"^GIT_\w*=", t) for t in seg):
+            return "git push: a GIT_* variable on a push cannot be checked"
+    if any(re.match(r"^(?:export\s+)?GIT_\w*=", t) for t in tokens):
+        return "git push: a GIT_* variable on a push cannot be checked"
+    base = cwd_for(policy)
+    dirs = _git_dirs(_shell_tokens(command) or tokens, base) or [base]
+    for d in dirs:
+        rules = _url_rules(d)
+        if rules is None:
+            return "git push: could not read this checkout's URL rewrites"
+        for seg in push_segs:
+            named = [t for t in seg if url_like.match(t)]
+            for url in named:
+                m = _GITHUB_URL.match(_rewrite(url, rules))
+                if not m:
+                    return f"git push: {url} does not resolve to a GitHub repository"
+                if not in_scope(m.group(1)):
+                    return f"repo '{m.group(1)}' not in this channel's {scope} {allowed}"
+            if named:
+                continue
+            targets = _git_push_targets(d)
+            if targets is None:
+                return "git push: a remote's push URL is not a GitHub repo this policy can name"
+            for r in targets:
+                if not in_scope(r):
+                    return f"repo '{r}' not in this channel's {scope} {allowed}"
+    return None
 
 
 def _github_write(command, tokens):

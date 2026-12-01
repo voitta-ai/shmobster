@@ -673,7 +673,8 @@ def _turn(event, say, client, logger):
         logger.exception("handler failed: channel=%s thread=%s", channel, thread_ts)
         reply = handler.failure_line(exc)
     try:
-        say(thread_ts=thread_ts, **_reply_payload(reply))
+        if reply is not None:    # None: past the spending cap, and told so this hour (#496)
+            say(thread_ts=thread_ts, **_reply_payload(reply))
     except Exception:
         # The answer never reached the thread, and a redelivery is deduplicated
         # away, so nothing would replace :eyes: (#476 review). Mark it failed
@@ -697,7 +698,8 @@ def _turn(event, say, client, logger):
             logging.exception("could not post a dead-rung notice")
     # The question and the answer, into linked gateway conversations that
     # mirror this channel (#336). Off unless configured.
-    gateway_app.mirror_in(channel, event.get("text", ""), reply)
+    if reply is not None:
+        gateway_app.mirror_in(channel, event.get("text", ""), reply)
 
 
 @app.event("app_mention")

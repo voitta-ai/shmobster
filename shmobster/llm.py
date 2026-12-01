@@ -62,7 +62,7 @@ import litellm
 from litellm import Router
 from litellm.integrations.custom_logger import CustomLogger
 
-from . import codex_llm, config, cost, state
+from . import codex_llm, config, cost, spend, state
 
 # Never let the rented router log raw request params -- they carry api_key.
 # Belt and suspenders: disable verbose mode AND cap the LiteLLM logger at
@@ -832,6 +832,37 @@ def complete(messages, tools=None):
     if tools:
         kwargs["tools"] = tools
     router, rungs = _ensure()
+    # Reserved before anything leaves (#496): raises spend.CapReached when this
+    # call could pass the channel's daily cap. Only a refusal the vendor
+    # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
+    # been carried out and billed, so it keeps the reservation, as an image does.
+    held = spend.before_call()
+    try:
+        resp, vendor = _complete(router, rungs, kwargs)
+    except BaseException as exc:
+        if _refused(exc):
+            spend.after_call(held, 0.0)
+        raise
+    # What it cost, on the rung that actually answered (#190). The Router may
+    # have failed over, so the vendor is read back off the response rather than
+    # assumed to be the primary. A direct retry carries no Router id, so it is
+    # credited to the rung it was sent to. An unpriced answer (None) keeps the
+    # reservation: unknown cost is never 0.
+    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    retval = resp.choices[0].message
+    return retval
+
+
+def _refused(exc):
+    """Whether the vendor answered `exc` with a refusal (4xx other than 408),
+    so nothing was carried out or billed."""
+    code = getattr(exc, "status_code", None)
+    retval = isinstance(code, int) and 400 <= code < 500 and code != 408
+    return retval
+
+
+def _complete(router, rungs, kwargs):
+    """(response, the rung it came from when that is known here, else None)."""
     try:
         # num_retries=0: with no fallbacks behind it the Router would re-dial a
         # 429'd primary at once, which is neither the wait nor the failover.
@@ -844,12 +875,7 @@ def complete(messages, tools=None):
         vendor = rungs[0][1] if resp is not None else None
         if resp is None:
             resp = router.completion(model=rungs[1][0], **kwargs)
-    # What it cost, on the rung that actually answered (#190). The Router may
-    # have failed over, so the vendor is read back off the response rather than
-    # assumed to be the primary. A direct retry carries no Router id, so it is
-    # credited to the rung it was sent to.
-    cost.note(resp, vendor or _answering_vendor(resp))
-    retval = resp.choices[0].message
+    retval = (resp, vendor)
     return retval
 
 

@@ -53,8 +53,10 @@ def _tokens(usage):
 
 
 def note(resp, vendor=None):
-    """Record one completed call. Never raises: a turn that answered is not one
-    to fail over bookkeeping."""
+    """Record one completed call and return its cost, None when unpriced or
+    unreadable. Never raises: a turn that answered is not one to fail over
+    bookkeeping."""
+    retval = None
     try:
         hidden = getattr(resp, "_hidden_params", None) or {}
         cost = hidden.get("response_cost")
@@ -69,18 +71,48 @@ def note(resp, vendor=None):
             "cost": float(cost) if isinstance(cost, (int, float)) else None,
         }
         _calls().append(entry)
+        retval = entry["cost"]
     except Exception:
         logging.exception("cost: could not record a call")
+    return retval
 
 
-def note_image(model, usage=None):
-    """Record one image-model call (#486). Unpriced: the Images API reports
-    tokens, not a price, and None is the honest cost (module docstring)."""
+def image_price(model, usage):
+    """An image call's cost from its token usage and LiteLLM's price list (#496),
+    the list turn prices already come from; None when the model is not in it
+    or the usage is missing. The Images API reports tokens, not a price.
+
+    Input is split into text and image tokens when the usage says how; when it
+    does not, all of it is priced at the image rate, the higher one."""
+    retval = None
+    try:
+        import litellm
+        rates = litellm.model_cost.get(model) or {}
+    except Exception:  # noqa: BLE001 -- no price list is no price, not a failed draw
+        rates = {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if isinstance(usage, dict) and num(usage.get("input_tokens")) and num(usage.get("output_tokens")):
+        img_in = rates.get("input_cost_per_image_token") or rates.get("input_cost_per_token")
+        txt_in = rates.get("input_cost_per_token") or img_in
+        out = rates.get("output_cost_per_image_token") or rates.get("output_cost_per_token")
+        details = usage.get("input_tokens_details") or {}
+        if num(img_in) and num(out):
+            if num(details.get("text_tokens")) and num(details.get("image_tokens")):
+                cost_in = details["text_tokens"] * txt_in + details["image_tokens"] * img_in
+            else:
+                cost_in = usage["input_tokens"] * img_in
+            retval = round(cost_in + usage["output_tokens"] * out, 6)
+    return retval
+
+
+def note_image(model, usage=None, price=None):
+    """Record one image-model call (#486) at `price`, None when unpriced
+    (module docstring)."""
     try:
         get = (usage or {}).get if isinstance(usage, dict) else (lambda k, d=None: None)
         _calls().append({"vendor": "images", "model": model or None,
                          "prompt_tokens": get("input_tokens"), "completion_tokens": get("output_tokens"),
-                         "cached_tokens": None, "cost": None})
+                         "cached_tokens": None, "cost": price})
     except Exception:
         logging.exception("cost: could not record an image call")
 

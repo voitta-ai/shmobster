@@ -1302,8 +1302,10 @@ Upgrade the gateway first, then shmobster.
     inside the conversation's own tree, after links, and outside shmobster's
     files and `exclude`. Outputs are `.png` only, and a link planted at the
     output name is not followed.
-  - **`report_cost` counts image calls as unpriced.** The API reports tokens,
-    not a price.
+  - **Image calls are priced from LiteLLM's price list**, the one turn prices
+    come from. The API reports tokens, not a price, so a model missing from
+    that list is recorded unpriced. See
+    [A daily spending cap](#a-daily-spending-cap-496).
 
   Not on Slack: there is no `send_image` there yet.
 
@@ -2085,7 +2087,88 @@ By channel, by vendor and by day, with unpriced calls counted separately rather
 than folded in. A turn recorded before this landed carries no `calls` key at
 all, and is skipped rather than counted as free.
 
-Enforcing budgets is out of scope and stays LiteLLM's job (#51).
+### A daily spending cap (#496)
+
+`images.max_per_day` bounds how many images a channel asks for, not what it
+spends, and model turns have no count at all. A channel policy's
+`max_usd_per_day` caps the two together, in dollars:
+
+```json
+"max_usd_per_day": 15
+```
+
+Every paid call reserves its worst case against the channel's total for the
+day before it is sent, and is refused if that would pass the cap; when it
+returns, the reservation is settled to what the call reported costing. So the
+cap is never overshot, and a channel near it is refused a little early rather
+than late. The worst cases are deployment settings in `shmobster-config.json`:
+
+```json
+"spend": { "model_call_reserve_usd": 0.25 },
+"images": {
+  "api_key": "${OPENAI_API_KEY}",
+  "prices": {
+    "gpt-image-2": { "worst_case_usd": 0.3 }
+  }
+}
+```
+
+- **`model_call_reserve_usd`** is the most one model call can cost, over every
+  rung of the waterfall, since the reservation is made once and any rung may
+  answer: the most expensive rung's price for a full context plus a long
+  answer. A call that costs more is still settled to what it cost, so an
+  undersized reserve lets the cap be passed by the difference; an oversized
+  one charges each unpriced call too much and leaves the last reserve's worth
+  of the day unusable. Over the first 933 priced calls the median was $0.04
+  and the largest $0.19 (Sonnet, a 79k-token prompt), so $0.25. A capped
+  channel gets no answer without it.
+- **`images.prices.<model>.worst_case_usd`** is the most one image can cost.
+  The price itself comes from LiteLLM's price list, from the tokens the API
+  reports, with text and image input at their own rates (all input at the
+  image rate when the usage does not split it). Output is fixed by size and
+  quality: a high 1536x1024 `gpt-image-2` panel reports 5488 output tokens,
+  about $0.165 at $30 per million. Input grows with the reference images
+  (12,450 tokens, about $0.10, is the most seen so far), so $0.30 covers a
+  panel with several references. A capped channel refuses to draw with a
+  model that has no `worst_case_usd`.
+- **An unpriced call counts at its worst case, never 0.** The codex
+  subscription rung and a model or image model missing from LiteLLM's price
+  list settle at what they reserved, so with codex as a fallback, each codex
+  call counts the full reserve against the cap. A call the vendor
+  refused (a 4xx) is settled to 0; one that may have been carried out (a
+  timeout, a reset, a 5xx) keeps its reservation, model call or image.
+- **Past the cap**, a new turn is refused with one line saying why and that it
+  resets at local midnight, at most once an hour per channel; other messages
+  in that hour get no reply. A turn that reaches the cap partway through says
+  it stopped there.
+- **`images.max_per_day` stays**, a second and independent limit, and it is
+  how drawing is kept from starving the conversation: one total means a day
+  of drawing can leave nothing for answers. Keep `max_per_day x worst_case_usd`
+  well under `max_usd_per_day` (20 x $0.30 = $6 under a $10 cap leaves at
+  least $4 for turns).
+- The day is local time. The running total, reservations included, is kept in
+  the state file, so a restart forgets neither.
+
+**Reconciling with the vendor.** The metered total is what shmobster measured
+per call. For OpenAI, the Costs API has the billed dollars, but only in daily
+buckets, with lag, and only with an **Admin key**, which can also manage the
+organization's keys and members. So it never gates a call, and the Admin key
+never goes into `shmobster-config.json`, a channel's `env`, or the agent's
+launchd plist. Run the comparison as its own daily job, with the key in that
+job's environment only:
+
+    OPENAI_ADMIN_KEY=... scripts/reconcile_openai_costs.py --project proj_...
+    reconcile 2026-11-30 project=proj_... vendors=images: billed $2.3100,
+      metered $2.2640 over 11 priced call(s), gap $+0.0460 (+2.0% of billed)
+
+It compares yesterday (UTC, the API's buckets) by default, counts the
+trajectory vendors given with `--vendors` (default `images`; add a waterfall
+rung's name if it bills to the same project), and prints the gap as one line
+for the job's log. A steady gap means LiteLLM's price list is off for that model.
+
+**The hard ceiling is the vendor's.** The cap above is shmobster's own
+metering; set a monthly budget on the vendor's side too (an OpenAI project
+budget, the Anthropic Console spend limit), so a bug here cannot spend past it.
 
 ## Skills and learning
 

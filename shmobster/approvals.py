@@ -209,6 +209,10 @@ _RESOLVING = {}  # request id -> the request dict
 # turn reads the whole thread, so an outcome deferred while other cards were
 # parked shapes it as much as the last click does; each of those people caps
 # what that turn's admin tools may do, not only the one who resolved last.
+# Deliberately unbounded: evicting an entry would silently lift a delegate's
+# cap from a continuation still to come (#520 review). Each entry is a few
+# user ids, consumed when its thread resumes, and a restart clears them all; a
+# leftover can only make a later resume stricter.
 _RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
 
 
@@ -254,8 +258,6 @@ def begin_resume(channel, thread_ts, outcome=None):
     with _LOCK:
         if outcome is not None and outcome.get("user_id"):
             _RESOLVERS.setdefault(key, set()).add(outcome["user_id"])
-            while len(_RESOLVERS) > _MAX:
-                del _RESOLVERS[next(iter(_RESOLVERS))]
         if key in _RESUMING:
             retval = False
         elif _parked(channel, thread_ts, _PENDING.values()):
@@ -554,8 +556,6 @@ def acquire(key, channel, by=None):
             if by:
                 rk = (channel, req.get("thread_ts"))
                 _RESOLVERS.setdefault(rk, set()).add(by)
-                while len(_RESOLVERS) > _MAX:
-                    del _RESOLVERS[next(iter(_RESOLVERS))]
             retval = req
     return retval
 

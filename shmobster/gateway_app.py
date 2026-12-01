@@ -372,6 +372,12 @@ class GatewaySurface(Surface):
             retval = f"unknown tool: {name}"
         return retval
 
+    def who(self, channel, user_id):
+        medium, _, member_id = str(user_id).partition(":")
+        retval = (_name(channel, member_id) if channel and medium == self.medium and member_id
+                  else identity.mention(user_id))
+        return retval
+
     def self_line(self):
         account = f" (its profile name is {config.GATEWAY_ACCOUNT_NAME})" if config.GATEWAY_ACCOUNT_NAME else ""
         me = config.AGENT_LABEL or "you"
@@ -382,7 +388,10 @@ class GatewaySurface(Surface):
             "instances of you; any other agent in a group is on an account of its own. People "
             f"reach you by @mentioning the account (you see that as @{me}), by saying your name, "
             "or by quoting one of your messages; the gateway hands you only the messages "
-            f"addressed to you, so a message you are reading is for you. Your replies there are "
+            f"addressed to you, so a message you are reading is for you -- and you see only the "
+            "most recent of those, so what you were not shown is not evidence: never tell anyone "
+            "they have not spoken, or were not talking to you, because you cannot see it. Your "
+            "replies there are "
             f"signed \"{me}:\" for you -- do not sign them yourself, and if someone asks who "
             f"\"{config.GATEWAY_ACCOUNT_NAME or 'the account'}\" is, it is the shared account, "
             f"and you are {me} on it. `/help` lists the agents on the account, and "
@@ -996,7 +1005,8 @@ def _gap_line(gap):
     n = people + agents
     retval = (f"[not shown to me] {n} message{'s' if n != 1 else ''} here ({who}) did not "
               "address me, so I was not given their words or who wrote them. Someone "
-              "who refers to them saw them; I did not.")
+              "who refers to them saw them; I did not. Anyone here may have written them, "
+              "including people I have never seen speak.")
     return retval
 
 

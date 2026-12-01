@@ -154,6 +154,13 @@ def resume(req_id, approved, command, result, thread_context=None, channel=None,
     return retval
 
 
+def _who(channel, user_id, surface):
+    """The asker as the surface names them -- on the gateway that is the
+    operator's `persons` name, which is how the history labels them too."""
+    retval = surface.who(channel, user_id) if surface is not None else identity.mention(user_id)
+    return retval
+
+
 def _resume_turn(req_id, approved, command, result, thread_context, channel,
                  thread_ts, user_id, surface, requester=None,
                  attachments=None, attachment_notes=None):
@@ -172,7 +179,7 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
                    else "it ran and succeeded")
         body = f"{outcome}. Its output was:\n<output>\n{redact.scrub(result)}\n</output>"
     text = _RESUME_TEMPLATE.format(
-        user=identity.mention(user_id) if user_id else "someone", verdict="approved" if approved else "denied",
+        user=_who(channel, user_id, surface) if user_id else "someone", verdict="approved" if approved else "denied",
         req_id=req_id, command=redact.scrub(command), body=body,
     )
     # The files the task started with (#362). A resumed turn is built from the
@@ -273,14 +280,14 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     if user_id:
         if user_id in config.TRUSTED_USERS:
             _ident.append(
-                f"This turn was asked by {identity.mention(user_id)}, a trusted operator of "
+                f"This turn was asked by {_who(channel, user_id, surface)}, a trusted operator of "
                 "this deployment: they own the setup and can approve parked "
                 "commands. Give them the technical answer -- commands, errors, "
                 "ids, file and line."
             )
         else:
             _ident.append(
-                f"This turn was asked by {identity.mention(user_id)}, who is NOT an operator "
+                f"This turn was asked by {_who(channel, user_id, surface)}, who is NOT an operator "
                 "of this deployment. They are here for their own expertise and "
                 "are not assumed to know git, branches, CI or cloud consoles. "
                 "Answer in plain language: what happened, what it means for "

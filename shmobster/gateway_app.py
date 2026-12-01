@@ -777,8 +777,103 @@ def send_image(channel, path, caption=""):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
-    retval = f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation"
+    kept, why = _keep_sent(channel, blob, path, part.get("attachment_id"))
+    retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation; "
+              + (f"a copy of what was sent is at {kept}" if kept else f"no copy was kept: {why}"))
     return retval
+
+
+_SENT_KEY = "gateway_sent_files"   # channel -> {"files": {attachment id: path}, "hashes": {sha: path}, "bytes": n}
+_SENT_MAX_FILES = 2000             # per conversation
+_SENT_MAX_BYTES = 500 * 1024 * 1024  # per conversation: past it, nothing more is kept
+
+
+def _keep_sent(channel, blob, source, attachment_id):
+    """Keep the exact bytes sent as sent/<date>/<time>-<name>.png under the
+    conversation's working directory and remember it by attachment id, so the
+    agent can find what it sent: history names the copy (#509). The same
+    image sent again reuses its copy. A conversation keeps at most
+    _SENT_MAX_BYTES; past that, or on any failure, nothing is written and the
+    caller says so. The file is written under a temporary name and linked
+    into place only once complete, through directory handles that follow no
+    link. Returns (path or None, why not)."""
+    root, _ = _image_root(channel)
+    if root is None:
+        return None, "this conversation has no folder to keep it in"
+    digest = hashlib.sha256(blob).hexdigest()
+    index = (state.get(_SENT_KEY) or {}).get(channel) or {}
+    same = (index.get("hashes") or {}).get(digest)
+    if same and os.path.exists(os.path.join(root, same)):
+        _record_sent(channel, attachment_id, same, digest, 0)
+        return same, None
+    if int(index.get("bytes") or 0) + len(blob) > _SENT_MAX_BYTES:
+        return None, f"this conversation's sent/ folder is at its {_SENT_MAX_BYTES // (1024 * 1024)} MB cap"
+    now = datetime.datetime.now()
+    stem = re.sub(r"[^\w.-]+", "-", os.path.splitext(os.path.basename(str(source or "")))[0])[:60] or "image"
+    parts = ["sent", now.strftime("%Y-%m-%d")]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds, tmp, rel = [], None, None
+    try:
+        fd = os.open(root, flags)
+        fds.append(fd)
+        for d in parts:
+            try:
+                os.mkdir(d, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            fd = os.open(d, flags, dir_fd=fd)
+            fds.append(fd)
+        tmp = f".tmp-{os.getpid()}-{digest[:12]}"
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+        with os.fdopen(out, "wb") as fh:
+            fh.write(blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        n = 1
+        while True:
+            name = f"{now:%H%M%S}-{stem}" + (f"-{n}" if n > 1 else "") + ".png"
+            try:
+                os.link(tmp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+                break
+            except FileExistsError:
+                n += 1
+        rel = "/".join(parts + [name])
+    except OSError as exc:
+        logging.warning("gateway: could not keep a copy of a sent image in %s (%s)", channel, exc.strerror)
+        return None, f"it could not be saved ({exc.strerror or type(exc).__name__})"
+    finally:
+        if tmp is not None and len(fds) == len(parts) + 1:
+            try:
+                os.unlink(tmp, dir_fd=fds[-1])
+            except OSError:
+                pass
+        for fd in fds:
+            os.close(fd)
+    _record_sent(channel, attachment_id, rel, digest, len(blob))
+    return rel, None
+
+
+def _record_sent(channel, attachment_id, rel, digest, added):
+    """Remember a kept copy for this conversation: by attachment id (history)
+    and by content (reuse), and its bytes against the cap."""
+    def add(m):
+        m = dict(m or {})
+        idx = dict(m.get(channel) or {})
+        files, hashes = dict(idx.get("files") or {}), dict(idx.get("hashes") or {})
+        if attachment_id:
+            files[attachment_id] = rel
+            while len(files) > _SENT_MAX_FILES:
+                del files[next(iter(files))]
+        hashes[digest] = rel
+        while len(hashes) > _SENT_MAX_FILES:
+            del hashes[next(iter(hashes))]
+        idx.update(files=files, hashes=hashes, bytes=int(idx.get("bytes") or 0) + added)
+        m[channel] = idx
+        return m
+    try:
+        state.update(_SENT_KEY, add, {})
+    except Exception:  # noqa: BLE001 -- the copy exists; only the history link is lost
+        logging.warning("gateway: could not record a sent image", exc_info=True)
 
 
 _CONV_MAP = [0.0, None]     # (fetched at, the gateway's conversations list or None)
@@ -1120,7 +1215,10 @@ def _text(data, channel=None, names=True, files=True):
         elif p.get("transcript"):
             pieces.append(f"[voice note] {p['transcript']}")
         elif p.get("type") == "file" and files:
-            unread.append(p.get("filename") or p.get("content_type") or "a file")
+            kept = (((state.get(_SENT_KEY) or {}).get(channel) or {}).get("files") or {}).get(
+                p.get("attachment_id")) if p.get("attachment_id") and channel else None
+            label = p.get("filename") or p.get("content_type") or "a file"
+            unread.append(f"{label} (you sent it; the copy is at {kept} -- view_image it)" if kept else label)
     retval = "\n".join(pieces).strip()
     if unread:
         retval += "\n\n" + attachments.EARLIER_FILE + "; ".join(unread) + "]"

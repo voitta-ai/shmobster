@@ -777,8 +777,70 @@ def send_image(channel, path, caption=""):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
-    retval = f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation"
+    kept = _keep_sent(channel, blob, path, part.get("attachment_id"))
+    retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation"
+              + (f"; a copy of what was sent is at {kept}" if kept else ""))
     return retval
+
+
+_SENT_KEY = "gateway_sent_files"   # attachment id -> where the sent copy is kept
+_SENT_MAX = 2000
+
+
+def _keep_sent(channel, blob, source, attachment_id):
+    """Save the exact bytes sent as sent/<date>/<time>-<name>.png under the
+    conversation's working directory and remember it by attachment id, so the
+    agent can find what it sent: history names the copy, and nothing it moved
+    or cleaned up later loses it (#509). Written through directory handles
+    opened without following links, so a planted link cannot carry the write
+    elsewhere. Best-effort: the send already happened; None when not kept."""
+    root, _ = _image_root(channel)
+    if root is None:
+        return None
+    now = datetime.datetime.now()
+    stem = re.sub(r"[^\w.-]+", "-", os.path.splitext(os.path.basename(str(source or "")))[0])[:60] or "image"
+    parts, name = ["sent", now.strftime("%Y-%m-%d")], f"{now:%H%M%S}-{stem}.png"
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds = []
+    try:
+        fd = os.open(root, flags)
+        fds.append(fd)
+        for d in parts:
+            try:
+                os.mkdir(d, 0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            fd = os.open(d, flags, dir_fd=fd)
+            fds.append(fd)
+        n = 1
+        while True:
+            try:
+                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=fd)
+                break
+            except FileExistsError:
+                n += 1
+                name = f"{now:%H%M%S}-{stem}-{n}.png"
+        with os.fdopen(out, "wb") as fh:
+            fh.write(blob)
+    except OSError as exc:
+        logging.warning("gateway: could not keep a copy of a sent image in %s (%s)", channel, exc.strerror)
+        return None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    rel = "/".join(parts + [name])
+    if attachment_id:
+        def add(m):
+            m = dict(m or {})
+            m[attachment_id] = rel
+            while len(m) > _SENT_MAX:
+                del m[next(iter(m))]
+            return m
+        try:
+            state.update(_SENT_KEY, add, {})
+        except Exception:  # noqa: BLE001 -- the copy exists; only the history link is lost
+            logging.warning("gateway: could not record a sent image", exc_info=True)
+    return rel
 
 
 _CONV_MAP = [0.0, None]     # (fetched at, the gateway's conversations list or None)
@@ -1120,7 +1182,9 @@ def _text(data, channel=None, names=True, files=True):
         elif p.get("transcript"):
             pieces.append(f"[voice note] {p['transcript']}")
         elif p.get("type") == "file" and files:
-            unread.append(p.get("filename") or p.get("content_type") or "a file")
+            kept = (state.get(_SENT_KEY) or {}).get(p.get("attachment_id")) if p.get("attachment_id") else None
+            label = p.get("filename") or p.get("content_type") or "a file"
+            unread.append(f"{label} (you sent it; the copy is at {kept} -- view_image it)" if kept else label)
     retval = "\n".join(pieces).strip()
     if unread:
         retval += "\n\n" + attachments.EARLIER_FILE + "; ".join(unread) + "]"

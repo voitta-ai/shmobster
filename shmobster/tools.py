@@ -22,7 +22,9 @@ import fnmatch
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 
 from . import approvals, config, cost as cost_mod, gitcfg, grant, identity, mcp, policy as policy_mod, redact, sandbox, skills, trajectory, web, yolt_gate
 
@@ -157,7 +159,40 @@ CLONE_REPO = {
 TOOLS = [RUN_SHELL, DESCRIBE, REPORT_COST, WEB_FETCH, WITHDRAW, CLONE_REPO]
 
 _CLONE_TIMEOUT = 300
+# Outside every channel tree: clones land here first (clone_repo).
+_CLONE_STAGING = "~/.shmobster/clone-staging"
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def _publish(src, root, parts, name):
+    """Move `src` to root/parts.../name, every step through a directory handle
+    opened with O_NOFOLLOW, so no component can be a link someone swapped in.
+    The last step is a rename, which never follows a link at the destination.
+    Returns why not, or None."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fds = []
+    try:
+        fd = os.open(root, flags)
+        fds.append(fd)
+        for part in parts:
+            try:
+                os.mkdir(part, mode=0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            fd = os.open(part, flags, dir_fd=fd)
+            fds.append(fd)
+        try:
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
+            return f"{'/'.join(parts + [name])} already exists"
+        except FileNotFoundError:
+            pass
+        os.rename(src, name, dst_dir_fd=fd)
+    except OSError as exc:
+        return f"could not place it ({exc.strerror or type(exc).__name__})"
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return None
 
 
 def clone_repo(repo, policy):
@@ -184,35 +219,44 @@ def clone_repo(repo, policy):
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
     if not sandbox._under(real, cwd) or any(sandbox._under(real, h) for h in hidden):
         return "could not clone: the destination is outside what this channel may write"
-    if os.path.lexists(dest) and (not os.path.isdir(dest) or os.path.islink(dest) or os.listdir(dest)):
+    if os.path.lexists(dest):
         rel = os.path.relpath(dest, cwd)
         return f"already there: {rel} exists; read it, or ask an operator to remove it to clone afresh"
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    # Cloned into the parent's realpath, checked again now that it exists: a
-    # component the channel turned into a symlink must not carry the clone,
-    # which runs outside the sandbox, anywhere else.
-    parent = os.path.realpath(os.path.dirname(dest))
-    if not sandbox._under(parent, cwd) or any(sandbox._under(parent, h) for h in hidden):
-        return "could not clone: the destination is outside what this channel may write"
-    dest = os.path.join(parent, name)
+    # Cloned where no channel can write, then moved into place through
+    # directory handles opened without following links (#500 review): git
+    # runs outside the sandbox, so it must never be handed a path inside the
+    # channel's tree that a concurrent command could re-point.
+    writes, _, _ = sandbox.roots(policy)
+    staging_root = os.path.realpath(os.path.expanduser(_CLONE_STAGING))
+    if any(sandbox._under(staging_root, w) or sandbox._under(w, staging_root) for w in writes):
+        return "could not clone: the staging directory is inside what this channel may write"
+    os.makedirs(staging_root, mode=0o700, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix="clone-", dir=staging_root)
+    work = os.path.join(staging, name)
     # No hook templates, no submodules, no file:// transport; the -c values
     # also land in the new repository's own config, where the sandbox freezes
     # them.
     argv = ["git", "clone", "--template=", "--no-recurse-submodules",
             "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
             "-c", "core.symlinks=false",
-            f"https://github.com/{repo}.git", dest]
+            f"https://github.com/{repo}.git", work]
     logging.info("clone_repo: %s -> %s", repo, dest)
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
-                              env=child_env(policy), cwd=cwd)
-    except subprocess.TimeoutExpired:
-        logging.info("clone_repo: %s timed out", repo)
-        return f"could not clone: it took longer than {_CLONE_TIMEOUT}s"
-    if proc.returncode != 0:
-        err = redact.scrub((proc.stderr or proc.stdout or "").strip())[-500:]
-        logging.info("clone_repo: %s failed (%s)", repo, proc.returncode)
-        return f"could not clone {repo}: {err or 'git exited ' + str(proc.returncode)}"
+        try:
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
+                                  env=child_env(policy), cwd=staging)
+        except subprocess.TimeoutExpired:
+            logging.info("clone_repo: %s timed out", repo)
+            return f"could not clone: it took longer than {_CLONE_TIMEOUT}s"
+        if proc.returncode != 0:
+            err = redact.scrub((proc.stderr or proc.stdout or "").strip())[-500:]
+            logging.info("clone_repo: %s failed (%s)", repo, proc.returncode)
+            return f"could not clone {repo}: {err or 'git exited ' + str(proc.returncode)}"
+        why = _publish(work, cwd, ["repos", owner], name)
+        if why:
+            return f"could not clone: {why}"
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     rel = os.path.relpath(dest, cwd)
     retval = f"cloned {repo} into {rel}; git reads there need no approval"
     return retval

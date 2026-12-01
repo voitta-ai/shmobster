@@ -2576,7 +2576,7 @@ def _git_pin_refusal(directory, start_dir, policy=None):
     if os.path.islink(dot):
         return "git: the repository's .git is a symlink"
     if d == root and os.path.isdir(dot):
-        return None
+        return _commondir_refusal(dot)
     # A checkout that is itself a linked worktree has nothing trusted to hold
     # its pointer to: a gitdir of the right shape can be built anywhere the
     # sandbox writes, by renaming a directory into place (#344 review).
@@ -2589,6 +2589,15 @@ def _git_pin_refusal(directory, start_dir, policy=None):
         retval = _pointer_refusal(dot, os.path.realpath(main))
         return retval
     retval = _visible_checkout_refusal(d, policy)
+    return retval
+
+
+def _commondir_refusal(gitdir):
+    """A `commondir` file in a repository's own gitdir sends git to another
+    directory's config; the sandbox freezes it now, but one written before
+    that, or by anyone else, is not something to load (#500 review)."""
+    retval = ("git: the repository's .git has a commondir redirect"
+              if os.path.lexists(os.path.join(gitdir, "commondir")) else None)
     return retval
 
 
@@ -2613,6 +2622,9 @@ def _visible_checkout_refusal(d, policy):
         return "git: the repository's .git is a symlink"
     if not os.path.isdir(dot):
         return "git: the repository's .git is a file outside the channel's worktrees"
+    why = _commondir_refusal(dot)
+    if why:
+        return why
     writes, reads, _ = sandbox.roots(policy)
     if not any(sandbox._under(top, r) for r in writes + reads):
         return "git: the repository is outside what this channel can read"

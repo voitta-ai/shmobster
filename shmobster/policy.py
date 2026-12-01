@@ -96,6 +96,34 @@ def _slug(url):
     return retval
 
 
+def _git_push_targets(cwd):
+    """Every repository a bare `git push` in `cwd` could reach: the push URLs
+    of every configured remote, after `insteadOf`/`pushInsteadOf` rewriting
+    (`git remote get-url --push --all` applies both). None when any of them is
+    not a GitHub repo this can name -- the push could then go somewhere no
+    scope covers (#500 review). A push names its remote (or takes it from
+    branch config), so all of them are checked rather than guessing which."""
+    try:
+        names = subprocess.run(["git", "-C", cwd, "remote"], capture_output=True,
+                               text=True, timeout=5)
+        if names.returncode != 0:
+            return None
+        out = []
+        for name in names.stdout.split():
+            proc = subprocess.run(["git", "-C", cwd, "remote", "get-url", "--push", "--all", name],
+                                  capture_output=True, text=True, timeout=5)
+            if proc.returncode != 0:
+                return None
+            for url in proc.stdout.split():
+                if not _GITHUB_URL.match(url):
+                    return None
+                out.append(_slug(url))
+        retval = out if out and all(out) else None
+    except Exception:
+        retval = None
+    return retval
+
+
 def _git_origin(cwd):
     try:
         proc = subprocess.run(
@@ -209,8 +237,10 @@ def _gh_writes(seg):
             method = t.split("=", 1)[1].upper()
         elif t.startswith("-X") and len(t) > 2:
             method = t[2:].upper()
+        # pflag spellings: `-f k=v`, `-fk=v`, `--field k=v`, `--field=k=v`.
         if t in ("-f", "--raw-field", "-F", "--field", "--input") or t.startswith(
-                ("--raw-field=", "--field=", "--input=")):
+                ("--raw-field=", "--field=", "--input=")) or (
+                len(t) > 2 and t[0] == "-" and t[1] in "fF"):
             fields = True
         if t in _GH_VALUE_FLAGS:
             i += 2
@@ -546,6 +576,16 @@ def _check_github(command, policy):
         _r = _git_origin(_d)
         if _r and not _in_scope(_r):
             return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
+    # A bare push goes to a remote's push URL, which need not be origin's
+    # fetch URL: another remote, a `pushurl`, a `pushInsteadOf` (#500 review).
+    if is_write and any(_git_writes(seg) for seg in (git_segments or [])):
+        for _d in (_dirs or [_base]):
+            _targets = _git_push_targets(_d)
+            if _targets is None:
+                return (False, "git push: a remote's push URL is not a GitHub repo this policy can name")
+            for _r in _targets:
+                if not _in_scope(_r):
+                    return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
     repo = _git_origin(_dirs[-1] if _dirs else _base)
     if not repo:
         return (False, "target github repo undeterminable; blocked by channel policy")

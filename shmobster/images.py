@@ -79,9 +79,11 @@ DRAW_PANEL = {
             "Draw one or more images with the image model and save them as PNGs in your "
             "working directory (tmp/ by default). Each panel is a prompt plus optional "
             "reference images (likenesses, a previous panel) from your working directory; "
-            "several panels are drawn in parallel and each can take a few minutes. Costs "
-            "money per image: only a trusted user's request may draw, up to the channel's "
-            "daily cap. Do not ask the model to letter dialogue -- put it in with "
+            "several panels are drawn in parallel and each can take a few minutes. This "
+            "tool costs money per image, so only a trusted user's request may call it, up "
+            "to the channel's daily cap. That limit is on this tool only: writing SVG or "
+            "other text, or asking another agent to render something, is not this tool "
+            "and is not limited. Do not ask the model to letter dialogue -- put it in with "
             "compose_strip. Returns the saved paths, or why not."
         ),
         "parameters": {
@@ -161,8 +163,10 @@ def location_line(pol):
     if settings(pol) is None:
         return ""
     retval = (" You can draw images with draw_panel and letter them into a strip with "
-              "compose_strip, then send it with send_image; drawing is for trusted users "
-              "and has a daily cap.")
+              "compose_strip, then send it with send_image. draw_panel spends money, so "
+              "only a trusted user's request may call it, with a daily cap; nothing else "
+              "picture-shaped (compose_strip, SVG text, a request to another agent) is "
+              "limited by that.")
     return retval
 
 
@@ -329,8 +333,8 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
     if conf is None:
         return "could not draw: images are not enabled in this conversation"
     if not admin_tools.is_trusted(user_id):
-        return ("could not draw: image generation costs money per image, so only a trusted "
-                "user's request may draw; ask one of them")
+        return ("could not draw: draw_panel costs money per image, so only a trusted "
+                "user's request may call it; ask one of them. This limits draw_panel only.")
     root, why = image_root(channel)
     if root is None:
         return f"could not draw: {why}"

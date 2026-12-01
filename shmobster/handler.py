@@ -58,6 +58,18 @@ def addressed_only(text, names=(), mentioned=False):
     return retval
 
 
+_NO_INVENTED_RULES = (
+    "## Refusing\n"
+    "Refuse only on a rule you can point to: one written in your instructions, or "
+    "the refusal a tool returned. Read a rule exactly as far as its words go: a "
+    "limit on one tool limits that tool, not everything that resembles its result. "
+    "Do not invent a rule (copyright, permission, policy) to explain a refusal. "
+    "When you decline something because of what it is, say so as your own choice "
+    "(\"I won't draw that\") rather than citing a gate. Never change your reason "
+    "for a refusal when pressed; if the first reason was wrong, say it was wrong."
+)
+
+
 def _system_prompt():
     global _SYSTEM
     if _SYSTEM is None:
@@ -254,6 +266,12 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     # learning._BAR, so the two cannot drift apart.
     if flagging:
         system += "\n\n" + learning.prompt_block()
+    # Refusals on rules nobody wrote: a Last Supper SVG declined on a
+    # copyright rule that does not exist, and SVG text for another agent
+    # declined because a paid tool's description said "drawing is for trusted
+    # users". The model reads a gate's wording, not its code, so the turn says
+    # how to read one.
+    system += "\n\n" + _NO_INVENTED_RULES
     _ident = [
         f"You are running shmobster {build()} -- report exactly that when asked "
         "which version or build you are."

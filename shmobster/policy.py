@@ -838,36 +838,24 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
     return None
 
 
-def push_destinations(cwd, operand, policy):
-    """The GitHub repos (owner/name) a push to `operand` -- a remote name or a
-    URL -- reaches from `cwd`, resolved the way execution resolves it; [] when
-    any of them is not a GitHub repo or cannot be read."""
-    remotes = _remote_names(cwd, policy)
-    if remotes is None:
-        return []
-    if operand in remotes:
-        retval = _git_push_targets(cwd, policy, only=operand) or []
-        return retval
-    rules = _url_rules(cwd, policy)
-    m = _GITHUB_URL.match(_rewrite(operand, rules)) if rules is not None else None
-    retval = [m.group(1)] if m else []
-    return retval
-
-
-def github_default_branch(repo, policy):
-    """The default branch GitHub reports for `repo`, asked with the channel's
-    own credentials; None when it cannot be asked."""
-    # Fresh on every call, never cached (#505 review): a default branch that
-    # changed a minute ago must not let a push to it through.
-    from . import tools  # deferred: tools imports this module
+def submodule_refusal(gitmodules, policy):
+    """Why a push from a repository with these submodules cannot skip its
+    card, or None: every submodule URL must be a GitHub repo in the write
+    scope, because push.recurseSubmodules can push to them (#507)."""
     try:
-        proc = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"],
-                              capture_output=True, text=True, timeout=15, env=tools.child_env(policy))
-        branch = proc.stdout.strip() if proc.returncode == 0 else ""
+        proc = subprocess.run(["git", "config", "-f", gitmodules, "--get-regexp", r"^submodule\..*\.url$"],
+                              capture_output=True, text=True, timeout=5)
     except Exception:
-        branch = ""
-    retval = branch or None
-    return retval
+        return "git push: could not read the submodules"
+    if proc.returncode not in (0, 1):
+        return "git push: could not read the submodules"
+    allowed = policy.get("github_write") or []
+    for line in proc.stdout.splitlines():
+        url = line.partition(" ")[2].strip()
+        m = _GITHUB_URL.match(url)
+        if not m or not any(fnmatch.fnmatch(m.group(1).lower(), pat.lower()) for pat in allowed):
+            return f"git push: submodule {url} is outside github_write"
+    return None
 
 
 def _github_write(command, tokens):

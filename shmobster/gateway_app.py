@@ -1697,9 +1697,45 @@ def _begin(mid, started, folded=()):
         state.put(_STARTED, list(started))
 
 
+_FINISHED = "gateway_finished"  # message ids whose turn ran to its end, kept across restarts
+_INTERRUPTED = ("I was restarted while working on this and did not finish it, so "
+                "nothing more is coming from that attempt. Ask again if you still need it.")
+
+
+def _finish(mid):
+    """Record that a turn ran to its end (#511), so a restart can tell a
+    message it answered from one it was cut off on."""
+    def add(done):
+        done = list(done or [])
+        done.append(mid)
+        del done[:-_STARTED_MAX]
+        return done
+    try:
+        state.update(_FINISHED, add, [])
+    except Exception:  # noqa: BLE001 -- costs only the interrupted notice
+        logging.warning("gateway: could not record a finished turn", exc_info=True)
+    logging.info("gateway: turn finished for %s", mid)
+
+
+def _interrupted(data, mid):
+    """A message whose turn began before a restart and never finished: the turn
+    is not run again (it may have acted), but the person hears that it was cut
+    off instead of silence (#511)."""
+    try:
+        channel = channel_of(data)
+        send(channel, _INTERRUPTED, reply_to=mid, key=f"interrupted:{mid}")
+        logging.warning("gateway: told %s that the turn for %s was cut off by a restart", channel, mid)
+    finally:
+        _finish(mid)
+
+
 def _run(fn, mid, started, *args):
     _begin(mid, started)
-    _guarded(fn, *args)
+    logging.info("gateway: turn started for %s", mid)
+    try:
+        _guarded(fn, *args)
+    finally:
+        _finish(mid)
 
 
 # ---------------------------------------------------------------- edits (#404)
@@ -1803,7 +1839,11 @@ def _run_turn(mid, started):
             edit = data.get("edit_event")
             # The turn and the edits it absorbed are recorded in one write
             _begin(edit or mid, started, folded)
-            _guarded(_guard, _turn if edit else _owned_turn, data, data)
+            logging.info("gateway: turn started for %s", edit or mid)
+            try:
+                _guarded(_guard, _turn if edit else _owned_turn, data, data)
+            finally:
+                _finish(edit or mid)
             if not edit and not entry.get("admitted"):   # _guard refused it: its edits are not ours either
                 with _EDIT_LOCK:
                     entry["refused"], entry["next"] = True, None
@@ -1948,6 +1988,10 @@ def _loop():
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _describe, data, help_in, mid)
                     else:
                         fut = _submit_turn(mid, started, data)
+                elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
+                        and mid in started and mid not in set(state.get(_FINISHED) or [])
+                        and _first_time(mid)):
+                    fut = _approvals_pool.submit(_guarded, _interrupted, data, mid)
                 elif e.get("type") == "ai.voitta.message.edited.v1":
                     fut = _edited(e, started)
                 if isinstance(e.get("id"), str):
@@ -2013,6 +2057,10 @@ def announce(text):
     """Post into every listed gateway conversation; how many accepted it."""
     if not config.GATEWAY_URL:                      # no gateway: nothing to ask, nothing to log
         return 0
+    # Announced before the poll loop runs, so the version check may not have
+    # been asked yet; ask it here rather than have every post held (#511).
+    if not _READY:
+        _new_enough(0.0)
     me = config.AGENT_LABEL or "an agent"
     text += (f"\n\n_I'm {me}, one of the agents on this account. Start a message with "
              f"\"{me.lower()}\" or mention the account; /help lists who's here._")

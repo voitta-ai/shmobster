@@ -51,6 +51,7 @@ from .surface import Surface
 # when the gateway does not say its version, nothing is served from it.
 GATEWAY_MIN = (0, 3, 0)
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
+_READY = False              # the gateway passed the version check since it was last unreachable
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
@@ -247,6 +248,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     the check is here, and a withheld post returns "withheld": not a gateway
     refusal, so nothing treats it as a reason to carry a task on. Only the
     refusal itself is `force`d."""
+    if not _READY:                  # nothing goes to a gateway too old to trust, forced or not
+        logging.warning("gateway: withheld a post to %s: the gateway has not passed the version check", channel)
+        return "withheld"
     if not force and _group(channel) is not None and not _may_post(channel):
         return "withheld"
     retval = "ok"
@@ -1721,7 +1725,9 @@ def _new_enough(last_log):
     if why and time.time() - last_log >= 3600:
         logging.error("gateway: not serving: %s", why)
         last_log = time.time()
-    retval = (why is None, last_log)
+    global _READY
+    _READY = why is None
+    retval = (_READY, last_log)
     return retval
 
 
@@ -1731,16 +1737,20 @@ def _loop():
     what was still queued. Turns that had started are skipped on that re-read
     (`_STARTED`): at most once for anything that may have acted, at least once
     for the rest."""
+    global _READY
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    ok, last_log = False, 0.0
-    while not ok:                         # nothing is served from a gateway too old to trust
-        ok, last_log = _new_enough(last_log)
-        if not ok:
-            time.sleep(_VERSION_RECHECK)
-    logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+    last_log = 0.0
     while True:
+        # Nothing is served from a gateway too old to trust. Asked again after
+        # any failed poll: a gateway that went away may come back older.
+        if not _READY:
+            ok, last_log = _new_enough(last_log)
+            if not ok:
+                time.sleep(_VERSION_RECHECK)
+                continue
+            logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):
                 acked = inflight.pop(0)[0]
@@ -1776,6 +1786,7 @@ def _loop():
                 fetched = body["next"]
         except Exception as exc:  # noqa: BLE001 -- this thread must not die (#66: deaf but alive)
             logging.warning("gateway: poll failed (%s); retrying", type(exc).__name__)
+            _READY = False
             time.sleep(5)
 
 
@@ -1785,6 +1796,7 @@ def start(slack_post=None):
     if not config.GATEWAY_URL:
         return False
     _slack_post = slack_post
+    _new_enough(0.0)                        # before any post: announcements and mirrors wait on it
     threading.Thread(target=_loop, name="gateway-poll", daemon=True).start()
     served = conversations(timeout=5)       # boot waits on this; a hung gateway must not stall it
     if served is not None:

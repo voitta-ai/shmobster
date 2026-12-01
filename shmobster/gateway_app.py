@@ -1571,7 +1571,7 @@ def _turn(data):
 def _resolve_text(approved, req_id, channel, user, surface):
     """`approve <id>` / `deny <id>` from a trusted user: what a click is on Slack."""
     req_id = approvals.canonical(req_id)
-    req = approvals.acquire(req_id, channel)
+    req = approvals.acquire(req_id, channel, by=user)
     if req is None:
         if approvals.status(req_id, channel)[0] != "held":   # held: another surface reports it
             send(channel, f"[{req_id}] is not pending here: it was already acted on, it is from "

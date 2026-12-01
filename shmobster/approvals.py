@@ -517,8 +517,13 @@ def pop(key, channel):
     return retval
 
 
-def acquire(key, channel):
+def acquire(key, channel, by=None):
     """Take ownership of a request, or return None.
+
+    `by` is who is resolving it (#519), recorded for the thread's next resume
+    here, under the same lock as the claim: the surface publishes the result
+    before it asks to resume, and a resume claimed by another card in that gap
+    reads this result without its resolver being known otherwise.
 
     The request MOVES out of _PENDING (#105): while a surface holds it, no
     other consumer can pop it, approve it by text, or evict it on overflow --
@@ -546,6 +551,11 @@ def acquire(key, channel):
             _INFLIGHT[k] = req
             _RESOLVING[k] = req
             _forget_deferred(req)
+            if by:
+                rk = (channel, req.get("thread_ts"))
+                _RESOLVERS.setdefault(rk, set()).add(by)
+                while len(_RESOLVERS) > _MAX:
+                    del _RESOLVERS[next(iter(_RESOLVERS))]
             retval = req
     return retval
 

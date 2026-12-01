@@ -411,7 +411,8 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # land on two Bolt threads, and the loser -- whose pop finds nothing --
     # would otherwise overwrite the winner's output with "no pending request"
     # for a command that did run. Hiding the buttons does not prevent that.
-    req = queue.acquire(req_id, channel)
+    req = (queue.acquire(req_id, channel, by=ctx["user_id"]) if queue is approvals
+           else queue.acquire(req_id, channel))
     if req is None:
         # Two reasons acquire can fail, and they deserve different answers. If
         # another delivery of this press has it in flight, that thread will

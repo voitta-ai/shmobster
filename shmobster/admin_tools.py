@@ -187,7 +187,7 @@ def deny(request_id, ctx):
         return retval
     channel = ctx.get("channel")
     key = approvals.canonical(request_id)
-    req = approvals.acquire(key, channel)
+    req = approvals.acquire(key, channel, by=ctx.get("user_id"))
     if req is None:
         retval = _held_answer("request", key, channel, approvals)
         return retval
@@ -497,7 +497,7 @@ def run_approved(request_id, req, ctx):
 def _approve_command(args, ctx):
     channel = ctx.get("channel")
     req_id = approvals.canonical(args.get("request_id", ""))
-    req = approvals.acquire(req_id, channel)
+    req = approvals.acquire(req_id, channel, by=ctx.get("user_id"))
     if req is None and approvals.status(req_id, channel)[0] == "held":
         retval = _held_answer("request", req_id, channel, approvals)
         return retval

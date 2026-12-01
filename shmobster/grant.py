@@ -156,7 +156,16 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # status` is already granted on its own terms).
 # gh nouns whose writes `github_write_free` lets through without a card (#505):
 # issues, pull requests, and API calls; policy checks the repo either way.
-_FREE_GH_NOUNS = frozenset(("issue", "pr", "api", "label"))
+_FREE_GH_NOUNS = {
+    # Actions that write issues, PRs and labels but cannot move code: no
+    # `pr merge` (it lands on the base branch), no `issue transfer` (a second,
+    # unbound repo), no `issue develop` (creates a branch) -- #505 review.
+    "issue": frozenset(("create", "comment", "edit", "close", "reopen", "lock", "unlock",
+                        "pin", "unpin")),
+    "pr": frozenset(("create", "comment", "edit", "close", "reopen", "review", "ready")),
+    "label": frozenset(("create", "edit", "clone", "delete")),
+    "api": frozenset(),
+}
 # The gh api endpoints a card-free call may name: one repo's issues, pull
 # requests (not merging them) and labels (#505 review).
 _FREE_API_PATH = re.compile(
@@ -2318,8 +2327,8 @@ class _Walker:
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
         elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
-              and not (len(words) > 1 and words[0] == "issue" and words[1] == "transfer")
-              and (words[0] != "api" or self._free_api(args))):
+              and (self._free_api(args) if words[0] == "api"
+                   else len(words) > 1 and words[1] in _FREE_GH_NOUNS[words[0]])):
             # (`gh issue transfer` names a second repo policy does not bind,
             # so it keeps its card -- #505 review.)
             # `github_write_free`: the operator said writes inside
@@ -2378,8 +2387,14 @@ class _Walker:
         if len(operands) < 2:
             return (False, "git push: name the remote and the branch to push without a card")
         remote, refspecs = operands[0], operands[1:]
+        # A remote with configured push refspecs maps a bare source to a
+        # destination of its choosing; then only an explicit `src:dst` says
+        # where it lands (#505 review).
+        mapped = directory is not None and self.probe._config(directory, f"remote.{remote}.push")
         targets = []
         for spec in refspecs:
+            if mapped and ":" not in spec:
+                return (False, f"git push: {remote} has a configured push mapping; name the destination as src:dst")
             dst = spec.split(":", 1)[-1]
             if (spec.startswith(("+", ":")) or spec.count(":") > 1 or "*" in spec
                     or (dst.startswith("refs/") and not dst.startswith("refs/heads/"))):

@@ -157,6 +157,38 @@ _GH_API_PATH = re.compile(
 _GH_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull|pulls)(?:/|$)")
 
 
+# gh issue/pr options that take a value, so their value is not the selector.
+_GH_ITEM_VALUE_FLAGS = frozenset((
+    "-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--title", "-c", "--comment",
+    "-l", "--label", "-a", "--assignee", "-m", "--milestone", "-B", "--base", "-H", "--head",
+    "-r", "--reviewer", "-p", "--project", "-T", "--template", "--add-label", "--remove-label",
+    "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer",
+    "--add-project", "--remove-project", "-s", "--state", "-L", "--limit", "-q", "--jq",
+    "--json", "-S", "--search", "--reason", "-A", "--author"))
+
+
+def _gh_item_selector(tokens):
+    """The issue or PR operand of `gh issue|pr <action> <selector>`, or None."""
+    start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+    if start is None:
+        return None
+    words, i = [], start + 1
+    while i < len(tokens):
+        t = tokens[i]
+        if t in _GH_ITEM_VALUE_FLAGS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        words.append(t)
+        if len(words) == 3:
+            break
+        i += 1
+    retval = words[2] if len(words) == 3 and words[0] in ("issue", "pr") else None
+    return retval
+
+
 def _gh_repos(tokens):
     """(repos, unresolvable) for a `gh` command.
 
@@ -198,11 +230,13 @@ def _gh_repos(tokens):
                 unresolvable = True
             else:
                 repos.append(m.group(1))
-    # An issue or PR given as its URL names its repo (#505 review).
-    for t in tokens:
-        m = _GH_ITEM_URL.match(t)
-        if m:
-            repos.append(m.group(1))
+    # An issue or PR given as its URL names its repo (#505 review) -- in the
+    # selector position only (the first operand after `issue|pr <action>`,
+    # past option values), never a URL quoted in a body or comment.
+    sel = _gh_item_selector(tokens)
+    m = _GH_ITEM_URL.match(sel or "")
+    if m:
+        repos.append(m.group(1))
     if not repos:
         # positional owner/repo, e.g. `gh repo view owner/repo`
         for t in tokens[1:]:

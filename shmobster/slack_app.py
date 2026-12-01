@@ -498,7 +498,14 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
     except Exception:
         logging.exception("could not update approval message")
-        client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+        # Not allowed to raise (#520 review): the request is consumed and its
+        # hold released, so the resume below is the only thing left to carry
+        # the thread on -- including another card's outcome deferred behind
+        # this one.
+        try:
+            client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+        except Exception:
+            logging.exception("could not post the approval result either")
     # The receipt becomes a verdict: :eyes: meant "heard you", and it has to
     # stop meaning that once the answer is on the card. Denial is not failure,
     # so it gets its own mark rather than the one that reads as an error.

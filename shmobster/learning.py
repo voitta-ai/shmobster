@@ -593,13 +593,15 @@ def propose_acquired(key, prop, ctx, api=_gh, scope=None):
         return retval
 
     link = _permalink({**ctx, "thread_ts": thread_ts})
+    # The opaque handle, not the conversation's name for the person: this body
+    # goes to GitHub, read by people outside the conversation (#498 review).
     body = (
         f"Proposed from a shmobster turn in `#{channel_slug(channel)}`, flagged by the agent "
-        f"and opened by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}.\n\n**Why:** {why}\n\n"
+        f"and opened by {identity.mention(ctx.get('user_id'))}.\n\n**Why:** {why}\n\n"
         + (f"**Thread:** {link}\n\n" if link else "")
         + (f"**Scope:** {'this channel only' if _scope == 'channel' else 'every channel'}"
            + (f" -- {prop.get('scope_reason')}" if prop.get("scope_reason") else "")
-           + (f", overridden by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}" if scope in SCOPES else "") + "\n\n")
+           + (f", overridden by {identity.mention(ctx.get('user_id'))}" if scope in SCOPES else "") + "\n\n")
         + (f"**May amend:** `{prop['amends']}` -- check whether this belongs as a section there "
            f"rather than as a new file.\n\n" if prop.get("amends") else "")
         + "Merging this PR is what makes the skill load (learning L1, #130); until then it is a proposal.\n\n"

@@ -96,7 +96,7 @@ def _slug(url):
     return retval
 
 
-def _git_push_targets(cwd):
+def _git_push_targets(cwd, policy=None):
     """Every repository a bare `git push` in `cwd` could reach: the push URLs
     of every configured remote, after `insteadOf`/`pushInsteadOf` rewriting
     (`git remote get-url --push --all` applies both). None when any of them is
@@ -105,13 +105,13 @@ def _git_push_targets(cwd):
     branch config), so all of them are checked rather than guessing which."""
     try:
         names = subprocess.run(["git", "-C", cwd, "remote"], capture_output=True,
-                               text=True, timeout=5, env=_git_env())
+                               text=True, timeout=5, env=_git_env(policy))
         if names.returncode != 0:
             return None
         out = []
         for name in names.stdout.split():
             proc = subprocess.run(["git", "-C", cwd, "remote", "get-url", "--push", "--all", name],
-                                  capture_output=True, text=True, timeout=5, env=_git_env())
+                                  capture_output=True, text=True, timeout=5, env=_git_env(policy))
             if proc.returncode != 0:
                 return None
             for url in proc.stdout.split():
@@ -563,7 +563,14 @@ def _check_github(command, policy):
             gh_bare = gh_bare or not seg_repos
             # Per segment, like the targets: an allowed repo named elsewhere
             # says nothing about where this segment's `gh api` goes.
-            gh_api_bare = gh_api_bare or ("api" in seg and not seg_repos)
+            # An api request's repo is its path: `repos/o/r/...`, or the
+            # `repos/{owner}/{repo}/...` placeholder gh fills from -R /
+            # GH_REPO. A -R or GH_REPO beside any other path -- `graphql`,
+            # whose target is a node id in the body -- binds nothing, so it
+            # is no evidence of where the request goes (#500 review).
+            api_bound = any(_GH_API_PATH.match(t) for t in seg) or (
+                bool(seg_repos) and any("{owner}/{repo}" in t for t in seg))
+            gh_api_bare = gh_api_bare or ("api" in seg and not api_bound)
             gh_tokens += seg
     if gh_unresolvable:
         return (False, "gh names a repo path this policy cannot resolve; blocked by channel policy")
@@ -608,10 +615,16 @@ def _check_github(command, policy):
     return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
 
 
-def _git_env():
-    """The configuration git runs with in a channel (gitcfg's rewrites over the
-    operator's), so a destination is resolved the way execution resolves it."""
-    retval = {**os.environ, **gitcfg.env()}
+def _git_env(policy=None):
+    """The environment git runs with in this channel's commands, so a push
+    destination is resolved exactly the way execution resolves it (#500
+    review): tools.child_env, which layers the policy's passthrough and `env`
+    over gitcfg's entries."""
+    if policy is None:
+        retval = {**os.environ, **gitcfg.env()}
+        return retval
+    from . import tools  # deferred: tools imports this module
+    retval = tools.child_env(policy)
     return retval
 
 
@@ -629,11 +642,11 @@ def _rewrite(url, rules, push=True):
     return url
 
 
-def _url_rules(cwd):
+def _url_rules(cwd, policy=None):
     """[(kind, base, prefix)] from the effective config in `cwd`, or None."""
     try:
         proc = subprocess.run(["git", "-C", cwd, "config", "--get-regexp", r"^url\..*insteadof$"],
-                              capture_output=True, text=True, timeout=5, env=_git_env())
+                              capture_output=True, text=True, timeout=5, env=_git_env(policy))
     except Exception:
         return None
     if proc.returncode not in (0, 1):
@@ -661,10 +674,16 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
             return "git push: a GIT_* variable on a push cannot be checked"
     if any(re.match(r"^(?:export\s+)?GIT_\w*=", t) for t in tokens):
         return "git push: a GIT_* variable on a push cannot be checked"
+    # The same from the policy itself: a GIT_* name it injects (GIT_DIR,
+    # GIT_CONFIG_*, ...) can select the repository or rewrite its remotes.
+    injected = sorted(n for n in list((policy.get("env") or {}).keys())
+                      + list(policy.get("env_passthrough") or []) if n.startswith("GIT_"))
+    if injected:
+        return f"git push: this channel's policy sets {injected[0]}, which can change where a push goes"
     base = cwd_for(policy)
     dirs = _git_dirs(_shell_tokens(command) or tokens, base) or [base]
     for d in dirs:
-        rules = _url_rules(d)
+        rules = _url_rules(d, policy)
         if rules is None:
             return "git push: could not read this checkout's URL rewrites"
         for seg in push_segs:
@@ -677,7 +696,7 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
                     return f"repo '{m.group(1)}' not in this channel's {scope} {allowed}"
             if named:
                 continue
-            targets = _git_push_targets(d)
+            targets = _git_push_targets(d, policy)
             if targets is None:
                 return "git push: a remote's push URL is not a GitHub repo this policy can name"
             for r in targets:

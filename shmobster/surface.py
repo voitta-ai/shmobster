@@ -29,7 +29,7 @@ class Surface:
     def who(self, channel, user_id):
         """How the asker of a turn is named to the model: the same name the
         conversation's history gives them, or the two read as two people."""
-        retval = identity.mention(user_id)
+        retval = identity.mention(user_id, channel)
         return retval
 
     def post(self, channel, thread_ts, text, blocks=None):

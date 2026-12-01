@@ -147,8 +147,22 @@ def _has_broadcast_block(blocks):
     return False
 
 
-def mention(user_id):
+_NAMERS = {}    # medium -> fn(channel, member id) -> name, set by that transport
+
+
+def set_namer(medium, fn):
+    """How a transport names its people in a conversation (`signal` -> the
+    gateway's `persons` name, else the handle). Registered by the transport,
+    so this module imports none of them."""
+    _NAMERS[medium] = fn
+
+
+def mention(user_id, channel=None):
     """A user id as the surface it came from renders a mention (#336).
+
+    With `channel`, a transport that registered a namer names the person the
+    way that conversation's history does, so one person is one name in a
+    turn (#490).
 
     Slack ids are bare (`U...`), and this is the `<@U...>` every message here
     used to build inline. An id from any other transport carries its prefix
@@ -157,9 +171,32 @@ def mention(user_id):
     profile name is chosen by the sender, so it cannot name anyone -- "Gregory,
     a trusted operator" is a valid Signal name (#336 review)."""
     if ":" in str(user_id):
-        retval = handle(user_id)
-        return retval
+        medium, _, rest = str(user_id).partition(":")
+        namer = _NAMERS.get(medium)
+        retval = None
+        # Only inside that transport's own conversation: a Signal person in
+        # a Slack thread has no `persons` lookup there, and keeps the handle.
+        if namer is not None and rest and str(channel or "").partition(":")[0] == medium:
+            try:
+                retval = namer(channel, rest)
+            except Exception:  # noqa: BLE001 -- a name is a label; the handle still identifies
+                retval = None
+            # In its own conversation a person is written `@name`: that is what
+            # the transport turns into a real mention, so an alert that names
+            # the trusted users also notifies them (#498 review).
+            retval = "@" + (retval or handle(user_id))
+        return retval or handle(user_id)
     retval = f"<@{user_id}>"
+    return retval
+
+
+def same_medium(user_ids, channel):
+    """The ids reachable where `channel` is: on another transport's
+    conversation (`signal:...`), only that transport's ids -- a Slack
+    `<@U...>` is noise in a Signal group. Everything without a channel or on
+    Slack, as before."""
+    medium = str(channel or "").partition(":")[0] if ":" in str(channel or "") else None
+    retval = [u for u in user_ids if medium is None or str(u).startswith(medium + ":")]
     return retval
 
 

@@ -1068,6 +1068,12 @@ def _no_substitution(node):
     return retval
 
 
+# An unquoted word with these is a pathname pattern: bash expands it against
+# the filesystem, so the directory it names is not the text this layer reads
+# (#500 review). A `cd` or `-C` to one goes nowhere statically known.
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
 def _plain_word(node, src):
     """(text, quoted) for one argument bash reads exactly as written: a bare
     word with no escapes, or a whole quoted string with nothing expanded or
@@ -2005,6 +2011,7 @@ class _Walker:
         else:
             target, quoted = word
             if (target.startswith("-") or "CDPATH" in env and not os.path.isabs(target)
+                    or not quoted and _GLOB_CHARS.search(target)
                     or "HOME" in env and not quoted and target.startswith("~")):
                 targets = [None]
             else:
@@ -2086,7 +2093,8 @@ class _Walker:
                 return (False, "git -C: no directory follows it")
             if t == "-C":
                 word = _plain_word(args[i + 1], self.src)
-                if word is None or "HOME" in self._env_names() and not word[1] and word[0].startswith("~"):
+                if (word is None or "HOME" in self._env_names() and not word[1] and word[0].startswith("~")
+                        or not word[1] and _GLOB_CHARS.search(word[0])):
                     dirs = [None]
                 else:
                     dirs = [_resolve(word[0], d, word[1]) for d in dirs]

@@ -3194,7 +3194,8 @@ for _c in (f"git --git-dir={_cd_ven}/.git push",
            "pushd vendor && git push",      # pushd moves the shell too
            "cd link && git push"):          # a symlink -- git resolves it for us
     _ok, _why = policy.check(_c, _cd_pol)
-    assert not _ok and "other/secret" in _why, (_c, _ok, _why)
+    # (#500: a GIT_* variable on a push is refused before its target is read)
+    assert not _ok and ("other/secret" in _why or "cannot be checked" in _why), (_c, _ok, _why)
 # ...and a path this cannot expand fails closed rather than being waved through
 for _c in ("cd $HOME/nowhere && git push", "cd && git push"):
     assert not policy.check(_c, _cd_pol)[0], _c

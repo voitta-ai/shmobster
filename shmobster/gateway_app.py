@@ -1065,7 +1065,7 @@ def _gap_line(gap):
     return retval
 
 
-def _gaps(path, msgs):
+def _gaps(path, msgs, since=None, strict=False):
     """({message_id: [people, agents]}, [people, agents] or None): the withheld
     group messages just before each of `msgs`, and after the last of them.
 
@@ -1075,7 +1075,10 @@ def _gaps(path, msgs):
     run before it rather than being shown. Nothing when the two requests
     disagree about the order of the messages they share -- an edit or deletion
     landed between them -- or when `msgs` carries no ids to place gaps against
-    (history the platform serves itself, which has no gaps to report)."""
+    (history the platform serves itself, which has no gaps to report).
+
+    `since` drops withheld rows older than it, so a window's gaps count only
+    what fell inside it. With `strict`, a failed wider read raises."""
     known = [m["message_id"] for m in msgs if m.get("message_id")]
     if msgs and not known:
         return ({}, None)
@@ -1084,11 +1087,15 @@ def _gaps(path, msgs):
             {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
             timeout=_GAPS_TIMEOUT).get("messages", [])
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         return ({}, None)
     ids, pos = set(known), {k: i for i, k in enumerate(known)}
     before, run, seen, last = {}, None, [], None
     for m in wide:
         if m.get("unaddressed"):
+            if since is not None and (_when(m) or since) < since:
+                continue
             run = run or [0, 0]
             run[1 if (m.get("sender") or {}).get("agent") else 0] += 1
             continue
@@ -1150,8 +1157,10 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
         cut = len(msgs) >= limit and len(kept) == len(msgs)
         msgs = kept
     try:
-        before, trailing = _gaps(path, msgs)
+        before, trailing = _gaps(path, msgs, since=since, strict=strict)
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
+        if strict:
+            raise
         logging.warning("gateway: could not place withheld messages in history", exc_info=True)
         before, trailing = {}, None
     entries, sent_files = [], False      # lines, and a gap's line where one falls

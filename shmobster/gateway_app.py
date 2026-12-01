@@ -1136,7 +1136,14 @@ def _gaps(path, msgs, since=None, strict=False):
     # came between: a message that arrived after the first read is not shown.
     # With nothing in the first read, any message in the wider one is newer than
     # it, so a run after it is not after anything shown.
-    if (known and last != known[-1]) or (not known and any(not m.get("unaddressed") for m in wide)):
+    # A page of nothing but withheld rows, all timestamped after the last row
+    # shown, follows it: keep that run (the cap note says it may be short).
+    newest = _when(next((m for m in reversed(msgs) if m.get("message_id")), {}))
+    after_shown = (last is None and wide and newest is not None
+                   and all(m.get("unaddressed") for m in wide)
+                   and (_when(wide[0]) or newest - 1) >= newest)
+    if not after_shown and ((known and last != known[-1])
+                            or (not known and any(not m.get("unaddressed") for m in wide))):
         run = None
     retval = (before, run, partial)
     return retval

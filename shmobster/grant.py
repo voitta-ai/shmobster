@@ -156,26 +156,18 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # status` is already granted on its own terms).
 # gh nouns whose writes `github_write_free` lets through without a card (#505):
 # issues, pull requests, and API calls; policy checks the repo either way.
-_FREE_GH_NOUNS = {
-    # Actions that write issues, PRs and labels but cannot move code: no
-    # `pr merge` (it lands on the base branch), no `issue transfer` (a second,
-    # unbound repo), no `issue develop` (creates a branch) -- #505 review.
-    "issue": frozenset(("create", "comment", "edit", "close", "reopen", "lock", "unlock",
-                        "pin", "unpin")),
-    "pr": frozenset(("create", "comment", "edit", "close", "reopen", "review", "ready")),
-    "label": frozenset(("create", "edit", "clone", "delete")),
-    "api": frozenset(),
-}
-# The gh api endpoints a card-free call may name: one repo's issues, pull
-# requests (not merging them) and labels (#505 review).
-_FREE_API_PATH = re.compile(
-    r"^/?repos/[\w.-]+/[\w.-]+/(?:issues(?:/\d+(?:/(?:comments|labels|assignees))?)?|issues/comments/\d+|"
-    r"pulls(?:/\d+(?:/(?:comments|reviews|requested_reviewers))?)?|pulls/comments/\d+|"
-    r"labels(?:/[^/]+)?)$")
-# The only git push options a card-free push may carry (#505 review): no
-# force, delete, mirror, tags, destination overrides or push options.
-_PUSH_FREE_OPTS = frozenset(("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose",
-                             "--porcelain", "--progress"))
+# gh nouns github_write_free never vouches for: they change gh's own
+# credential, configuration or installed extensions, or reach machines rather
+# than repositories. Everything else is a repository write, and where it may
+# go is policy's call (github_write) -- what it may do there is the
+# repository's (branch protection, rulesets), not shmobster's (#507).
+# Built-in gh nouns only (#507 review): an alias or an extension can run
+# anything under an innocent name, so a noun not listed here keeps its card.
+_FREE_GH_NOUNS = frozenset(("pr", "issue", "label", "release", "api", "repo", "run",
+                            "workflow", "secret", "variable", "ruleset", "cache"))
+# Actions under those nouns whose second repository policy does not bind:
+# an issue transfer's destination, a fork landing in the operator's account.
+_NOT_FREE_GH_ACTIONS = frozenset((("issue", "transfer"), ("repo", "fork")))
 _UNATTENDED_GH_NOUNS = frozenset((
     "pr", "issue", "repo", "run", "workflow", "release", "label", "api",
     "browse", "cache", "gist", "project", "org", "ruleset", "search",
@@ -797,6 +789,25 @@ _GIT_BRANCH_READ_FLAGS = frozenset((
 _GH_AUTH_READ = "status"
 _GH_AUTH_REFUSED_LONG = frozenset(("--show-token",))
 _GH_AUTH_REFUSED_LETTERS = frozenset("t")
+
+
+def _second_namespace(words, texts):
+    """Why a card-free gh write reaches past the one repository policy checks,
+    or None (#507 review): an API call that forks, transfers or generates a
+    repository into another namespace, or a secret or variable set on an
+    organization or user rather than the repository."""
+    if words[0] == "api":
+        endpoint = policy_mod._gh_api_endpoint(["gh"] + [t if t is not None else "\x00" for t in texts]) or ""
+        if re.search(r"/(?:forks|transfer|generate)/?$", endpoint):
+            return "gh api: this endpoint creates or moves a repository elsewhere"
+    if words[0] in ("secret", "variable"):
+        for t in texts:
+            if t is None:
+                return f"gh {words[0]}: an argument is not a literal"
+            if t.startswith(("--org", "--user")) or (len(t) > 1 and t[0] == "-" and t[1] != "-"
+                                                     and t[1] in "ou"):
+                return f"gh {words[0]}: an organization or user {words[0]} reaches past the repository"
+    return None
 
 
 def _gh_auth_refusal(texts):
@@ -2327,18 +2338,18 @@ class _Walker:
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
         elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
-              and (self._free_api(args) if words[0] == "api"
-                   else len(words) > 1 and words[1] in _FREE_GH_NOUNS[words[0]])):
-            # (`gh issue transfer` names a second repo policy does not bind,
-            # so it keeps its card -- #505 review.)
-            # `github_write_free`: the operator said writes inside
-            # `github_write` need no card. Where they may go is still policy's
-            # call: execute() checks every target against `github_write`.
+              and tuple(words[:2]) not in _NOT_FREE_GH_ACTIONS):
+            # `github_write_free`: GitHub writes inside `github_write` need no
+            # card. execute() still checks every target against that list;
+            # what is safe to do in a repository is the repository's rules.
             texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            why = _second_namespace(words, texts)
             if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
+            elif why:
+                retval = (False, why)
             else:
-                retval = (True, f"gh {words[0]}: a GitHub write this channel's github_write allows")
+                retval = (True, f"gh {words[0]}: a GitHub write; github_write decides where")
         elif len(words) >= 2 and words[0] == "auth" and words[1] == _GH_AUTH_READ:
             # Which account is logged in is a read; every other `gh auth`
             # subcommand changes the credential (#236). `--show-token` prints
@@ -2360,78 +2371,29 @@ class _Walker:
         retval = mode == "all" or (mode == "trusted" and bool(self.policy.get("_asker_trusted")))
         return retval
 
-    def _free_api(self, args):
-        """Whether a `gh api` call may skip its card: its endpoint is an issue,
-        pull request or label path of one repo (#505 review). Git refs,
-        contents, branches, merges and everything else that can move code
-        keep their card; policy still checks the repo."""
-        texts = ["gh"] + [_unquote(_text(a, self.src)) if _static(a) else "\x00" for a in args]
-        endpoint = policy_mod._gh_api_endpoint(texts)
-        m = _FREE_API_PATH.match(endpoint or "")
-        retval = bool(m)
-        return retval
-
     def _free_push(self, rest, directory):
-        """(ok, reason) for `git push` under github_write_free: a push that
-        names its remote and one or more single branches, none of them the
-        destination repository's default branch as GitHub reports it (#505
-        review). A push naming no refspec (git would use configured push
-        refspecs), a tag, a wildcard, a non-branch ref, any option beyond a
-        plain push, or a destination this cannot verify still parks."""
+        """(ok, reason) for `git push` under github_write_free (#507). Where
+        it may go is policy's: execute() resolves every destination and
+        checks it against github_write. What it may do there -- the default
+        branch, force, delete, tags -- is the repository's own rules, not a
+        card. The one thing policy cannot see is a recursive submodule push,
+        which keeps its card when it is asked for."""
         if None in rest or self._git_globbed:
             return (False, "git push: an argument is not a literal")
         if directory is None:
             return (False, "git push: directory not statically known")
-        if any(r.startswith("-") and r not in _PUSH_FREE_OPTS for r in rest):
-            bad = next(r for r in rest if r.startswith("-") and r not in _PUSH_FREE_OPTS)
-            return (False, f"git push: {bad.split('=')[0]} needs a card")
-        operands = [r for r in rest if not r.startswith("-")]
-        if len(operands) < 2:
-            return (False, "git push: name the remote and the branch to push without a card")
-        remote, refspecs = operands[0], operands[1:]
-        # A remote with configured push refspecs maps a bare source to a
-        # destination of its choosing; then only an explicit `src:dst` says
-        # where it lands (#505 review).
-        mapped = directory is not None and self.probe._config(directory, f"remote.{remote}.push")
-        targets = []
-        for spec in refspecs:
-            if mapped and ":" not in spec:
-                return (False, f"git push: {remote} has a configured push mapping; name the destination as src:dst")
-            # A destination must be a full refs/heads/ name: git resolves a
-            # shorthand (`heads/main`, `v1`) against the remote's refs, so the
-            # text is not the ref it lands on. A source-only refspec is fine
-            # when its source is a local branch: git pushes it to the same
-            # refs/heads/ name (#505 review).
-            if ":" in spec and not spec.split(":", 1)[1].startswith("refs/heads/"):
-                return (False, f"git push: name the destination of {spec} as refs/heads/<branch>")
-            if ":" not in spec and self.probe._runner(
-                    directory, ["show-ref", "--verify", "--quiet", "refs/heads/" + spec]) is None:
-                return (False, f"git push: {spec} is not a local branch")
-            dst = spec.split(":", 1)[-1]
-            if (spec.startswith(("+", ":")) or spec.count(":") > 1 or "*" in spec
-                    or (dst.startswith("refs/") and not dst.startswith("refs/heads/"))):
-                return (False, f"git push: {spec} is not a single branch")
-            dst = dst.removeprefix("refs/heads/")
-            if not dst or dst == "HEAD":
-                return (False, f"git push: {spec} is not a single branch")
-            targets.append(dst)
-        if directory is None:
-            return (False, "git push: directory not statically known")
-        # Submodules: push.recurseSubmodules can push them too, to remotes and
-        # branches nothing above checked (#505 review).
-        top = self.probe._runner(directory, ["rev-parse", "--show-toplevel"])
-        if top is None or os.path.exists(os.path.join(top.strip(), ".gitmodules")):
-            return (False, "git push: a repository with submodules needs a card")
-        repos = policy_mod.push_destinations(directory, remote, self.policy)
-        if not repos:
-            return (False, f"git push: cannot tell which GitHub repository {remote} is")
-        for repo in repos:
-            default = policy_mod.github_default_branch(repo, self.policy)
-            if not default:
-                return (False, f"git push: cannot read {repo}'s default branch")
-            if default in targets:
-                return (False, f"git push: to {repo}'s default branch ({default}) needs a card")
-        retval = (True, f"git push: {', '.join(targets)}, which this channel's github_write allows")
+        # A recursive push writes to submodule remotes policy never sees. It
+        # happens only when asked for -- the flag, push.recurseSubmodules
+        # on-demand/only, or submodule.recurse -- so only then is a card
+        # needed (#507 review); a plain push of a repo with submodules is free.
+        flag = next((r.split("=", 1)[1] for r in rest if r.startswith("--recurse-submodules=")), None)
+        if "--recurse-submodules" in rest or (flag or "").lower() in ("on-demand", "only"):
+            return (False, "git push: pushing submodules too needs a card")
+        rec = (self.probe._runner(directory, ["config", "--get", "push.recurseSubmodules"]) or "").strip().lower()
+        sub = (self.probe._runner(directory, ["config", "--bool", "--get", "submodule.recurse"]) or "").strip().lower()
+        if rec in ("on-demand", "only") or (sub == "true" and flag is None):
+            return (False, "git push: this repository is set to push its submodules too, which needs a card")
+        retval = (True, "git push: a GitHub write; github_write decides where")
         return retval
 
     def npm(self, args):

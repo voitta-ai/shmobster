@@ -372,13 +372,16 @@ class GatewaySurface(Surface):
 
     def tools(self, channel):
         # draw_panel/compose_strip only where send_image can carry the result (#486).
-        retval = [SEND_IMAGE] + images.tools(policy.resolve(channel)) if _image_root(channel)[0] else []
+        retval = ([SEND_IMAGE, VIEW_IMAGE] + images.tools(policy.resolve(channel))
+                  if _image_root(channel)[0] else [])
         retval = retval + [READ_HISTORY]
         return retval
 
     def call_tool(self, name, args, channel, user_id=None):
         if name == "read_history":
             retval = read_history(channel, user_id, args)
+        elif name == "view_image":
+            retval = view_image(channel, str(args.get("path") or ""))
         elif name == "send_image":
             retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
         elif name == "draw_panel":
@@ -484,6 +487,71 @@ def read_history(channel, user_id, args):
         logging.warning("gateway: read_history failed for %s (%s)", channel, type(exc).__name__)
         return "could not read the history: the gateway did not answer; say so, and that it may be retried"
     retval = text or f"nothing recorded in the last {hours} hours"
+    return retval
+
+
+_VIEW_MAX_SIDE = 1568      # px: what vision models resolve anyway; keeps a 4 MB panel affordable
+
+VIEW_IMAGE = {
+    "type": "function",
+    "function": {
+        "name": "view_image",
+        "description": (
+            "Look at an image file inside your working directory -- a panel you drew, a "
+            "strip you composed, anything you saved or were sent earlier -- so you can check "
+            "it with your own eyes. Use it on every panel before you send it, and whenever "
+            "someone asks about a picture you made: its pixels come back to you right after "
+            "this call. PNG, JPEG, GIF or WebP, same size cap and folder rule as send_image. "
+            "Viewing is free and sends nothing."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "The image file, absolute or relative to your working directory."},
+            },
+            "required": ["path"],
+        },
+    },
+}
+
+
+def view_image(channel, path):
+    """The view_image tool: the file's pixels for the model, as a handler
+    image result ({"text", "images"}), or a refusal line. The same reader as
+    send_image -- contained, re-encoded, metadata-free -- then scaled down."""
+    image, why = _image_file(channel, path)
+    if image is None:
+        return f"could not view: {why}"
+    blob = image[0]
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(blob))
+        im.load()
+        size = im.size
+        if max(im.size) > _VIEW_MAX_SIDE:
+            im.thumbnail((_VIEW_MAX_SIDE, _VIEW_MAX_SIDE), Image.Resampling.LANCZOS)
+        # Flattened onto white the way a viewer shows it: a plain RGB convert
+        # keeps the colour under fully transparent pixels, which the person
+        # receiving the PNG never sees (#503 review).
+        rgba = im.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, (255, 255, 255))
+        flat.paste(rgba, mask=rgba.getchannel("A"))
+        out = io.BytesIO()
+        flat.save(out, "JPEG", quality=85)
+        blob, mime = out.getvalue(), "image/jpeg"
+    except ImportError:
+        size, mime = None, "image/png"
+    except Exception as exc:  # noqa: BLE001
+        return f"could not view: the image could not be decoded ({type(exc).__name__})"
+    dims = f", {size[0]}x{size[1]}" if size else ""
+    # One still: the shared reader keeps the first frame of an animated GIF or
+    # WebP, so say so rather than let a still pass for the animation (#503 review).
+    retval = {"text": (f"viewing {path}{dims} as one still image; its pixels follow this result. "
+                       "If the file is animated, this is its first frame only: you have not "
+                       "seen the motion or the later frames"),
+              "images": [attachments._part("view.jpg", mime, blob)]}
     return retval
 
 

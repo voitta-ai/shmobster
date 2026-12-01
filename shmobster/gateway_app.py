@@ -1111,6 +1111,10 @@ def _gaps(path, msgs, since=None, strict=False):
             # newer than the first read), and the run cannot be placed.
             if run and last in pos and pos[last] == pos[mid] - 1:
                 before[mid] = run
+            # An explicit window read whose wider read is uncapped holds the
+            # whole record: a run before the first addressed row is complete.
+            elif run and last is None and since is not None and len(wide) < _HISTORY_ROWS:
+                before[mid] = run
         run, last = None, mid
     if seen != [k for k in known if k in set(seen)]:
         return ({}, None, False)
@@ -1171,7 +1175,9 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
     for i, m in enumerate(msgs):
         if not inside(m):
             continue
-        gap = before.get(m.get("message_id")) if i else None   # before the oldest read: not part of it
+        # Before the oldest read: not part of it -- unless `_gaps` placed one
+        # there, which it does only for a window read holding the whole record.
+        gap = before.get(m.get("message_id")) if (i or since is not None) else None
         if gap:
             entries.append(_gap_line(gap))
         if m.get("message_id") == current:
@@ -1205,12 +1211,12 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
                                        for p in m.get("parts") or [])
     if trailing:
         entries.append(_gap_line(trailing))
+    if partial:
+        entries.insert(0, "[the record of messages that did not address me is capped; earlier "
+                          "[not shown to me] lines in that period may be missing]")
     if cut:
         entries.insert(0, f"[the gateway returns at most {limit} messages; older ones in that "
                           "period may exist and are not shown]")
-    elif partial:
-        entries.insert(0, "[the record of messages that did not address me is capped; earlier "
-                          "[not shown to me] lines in that period may be missing]")
     retval = "\n".join(entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES

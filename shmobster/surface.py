@@ -26,6 +26,12 @@ class Surface:
     def self_line(self):
         return None
 
+    def reachable(self, channel, user_ids):
+        """Which of `user_ids` a post in `channel` can notify. Slack: all of
+        them -- a mention there notifies whoever it names."""
+        retval = list(user_ids)
+        return retval
+
     def who(self, channel, user_id):
         """How the asker of a turn is named to the model: the same name the
         conversation's history gives them, or the two read as two people."""

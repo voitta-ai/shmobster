@@ -395,6 +395,18 @@ class GatewaySurface(Surface):
         return retval
 
 
+    def reachable(self, channel, user_ids):
+        """On Signal a post notifies only who is in the conversation: a
+        group's members (the gateway turns their @name into a mention), and
+        nobody else in a DM, which has no one to tag (#512)."""
+        if _group(channel) is None:
+            retval = []
+            return retval
+        retval = [u for u in user_ids
+                  if str(u).partition(":")[0] == self.medium
+                  and _member(channel, str(u).partition(":")[2]) is not None]
+        return retval
+
     def self_line(self):
         account = f" (its profile name is {config.GATEWAY_ACCOUNT_NAME})" if config.GATEWAY_ACCOUNT_NAME else ""
         me = config.AGENT_LABEL or "you"

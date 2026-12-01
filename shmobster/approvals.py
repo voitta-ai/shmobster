@@ -260,7 +260,13 @@ def begin_resume(channel, thread_ts, outcome=None):
             _RESOLVERS.setdefault(key, set()).add(outcome["user_id"])
         if key in _RESUMING:
             retval = False
-        elif _parked(channel, thread_ts, _PENDING.values()):
+        # A request still being resolved holds the claim too (#520 review), as
+        # it does in take_deferred(): that surface releases it and then calls
+        # resume itself, so resuming now would start the round's continuation
+        # without its outcome and its resolver, and let that surface start a
+        # second one.
+        elif (_parked(channel, thread_ts, _PENDING.values())
+              or _parked(channel, thread_ts, _RESOLVING.values())):
             if outcome is not None:
                 _DEFERRED.pop(key, None)
                 _DEFERRED[key] = outcome
@@ -525,7 +531,10 @@ def acquire(key, channel, by=None):
     `by` is who is resolving it (#519), recorded for the thread's next resume
     here, under the same lock as the claim: the surface publishes the result
     before it asks to resume, and a resume claimed by another card in that gap
-    reads this result without its resolver being known otherwise.
+    reads this result without its resolver being known otherwise. Only surfaces
+    that resume pass it; a model-called approve or deny feeds the turn already
+    running, which its own asker caps, and a record nothing consumes would cap
+    an unrelated later round instead.
 
     The request MOVES out of _PENDING (#105): while a surface holds it, no
     other consumer can pop it, approve it by text, or evict it on overflow --

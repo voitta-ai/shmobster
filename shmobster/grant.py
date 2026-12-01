@@ -161,8 +161,13 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # than repositories. Everything else is a repository write, and where it may
 # go is policy's call (github_write) -- what it may do there is the
 # repository's (branch protection, rulesets), not shmobster's (#507).
-_NOT_FREE_GH_NOUNS = frozenset(("auth", "config", "extension", "alias", "codespace",
-                                "ssh-key", "gpg-key", "completion", "attestation"))
+# Built-in gh nouns only (#507 review): an alias or an extension can run
+# anything under an innocent name, so a noun not listed here keeps its card.
+_FREE_GH_NOUNS = frozenset(("pr", "issue", "label", "release", "api", "repo", "run",
+                            "workflow", "secret", "variable", "ruleset", "cache"))
+# Actions under those nouns whose second repository policy does not bind:
+# an issue transfer's destination, a fork landing in the operator's account.
+_NOT_FREE_GH_ACTIONS = frozenset((("issue", "transfer"), ("repo", "fork")))
 _UNATTENDED_GH_NOUNS = frozenset((
     "pr", "issue", "repo", "run", "workflow", "release", "label", "api",
     "browse", "cache", "gist", "project", "org", "ruleset", "search",
@@ -2313,7 +2318,8 @@ class _Walker:
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
-        elif words and words[0] not in _NOT_FREE_GH_NOUNS and self._github_write_free():
+        elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
+              and tuple(words[:2]) not in _NOT_FREE_GH_ACTIONS):
             # `github_write_free`: GitHub writes inside `github_write` need no
             # card. execute() still checks every target against that list;
             # what is safe to do in a repository is the repository's rules.
@@ -2348,21 +2354,23 @@ class _Walker:
         it may go is policy's: execute() resolves every destination and
         checks it against github_write. What it may do there -- the default
         branch, force, delete, tags -- is the repository's own rules, not a
-        card. The one thing policy cannot see is a submodule push, so a
-        repository with submodules is vouched for only when every
-        submodule's remote is in github_write too."""
+        card. The one thing policy cannot see is a recursive submodule push,
+        which keeps its card when it is asked for."""
         if None in rest or self._git_globbed:
             return (False, "git push: an argument is not a literal")
         if directory is None:
             return (False, "git push: directory not statically known")
-        top = self.probe._runner(directory, ["rev-parse", "--show-toplevel"])
-        if top is None:
-            return (False, "git push: not a git working tree here")
-        modules = os.path.join(top.strip(), ".gitmodules")
-        if os.path.exists(modules):
-            why = policy_mod.submodule_refusal(modules, self.policy)
-            if why:
-                return (False, why)
+        # A recursive push writes to submodule remotes policy never sees. It
+        # happens only when asked for -- the flag, push.recurseSubmodules
+        # on-demand/only, or submodule.recurse -- so only then is a card
+        # needed (#507 review); a plain push of a repo with submodules is free.
+        flag = next((r.split("=", 1)[1] for r in rest if r.startswith("--recurse-submodules=")), None)
+        if "--recurse-submodules" in rest or (flag or "").lower() in ("on-demand", "only"):
+            return (False, "git push: pushing submodules too needs a card")
+        rec = (self.probe._runner(directory, ["config", "--get", "push.recurseSubmodules"]) or "").strip().lower()
+        sub = (self.probe._runner(directory, ["config", "--bool", "--get", "submodule.recurse"]) or "").strip().lower()
+        if rec in ("on-demand", "only") or (sub == "true" and flag is None):
+            return (False, "git push: this repository is set to push its submodules too, which needs a card")
         retval = (True, "git push: a GitHub write; github_write decides where")
         return retval
 

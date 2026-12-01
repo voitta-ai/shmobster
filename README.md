@@ -668,9 +668,13 @@ machine's channel layout is versioned separately from the token/key config:
     target against `github_write`. *What* is safe to do in a repository is that
     repository's own rules -- protect the default branch and tags with GitHub
     branch protection or rulesets, and say in the repo what agents may do. Still
-    carded: `gh auth`, `config`, `extension`, `alias`, `codespace`, `ssh-key`,
-    `gpg-key`, and a push from a repository whose submodules point outside
-    `github_write`. Without the key, every GitHub write is carded, as before.
+    carded: gh nouns other than the built-in repository ones (`pr`, `issue`,
+    `label`, `release`, `api`, `repo`, `run`, `workflow`, `secret`, `variable`,
+    `ruleset`, `cache`), so aliases, extensions, `auth` and `config` card;
+    `issue transfer` and `repo fork`, whose second repository is unchecked; and
+    a push that also pushes submodules (`--recurse-submodules`,
+    `push.recurseSubmodules`, `submodule.recurse`). Without the key, every
+    GitHub write is carded, as before.
   - **Local git, and `clone_repo`.** Git reads (log, show, diff, status, ...)
     run without a card in any checkout the channel's sandbox can see: its own,
     a repo under an `allow_read` root, and a `clone_repo` clone. Repos under

@@ -838,26 +838,6 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
     return None
 
 
-def submodule_refusal(gitmodules, policy):
-    """Why a push from a repository with these submodules cannot skip its
-    card, or None: every submodule URL must be a GitHub repo in the write
-    scope, because push.recurseSubmodules can push to them (#507)."""
-    try:
-        proc = subprocess.run(["git", "config", "-f", gitmodules, "--get-regexp", r"^submodule\..*\.url$"],
-                              capture_output=True, text=True, timeout=5)
-    except Exception:
-        return "git push: could not read the submodules"
-    if proc.returncode not in (0, 1):
-        return "git push: could not read the submodules"
-    allowed = policy.get("github_write") or []
-    for line in proc.stdout.splitlines():
-        url = line.partition(" ")[2].strip()
-        m = _GITHUB_URL.match(url)
-        if not m or not any(fnmatch.fnmatch(m.group(1).lower(), pat.lower()) for pat in allowed):
-            return f"git push: submodule {url} is outside github_write"
-    return None
-
-
 def _github_write(command, tokens):
     """Whether any git or gh segment of `command` may change GitHub."""
     gh = _gh_segment_tokens(command, "gh") if (_invokes(tokens, "gh") or _mentions(command, "gh")) else []

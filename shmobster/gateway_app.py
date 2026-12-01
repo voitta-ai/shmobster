@@ -1580,7 +1580,15 @@ def _resolve_text(approved, req_id, channel, user, surface):
     ctx = {"user_id": user, "channel": channel, "thread_ts": _THREAD, "surface": surface}
     try:
         run = admin_tools.run_approved if approved else admin_tools.run_denied
-        result = redact.scrub(run(req_id, req, ctx))
+        # A raise here must still reach the resume below (#520 review): the
+        # request is consumed, and another card's outcome may be deferred
+        # behind this one, waiting on it.
+        try:
+            result = redact.scrub(run(req_id, req, ctx))
+        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+            logging.exception("approval runner failed for %s", req_id)
+            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                      "whether it took effect is unknown. Do not retry it automatically.")
     finally:
         approvals.release(req_id)
     send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]))

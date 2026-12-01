@@ -482,7 +482,15 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         # what it was handed, never look it up again by id -- the id path
         # would find nothing (we hold it) and report "no pending request"
         # for a command that is about to run.
-        result = redact.scrub(run(req_id, req, ctx))
+        # A raise here must still reach the resume below (#520 review): the
+        # request is consumed, and another card's outcome may be deferred
+        # behind this one, waiting on it.
+        try:
+            result = redact.scrub(run(req_id, req, ctx))
+        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+            logging.exception("approval runner failed for %s", req_id)
+            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                      "whether it took effect is unknown. Do not retry it automatically.")
     finally:
         queue.release(req_id)
     if result.startswith(learning.RETRY) and queue is proposals:

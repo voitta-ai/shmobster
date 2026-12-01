@@ -1065,6 +1065,17 @@ def _gap_line(gap):
     return retval
 
 
+def _messages(reply, strict):
+    """A history reply's messages. Strict (an explicit read) takes only an
+    explicit list: a reply without one is a failed read, not a quiet window."""
+    retval = reply.get("messages") if isinstance(reply, dict) else None
+    if not isinstance(retval, list):
+        if strict:
+            raise ValueError("history reply carries no message list")
+        retval = []
+    return retval
+
+
 def _gaps(path, msgs, since=None, strict=False):
     """({message_id: [people, agents]}, [people, agents] or None, partial): the
     withheld group messages just before each of `msgs`, and after the last of
@@ -1085,9 +1096,8 @@ def _gaps(path, msgs, since=None, strict=False):
     if msgs and not known:
         return ({}, None, False)
     try:
-        wide = _call("GET", path + urllib.parse.urlencode(
-            {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
-            timeout=_GAPS_TIMEOUT).get("messages", [])
+        wide = _messages(_call("GET", path + urllib.parse.urlencode(
+            {"limit": _HISTORY_ROWS, "unaddressed": "true"}), timeout=_GAPS_TIMEOUT), strict)
     except Exception:  # noqa: BLE001
         if strict:
             raise
@@ -1158,7 +1168,7 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
     explicit read must not report a gateway outage as a quiet day."""
     path = f"/v1/conversations/{conversation_id}/history?"
     try:
-        msgs = _call("GET", path + urllib.parse.urlencode({"limit": limit})).get("messages", [])
+        msgs = _messages(_call("GET", path + urllib.parse.urlencode({"limit": limit})), strict)
     except Exception:  # noqa: BLE001
         if strict:
             raise

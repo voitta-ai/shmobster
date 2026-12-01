@@ -209,23 +209,27 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # The turn is answered to whoever ASKED, not to whoever approved (#262):
     # the approver is named in the text above, and a task a designer started
     # must not come back written for an operator because an operator clicked.
+    # The approver still caps what the turn may do (#519): a channel delegate
+    # resolving an operator's card must not hand the continuation the
+    # operator's deployment-wide tools.
     retval = handle(text, thread_context=thread_context, channel=channel,
                     thread_ts=thread_ts, user_id=requester or user_id,
-                    surface=surface, attachments=attachments)
+                    surface=surface, attachments=attachments, resumed_by=user_id)
     return retval
 
 
-def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None):
+def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
+           resumed_by=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
-        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments)
+        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by)
     finally:
         spend.end()
     return retval
 
 
-def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments):
+def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -431,7 +435,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     args = {}
                 name = call.function.name
                 if name in admin_tools.NAMES:
-                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
+                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
+                           "resumed_by": resumed_by}
                     result = admin_tools.dispatch(name, args, ctx)
                     # An admin tool (set_policy) may have just changed this channel's
                     # policy; re-resolve so the rest of THIS turn's tool calls see the

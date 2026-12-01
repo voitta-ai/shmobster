@@ -525,11 +525,20 @@ def _approve_command(args, ctx):
     return retval
 
 
+def _may(name, user_id, channel):
+    retval = is_operator(user_id) or (name in _CHANNEL_TOOLS and is_trusted(user_id, channel))
+    return retval
+
+
 def dispatch(name, args, ctx):
     if name not in NAMES:
         return f"unknown admin tool: {name}"
     user_id = ctx.get("user_id")
-    if not (is_operator(user_id) or (name in _CHANNEL_TOOLS and is_trusted(user_id, ctx.get("channel")))):
+    # A resumed turn runs as the requester but was set going by whoever
+    # resolved the card, so both must be allowed (#519).
+    resumer = ctx.get("resumed_by")
+    channel = ctx.get("channel")
+    if not (_may(name, user_id, channel) and (not resumer or _may(name, resumer, channel))):
         what = {
             "set_policy": "change my config restrictions",
             "reload_skills": "reload my skills",

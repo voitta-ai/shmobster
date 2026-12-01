@@ -130,6 +130,24 @@ EARLIER_FILES = ("## Files sent earlier in this conversation\nA message above ma
                  "then); say so, and ask for it to be sent again if it matters.")
 
 
+def _sniff(blob):
+    """The image type the bytes say, or None for none the model vendors take.
+    The declared type is whatever the sender's client or the ingest labelled
+    it, and a vendor that reads the bytes refuses a mismatch with a 400 that
+    fails the whole turn -- a JPEG screenshot labelled image/png did."""
+    if blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        retval = "image/png"
+    elif blob.startswith(b"\xff\xd8\xff"):
+        retval = "image/jpeg"
+    elif blob[:6] in (b"GIF87a", b"GIF89a"):
+        retval = "image/gif"
+    elif blob[:4] == b"RIFF" and blob[8:12] == b"WEBP":
+        retval = "image/webp"
+    else:
+        retval = None
+    return retval
+
+
 def _part(name, mime, blob):
     """One downloaded file as an OpenAI-style content part. LiteLLM translates
     `image_url` into each vendor's own image block, so a data: URI is the one
@@ -342,8 +360,18 @@ def to_parts(files, save_under=None, no_save=None, source=slack_source):
             notes.append(f"{name}: larger than the {_MAX_BYTES} byte cap")
             continue
         if mime.startswith("image/"):
-            parts.append({"type": "text", "text": f"[attached image: {name}{IMAGE_SENT}"})
-        parts.append(_part(name, mime, blob))
+            # The bytes decide the type, not the label. One the vendors cannot
+            # read is not shown, but is still saved below for the shell.
+            sniffed = _sniff(blob)
+            if sniffed is not None and sniffed != mime:
+                logging.info("attachment %s is labelled %s but is %s", name, mime, sniffed)
+            if sniffed is None:
+                notes.append(f"{name}: labelled {mime}, but not an image format I can view")
+            else:
+                parts.append({"type": "text", "text": f"[attached image: {name}{IMAGE_SENT}"})
+                parts.append(_part(name, sniffed, blob))
+        else:
+            parts.append(_part(name, mime, blob))
         if no_save:
             parts.append(_unsaved(name, no_save))
         elif save_under:

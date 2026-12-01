@@ -62,6 +62,13 @@ class Surface:
 
 
 class SlackSurface(Surface):
+    def reachable(self, channel, user_ids):
+        """A Slack DM (`D...`) reaches only the person in it, never the
+        trusted users (#512 review). Elsewhere a mention notifies whoever it
+        names, as before."""
+        retval = [] if str(channel or "").startswith("D") else list(user_ids)
+        return retval
+
     kind = "slack"
 
     def __init__(self, client):

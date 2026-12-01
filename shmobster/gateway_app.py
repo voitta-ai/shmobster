@@ -402,9 +402,11 @@ class GatewaySurface(Surface):
         if _group(channel) is None:
             retval = []
             return retval
-        retval = [u for u in user_ids
-                  if str(u).partition(":")[0] == self.medium
-                  and _member(channel, str(u).partition(":")[2]) is not None]
+        def mentionable(u):
+            # The account itself is a member but never a mention (#512 review).
+            m = _member(channel, str(u).partition(":")[2]) if str(u).partition(":")[0] == self.medium else None
+            return m is not None and not m.get("self")
+        retval = [u for u in user_ids if mentionable(u)]
         return retval
 
     def self_line(self):

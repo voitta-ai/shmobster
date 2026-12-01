@@ -343,6 +343,9 @@ def profile(pol):
             r'(regex #"/\.git/(modules/.+/)?hooks$")',
             r'(regex #"/\.git/(modules/.+/)?worktrees/[^/]+$")',
             r'(regex #"/\.git/(modules/.+/)?worktrees/[^/]+/(commondir|gitdir)$")',
+            # A repository's own `commondir` redirects git to another common
+            # directory, and that one's config (#500 review).
+            r'(regex #"/\.git/(modules/.+/)?commondir$")',
             r'(regex #"/\.git/(modules/.+/)?modules/[^/]+$")',
             r'(regex #"/\.git/(modules/.+/)?(worktrees|modules)$")',
         ))

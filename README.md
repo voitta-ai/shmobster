@@ -650,6 +650,28 @@ machine's channel layout is versioned separately from the token/key config:
     exec-time, so `"~/g/project"` works.
   - `github_repos` -- git/gh limited to these `owner/repo` globs (e.g.
     `["your-org/*"]` or a single `["org/repo"]`). Omit for no repo restriction.
+    It is the **read** scope, and the write scope too unless `github_write`
+    is set (#497).
+  - `github_write` -- the repos a channel may change on GitHub, as `owner/repo`
+    globs: `git push`, and `gh` subcommands and `gh api` calls that write (any
+    method but GET, or any field). A `gh` subcommand that is not a known read
+    counts as a write. A command that writes is checked whole against this
+    list. `[]` means no GitHub writes at all. Without the key, writes are
+    scoped by `github_repos`, as before. On GitHub's side the channel's token
+    is the operator's, so this list is shmobster's own enforcement; a
+    fine-grained token per channel would make GitHub enforce it too.
+  - **Local git, and `clone_repo`.** Git reads (log, show, diff, status, ...)
+    run without a card in any checkout the channel's sandbox can see: its own,
+    a repo under an `allow_read` root, and a `clone_repo` clone. Repos under
+    `exclude` or the deployment's own roots are excluded. This is safe because the sandbox freezes every
+    `.git` entry: no command in a channel can create a repository or change
+    one's config or hooks, which are what make git run other programs. That is
+    also why `git clone` fails in a channel. The agent's `clone_repo(owner/name)` tool
+    clones a repo in `github_repos` into `repos/<owner>/<name>` under the
+    working directory, from outside the sandbox, with no hook templates and no
+    submodules. It is off in a channel with per-user GitHub credentials
+    (`user_env`): a clone in the shared tree would give everyone one person's
+    access.
 
     It resolves the **operation's target**, not just the checkout's origin
     (#150): `-R`/`--repo` in both spellings, a `GH_REPO=` environment prefix,

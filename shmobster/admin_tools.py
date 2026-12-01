@@ -193,6 +193,22 @@ def _trusted_tags(channel=None):
 _REFUSED = "REFUSED: requester is not a trusted user. Trusted users have been notified."
 
 
+def _refused(ctx, posted):
+    """The refusal line, saying only what actually happened (#512): an alert
+    that did not post notified nobody, and one posted where no trusted user can
+    see it -- a Signal group none of them is in, a DM -- tagged nobody."""
+    if not posted:
+        return ("REFUSED: requester is not a trusted user. The alert to trusted users could "
+                "not be posted, so none of them has been notified.")
+    surface, channel = ctx.get("surface"), ctx.get("channel")
+    trusted = identity.same_medium(config.TRUSTED_USERS, channel)
+    reachable = surface.reachable(channel, trusted) if surface is not None else trusted
+    if not reachable:
+        return ("REFUSED: requester is not a trusted user. The alert is posted here, but no "
+                "trusted user is in this conversation, so none of them has been notified.")
+    return _REFUSED
+
+
 def _post_alert(ctx, alert, card=None):
     """Post an alert straight to the channel, so the trusted-user tag is
     guaranteed rather than left to the model to relay. Returns whether Slack
@@ -231,8 +247,8 @@ def _refuse(ctx, what):
         f"(to {what}) and refused -- only trusted users may. This can be my own "
         f"doing, not necessarily their request. {_trusted_tags(ctx.get('channel'))} for visibility."
     )
-    _post_alert(ctx, alert)
-    return _REFUSED
+    retval = _refused(ctx, _post_alert(ctx, alert))
+    return retval
 
 
 _CLICK_LABELS = {
@@ -414,9 +430,10 @@ def refuse_click(request_id, ctx, action_id):
             )
         else:
             alert = f"{head}, so {_trusted_tags(ctx.get('channel'))} can act on it right here."
-    if _post_alert(ctx, alert, card):
+    posted = _post_alert(ctx, alert, card)
+    if posted:
         _mark_alerted(key, channel, user_id)
-    retval = _REFUSED
+    retval = _refused(ctx, posted)
     return retval
 
 

@@ -214,6 +214,11 @@ _RESOLVING = {}  # request id -> the request dict
 # user ids, consumed when its thread resumes, and a restart clears them all; a
 # leftover can only make a later resume stricter.
 _RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
+# Requests held by a surface that will call resume when it is done: the ones
+# acquired with a resolver (#520 review). begin_resume waits on these only. A
+# model-called approve also holds its request while it runs, but nothing
+# resumes after it, so waiting on it would strand the deferred outcome.
+_CALLBACKS = set()  # request ids
 
 
 def _parked(channel, thread_ts, pool):
@@ -266,7 +271,7 @@ def begin_resume(channel, thread_ts, outcome=None):
         # without its outcome and its resolver, and let that surface start a
         # second one.
         elif (_parked(channel, thread_ts, _PENDING.values())
-              or _parked(channel, thread_ts, _RESOLVING.values())):
+              or _parked(channel, thread_ts, (_RESOLVING[k] for k in _CALLBACKS if k in _RESOLVING))):
             if outcome is not None:
                 _DEFERRED.pop(key, None)
                 _DEFERRED[key] = outcome
@@ -563,6 +568,7 @@ def acquire(key, channel, by=None):
             _RESOLVING[k] = req
             _forget_deferred(req)
             if by:
+                _CALLBACKS.add(k)
                 rk = (channel, req.get("thread_ts"))
                 _RESOLVERS.setdefault(rk, set()).add(by)
             retval = req
@@ -618,6 +624,7 @@ def release(key):
     with _LOCK:
         k = canonical(key)
         _RESOLVING.pop(k, None)
+        _CALLBACKS.discard(k)
         req = _INFLIGHT.pop(k, None)
         if req is not None:
             _PENDING[k] = req

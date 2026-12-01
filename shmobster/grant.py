@@ -49,7 +49,7 @@ import tree_sitter_bash
 
 import re
 
-from . import gitstate, policy as policy_mod, trajectory, yolt_gate
+from . import gitstate, policy as policy_mod, sandbox, trajectory, yolt_gate
 
 _LANG = tree_sitter.Language(tree_sitter_bash.language())
 
@@ -2120,7 +2120,7 @@ class _Walker:
         # Before anything below runs git to ask about the repository: those
         # probes run outside the sandbox and load the configuration of
         # whatever repository `directory` turns out to hold.
-        pin = next((r for r in (_git_pin_refusal(d, self.start_dir) for d in dirs) if r), None)
+        pin = next((r for r in (_git_pin_refusal(d, self.start_dir, self.policy) for d in dirs) if r), None)
         # A repository-selecting variable in the channel's environment
         # (GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*) outranks the directory.
         git_env = sorted(n for n in self._env_names() if n.startswith("GIT_"))
@@ -2550,15 +2550,21 @@ def _vercel_token_ok(token, policy):
     return retval
 
 
-def _git_pin_refusal(directory, start_dir):
+def _git_pin_refusal(directory, start_dir, policy=None):
     """Why git may not be granted in `directory`, or None.
 
     A git read is only as safe as the repository configuration it loads, and
-    that configuration can name commands git runs. So git is granted only where
-    the channel's policy put a repository: its checkout, or a worktree root
-    under the `<checkout>.worktrees` sibling the sandbox makes writable for
-    that purpose. Anywhere else -- a subdirectory, the temp dir, a parent --
-    the repository git would discover is one nobody named."""
+    that configuration can name commands git runs (hooks, `core.fsmonitor`,
+    `diff.external`, filters). The sandbox freezes every `.git` entry -- a
+    `.git` cannot be created, renamed or rewritten from inside it, nor its
+    config or hooks -- so a `.git` *directory* the channel can reach was made
+    by the operator or by shmobster (`clone_repo`), never by the agent (#497).
+    So git is granted in any checkout inside what the channel's sandbox lets
+    it read or write, outside `exclude` and the deployment's own roots: its
+    checkout, a repo under a read root, a `clone_repo` clone, and the
+    worktrees under `<checkout>.worktrees`. A linked worktree's `.git` file
+    keeps the pointer checks below (#344): its target is not frozen the same
+    way."""
     if directory is None:
         return "git: directory not statically known"
     d = os.path.realpath(directory)
@@ -2582,7 +2588,35 @@ def _git_pin_refusal(directory, start_dir):
             return "git: the checkout's .git is not a directory"
         retval = _pointer_refusal(dot, os.path.realpath(main))
         return retval
-    retval = "git: not the channel's checkout or one of its worktrees"
+    retval = _visible_checkout_refusal(d, policy)
+    return retval
+
+
+def _visible_checkout_refusal(d, policy):
+    """Why git may not run in `d`, a directory other than the channel's own
+    checkout and worktrees, or None (#497). The repository git would load is
+    the nearest `.git` at or above `d`; it must be a real directory, and it
+    must lie inside the channel's sandbox roots, not under `exclude` or the
+    deployment itself -- the grant layer's probes would otherwise ask git
+    about a repository the channel's commands cannot see."""
+    if policy is None:
+        return "git: not the channel's checkout or one of its worktrees"
+    top = sandbox._git_root(d)
+    if top is None:
+        return "git: not inside a repository"
+    cwd = os.path.realpath(policy_mod.cwd_for(policy))
+    hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
+    if any(sandbox._under(top, h) or sandbox._under(d, h) for h in hidden):
+        return "git: the repository is excluded from this channel"
+    dot = os.path.join(top, ".git")
+    if os.path.islink(dot):
+        return "git: the repository's .git is a symlink"
+    if not os.path.isdir(dot):
+        return "git: the repository's .git is a file outside the channel's worktrees"
+    writes, reads, _ = sandbox.roots(policy)
+    if not any(sandbox._under(top, r) for r in writes + reads):
+        return "git: the repository is outside what this channel can read"
+    retval = None
     return retval
 
 

@@ -165,6 +165,92 @@ def _gh_repos(tokens):
     return (repos, unresolvable)
 
 
+# `gh` reads, by subcommand (#497). Anything not listed -- a write, or a
+# subcommand this does not know (an alias, a new verb) -- counts as a write,
+# so it is checked against the write scope: unknown is never "read".
+_GH_READS = {
+    "pr": {"list", "view", "diff", "checks", "status"},
+    "issue": {"list", "view", "status"},
+    "repo": {"view", "list"},
+    "release": {"list", "view", "download"},
+    "run": {"list", "view", "watch", "download"},
+    "workflow": {"list", "view"},
+    "label": {"list"},
+    "gist": {"list", "view"},
+    "search": None,       # every form reads
+    "browse": None,
+    "status": None,
+    "auth": {"status"},
+    "variable": {"list", "get"},
+    "secret": {"list"},
+    "cache": {"list"},
+    "ruleset": {"list", "view", "check"},
+}
+# Flags of gh's own that take a value, so the value is not read as a word.
+_GH_VALUE_FLAGS = frozenset(("-R", "--repo", "--hostname", "-H", "--header", "-X", "--method",
+                             "-q", "--jq", "-t", "--template", "--json", "--cache", "--preview",
+                             "-f", "--raw-field", "-F", "--field", "--input"))
+
+
+def _gh_writes(seg):
+    """Whether a `gh` segment (tokens from `gh` on) may change GitHub. `gh api`
+    reads only as an explicit or default GET with no fields and no --input:
+    gh switches to POST as soon as a field is given."""
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "gh"), None)
+    if start is None:
+        return True
+    words, method, fields = [], None, False
+    i = start + 1
+    while i < len(seg):
+        t = seg[i]
+        if t in ("-X", "--method") and i + 1 < len(seg):
+            method = seg[i + 1].upper()
+        elif t.startswith("--method="):
+            method = t.split("=", 1)[1].upper()
+        elif t.startswith("-X") and len(t) > 2:
+            method = t[2:].upper()
+        if t in ("-f", "--raw-field", "-F", "--field", "--input") or t.startswith(
+                ("--raw-field=", "--field=", "--input=")):
+            fields = True
+        if t in _GH_VALUE_FLAGS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        words.append(t)
+        i += 1
+    if not words:
+        return False
+    if words[0] == "api":
+        retval = fields or (method not in (None, "GET", "HEAD"))
+        return retval
+    reads = _GH_READS.get(words[0], set())
+    if reads is None:
+        return False
+    retval = not (len(words) > 1 and words[1] in reads)
+    return retval
+
+
+def _git_writes(seg):
+    """Whether a `git` segment pushes: the one git subcommand that changes a
+    remote repository."""
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), None)
+    if start is None:
+        return True
+    i = start + 1
+    while i < len(seg):
+        t = seg[i]
+        if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"):
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        return t in ("push", "send-pack")
+    return False
+
+
 _SEGMENT_BREAK = frozenset(("&&", "||", ";", "|", "&"))
 
 
@@ -363,10 +449,21 @@ def _gh_segment_tokens(command, name="gh"):
 
 
 def _check_github(command, policy):
-    allowed = policy.get("github_repos") or []
+    tokens = _tokens(command)
+    # Reads are scoped by `github_repos`; writes by `github_write` when the
+    # policy sets it, else by `github_repos` as before (#497). A command that
+    # writes is checked whole against the write scope: every target it names,
+    # read or write, has to be in it.
+    is_write = _github_write(command, tokens)
+    if is_write and "github_write" in policy:
+        allowed = policy.get("github_write") or []
+        if not allowed:
+            return (False, "this channel may not write to GitHub (github_write is empty)")
+    else:
+        allowed = policy.get("github_repos") or []
+    scope = "github_write" if (is_write and "github_write" in policy) else "github_repos"
     if not allowed:
         return (True, "")
-    tokens = _tokens(command)
     # By basename: `/usr/bin/git push` and `./gh api ...` are the same commands
     # as `git` and `gh`, and an exact token match answered "no git here" to
     # both, skipping the whitelist entirely. Pre-dates #150 and #186; found by
@@ -389,7 +486,7 @@ def _check_github(command, policy):
     named = [m.group(1) for m in (_GITHUB_URL.match(t) for t in tokens) if m] if is_git else []
     for repo in named:
         if not _in_scope(repo):
-            return (False, f"repo '{repo}' not in channel whitelist {allowed}")
+            return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
     # A git segment that names no GitHub URL reaches its checkout's origin.
     # Decided per segment (#425 review): an allowed URL in one segment says
     # nothing about `git status` in the next.
@@ -433,7 +530,7 @@ def _check_github(command, policy):
     # Every named target, not the first: a command naming two reaches both.
     for repo in gh_repos:
         if not _in_scope(repo):
-            return (False, f"repo '{repo}' not in channel whitelist {allowed}")
+            return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
     # Every explicit target is checked above; none of them excuses a segment
     # that named nothing (#425 review). Only when no git or gh segment is
     # bare is the command done.
@@ -448,13 +545,24 @@ def _check_github(command, policy):
     for _d in _dirs:
         _r = _git_origin(_d)
         if _r and not _in_scope(_r):
-            return (False, f"repo '{_r}' not in channel whitelist {allowed}")
+            return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
     repo = _git_origin(_dirs[-1] if _dirs else _base)
     if not repo:
         return (False, "target github repo undeterminable; blocked by channel policy")
     if _in_scope(repo):
         return (True, "")
-    return (False, f"repo '{repo}' not in channel whitelist {allowed}")
+    return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
+
+
+def _github_write(command, tokens):
+    """Whether any git or gh segment of `command` may change GitHub."""
+    gh = _gh_segment_tokens(command, "gh") if (_invokes(tokens, "gh") or _mentions(command, "gh")) else []
+    git = _gh_segment_tokens(command, "git") if (_invokes(tokens, "git") or _mentions(command, "git")) else []
+    # Unparseable segments: assume a write, so the stricter scope applies.
+    if gh is None or git is None:
+        return True
+    retval = any(_gh_writes(seg) for seg in gh) or any(_git_writes(seg) for seg in git)
+    return retval
 
 
 def _check_aws(command, policy):

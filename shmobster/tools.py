@@ -18,8 +18,10 @@ channel it was posted to.
 Every command that does run, runs under sandbox-exec confined to the channel's
 tree (#116, sandbox.py): approval says whether, policy says what scope, the
 sandbox says where."""
+import fnmatch
 import logging
 import os
+import re
 import subprocess
 
 from . import approvals, config, cost as cost_mod, gitcfg, grant, identity, mcp, policy as policy_mod, redact, sandbox, skills, trajectory, web, yolt_gate
@@ -131,7 +133,89 @@ WITHDRAW = {
     },
 }
 
-TOOLS = [RUN_SHELL, DESCRIBE, REPORT_COST, WEB_FETCH, WITHDRAW]
+CLONE_REPO = {
+    "type": "function",
+    "function": {
+        "name": "clone_repo",
+        "description": (
+            "Clone a GitHub repository this channel may read into repos/<owner>/<name> "
+            "under your working directory, so you can read its files and run git "
+            "reads in it (log, show, diff, blame, grep) without an approval. Use it "
+            "instead of `git clone`, which cannot work in your sandbox. Returns where "
+            "it went, or why not."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "description": "owner/name, e.g. octo-org/widgets."},
+            },
+            "required": ["repo"],
+        },
+    },
+}
+
+TOOLS = [RUN_SHELL, DESCRIBE, REPORT_COST, WEB_FETCH, WITHDRAW, CLONE_REPO]
+
+_CLONE_TIMEOUT = 300
+_REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def clone_repo(repo, policy):
+    """The clone_repo tool (#497). git clone cannot run in a channel: the
+    sandbox freezes every `.git` entry, so nothing inside it can create one.
+    shmobster clones instead, outside the sandbox, which is what makes the
+    result trustworthy -- its config and hooks are git's own, and the sandbox
+    keeps them that way -- so the grant layer can run git reads in it with no
+    card. Read scope is `github_repos`, as for every other GitHub read."""
+    repo = str(repo or "").strip().removesuffix(".git")
+    if not _REPO_NAME.match(repo) or ".." in repo:
+        return "could not clone: give the repository as owner/name"
+    allowed = policy.get("github_repos") or []
+    if not allowed:
+        return "could not clone: this channel has no github_repos to read from"
+    if not any(fnmatch.fnmatch(repo.lower(), pat.lower()) for pat in allowed):
+        return f"could not clone: {repo} is not in this channel's github_repos {allowed}"
+    if not policy_mod.host_allowed("github.com", policy):
+        return "could not clone: github.com is not in this channel's allow_domains"
+    cwd = os.path.realpath(policy_mod.cwd_for(policy))
+    owner, name = repo.split("/")
+    dest = os.path.join(cwd, "repos", owner, name)
+    real = os.path.realpath(dest)
+    hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
+    if not sandbox._under(real, cwd) or any(sandbox._under(real, h) for h in hidden):
+        return "could not clone: the destination is outside what this channel may write"
+    if os.path.lexists(dest) and (not os.path.isdir(dest) or os.path.islink(dest) or os.listdir(dest)):
+        rel = os.path.relpath(dest, cwd)
+        return f"already there: {rel} exists; read it, or ask an operator to remove it to clone afresh"
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    # Cloned into the parent's realpath, checked again now that it exists: a
+    # component the channel turned into a symlink must not carry the clone,
+    # which runs outside the sandbox, anywhere else.
+    parent = os.path.realpath(os.path.dirname(dest))
+    if not sandbox._under(parent, cwd) or any(sandbox._under(parent, h) for h in hidden):
+        return "could not clone: the destination is outside what this channel may write"
+    dest = os.path.join(parent, name)
+    # No hook templates, no submodules, no file:// transport; the -c values
+    # also land in the new repository's own config, where the sandbox freezes
+    # them.
+    argv = ["git", "clone", "--template=", "--no-recurse-submodules",
+            "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
+            "-c", "core.symlinks=false",
+            f"https://github.com/{repo}.git", dest]
+    logging.info("clone_repo: %s -> %s", repo, dest)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=_CLONE_TIMEOUT,
+                              env=child_env(policy), cwd=cwd)
+    except subprocess.TimeoutExpired:
+        logging.info("clone_repo: %s timed out", repo)
+        return f"could not clone: it took longer than {_CLONE_TIMEOUT}s"
+    if proc.returncode != 0:
+        err = redact.scrub((proc.stderr or proc.stdout or "").strip())[-500:]
+        logging.info("clone_repo: %s failed (%s)", repo, proc.returncode)
+        return f"could not clone {repo}: {err or 'git exited ' + str(proc.returncode)}"
+    rel = os.path.relpath(dest, cwd)
+    retval = f"cloned {repo} into {rel}; git reads there need no approval"
+    return retval
 
 _MAX_OUTPUT = 4000
 
@@ -482,6 +566,8 @@ def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None):
                                   replaced_by=args.get("replaced_by"), user_id=user_id)
     elif name == "web_fetch":
         retval = web.tool(args.get("url", ""), policy)
+    elif name == "clone_repo":
+        retval = clone_repo(args.get("repo", ""), policy)
     elif name == "report_cost":
         retval = report_cost(channel, thread_ts)
     elif name == "describe_capabilities":

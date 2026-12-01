@@ -2623,8 +2623,9 @@ try:
     _ok, _why = grant.check("git -C . branch -a", _rpol)
     assert _ok, _why
     # ...and pointed anywhere but the checkout, git is not granted (#344)
+    # (#497: a directory with no repository is refused before any probe)
     _ok, _why = grant.check("git -C /tmp branch -a", _rpol)
-    assert not _ok and "not the channel's checkout" in _why, _why
+    assert not _ok and ("not the channel's checkout" in _why or "not inside a repository" in _why), _why
     _ok, _why = grant.check("git -C . branch -D topic", _rpol)
     assert not _ok and "flag -D" in _why, _why
     # ...and the things that look like reads but are not. Each of these was

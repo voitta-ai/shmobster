@@ -198,15 +198,24 @@ def deny(request_id, ctx):
     return retval
 
 
-def _trusted_tags(channel=None):
-    return (" ".join(identity.mention(u, channel) for u in identity.same_medium(config.trusted_in(channel), channel))
+def _audience(channel, operators):
+    """Who can act on a refused attempt (#519): the deployment-wide list when
+    the action needs it, else everyone trusted in this conversation. Tagging a
+    channel delegate about a set_policy they cannot run either notifies nobody
+    who can."""
+    retval = config.TRUSTED_USERS if operators else config.trusted_in(channel)
+    return retval
+
+
+def _trusted_tags(channel=None, operators=False):
+    return (" ".join(identity.mention(u, channel) for u in identity.same_medium(_audience(channel, operators), channel))
             or "(no trusted users configured)")
 
 
 _REFUSED = "REFUSED: requester is not a trusted user. Trusted users have been notified."
 
 
-def _refused(ctx, posted):
+def _refused(ctx, posted, operators=False):
     """The refusal line, saying only what actually happened (#512): an alert
     that did not post notified nobody, and one posted where no trusted user can
     see it -- a Signal group none of them is in, a DM -- tagged nobody."""
@@ -214,7 +223,7 @@ def _refused(ctx, posted):
         return ("REFUSED: requester is not a trusted user. The alert to trusted users could "
                 "not be posted, so none of them has been notified.")
     surface, channel = ctx.get("surface"), ctx.get("channel")
-    trusted = identity.same_medium(config.trusted_in(channel), channel)
+    trusted = identity.same_medium(_audience(channel, operators), channel)
     reachable = surface.reachable(channel, trusted) if surface is not None else trusted
     if not reachable:
         return ("REFUSED: requester is not a trusted user. The alert is posted here, but no "
@@ -244,7 +253,7 @@ def _post_alert(ctx, alert, card=None):
     return retval
 
 
-def _refuse(ctx, what):
+def _refuse(ctx, what, operators=False):
     """Loud refusal, and tag all trusted users so they know.
 
     Deliberately does NOT assert the user asked for this (#59): the attempt to
@@ -258,9 +267,9 @@ def _refuse(ctx, what):
     alert = (
         f":warning: A privileged change was attempted during {identity.mention(ctx.get('user_id'), ctx.get('channel'))}'s turn "
         f"(to {what}) and refused -- only trusted users may. This can be my own "
-        f"doing, not necessarily their request. {_trusted_tags(ctx.get('channel'))} for visibility."
+        f"doing, not necessarily their request. {_trusted_tags(ctx.get('channel'), operators)} for visibility."
     )
-    retval = _refused(ctx, _post_alert(ctx, alert))
+    retval = _refused(ctx, _post_alert(ctx, alert), operators)
     return retval
 
 
@@ -366,6 +375,8 @@ def refuse_click(request_id, ctx, action_id):
         retval = "REFUSED: requester is not a trusted user. Trusted users have already been notified."
         return retval
     queue = _QUEUES.get(action_id, approvals)
+    # A skill proposal's buttons need deployment-wide trust (#519).
+    operators = action_id in _QUEUES
     _state, req = queue.status(key, channel)
     # Kept before the flattening below, because rendering a live card needs the
     # request as its own queue's renderer expects it (#215).
@@ -389,7 +400,7 @@ def refuse_click(request_id, ctx, action_id):
         alert = (
             f":warning: {who} clicked *{label}* on request [{key}], but only "
             f"trusted users may act on a parked command -- nothing ran. A trusted "
-            f"user is already acting on it. {_trusted_tags(ctx.get('channel'))} for visibility."
+            f"user is already acting on it. {_trusted_tags(channel, operators)} for visibility."
         )
         if req is not None:
             alert += "\n" + redact.scrub(f"```{req['command']}```")
@@ -400,7 +411,7 @@ def refuse_click(request_id, ctx, action_id):
         alert = (
             f":warning: {who} clicked *{label}* on request [{key}], which is "
             f"no longer pending in this channel -- nothing ran. Only trusted users "
-            f"may act on a parked command. {_trusted_tags(ctx.get('channel'))} for visibility."
+            f"may act on a parked command. {_trusted_tags(channel, operators)} for visibility."
         )
     else:
         # Says what happens next, not just what the rule is (#107). The card
@@ -438,15 +449,15 @@ def refuse_click(request_id, ctx, action_id):
             # this is a fresh channel post.
             alert = (
                 f"{head} and the *Approve* / *Deny* buttons on the card above "
-                f"are still live, so {_trusted_tags(ctx.get('channel'))} can act on it there."
+                f"are still live, so {_trusted_tags(channel, operators)} can act on it there."
                 "\n" + redact.scrub(f"```{shown}```")
             )
         else:
-            alert = f"{head}, so {_trusted_tags(ctx.get('channel'))} can act on it right here."
+            alert = f"{head}, so {_trusted_tags(channel, operators)} can act on it right here."
     posted = _post_alert(ctx, alert, card)
     if posted:
         _mark_alerted(key, channel, user_id)
-    retval = _refused(ctx, posted)
+    retval = _refused(ctx, posted, operators)
     return retval
 
 
@@ -526,7 +537,7 @@ def dispatch(name, args, ctx):
             "decline_skill": "decline a skill proposal",
             "deny_command": "deny a mutating command",
         }.get(name, "approve a mutating command")
-        return _refuse(ctx, what)
+        return _refuse(ctx, what, operators=name not in _CHANNEL_TOOLS)
     if name == "reload_skills":
         retval = _reload_skills()
         return retval

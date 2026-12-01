@@ -1409,6 +1409,13 @@ Two tiers:
 | `set_policy`, `reload_skills`, skill proposals | yes | no |
 | Operator voice, dead-rung notices | yes | no |
 
+Approving a card releases the command under the channel's policy and the
+requester's credentials: repo scope, the textual egress check and the
+filesystem sandbox still apply, but the sandbox does not contain the network,
+and a fetch off `allow_domains` is a card like any other. So a channel-trusted
+user can release anything that channel's credentials reach. Give a channel
+with delegates only credentials scoped to that channel.
+
 The `trusted_users` gate protects **config changes and approvals**, not general
 use.
 

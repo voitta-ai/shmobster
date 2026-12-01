@@ -12,7 +12,7 @@ The base class is the answer for a surface that cannot do a thing: no
 location detail, no self id, an alert that was not delivered, no permalink.
 Each of those degrades exactly the way a missing Slack client did before.
 """
-from . import config, redact, slack_blocks
+from . import config, identity, redact, slack_blocks
 
 
 class Surface:
@@ -25,6 +25,12 @@ class Surface:
 
     def self_line(self):
         return None
+
+    def who(self, channel, user_id):
+        """How the asker of a turn is named to the model: the same name the
+        conversation's history gives them, or the two read as two people."""
+        retval = identity.mention(user_id)
+        return retval
 
     def post(self, channel, thread_ts, text, blocks=None):
         """Post into the conversation; whether it was delivered."""

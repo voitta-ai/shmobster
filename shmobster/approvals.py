@@ -209,10 +209,12 @@ _RESOLVING = {}  # request id -> the request dict
 # turn reads the whole thread, so an outcome deferred while other cards were
 # parked shapes it as much as the last click does; each of those people caps
 # what that turn's admin tools may do, not only the one who resolved last.
-# Deliberately unbounded: evicting an entry would silently lift a delegate's
-# cap from a continuation still to come (#520 review). Each entry is a few
-# user ids, consumed when its thread resumes, and a restart clears them all; a
-# leftover can only make a later resume stricter.
+# Taken only by a resume's claim, never evicted or cleaned up elsewhere (#520
+# review): every other point of removal had an interleaving that dropped a
+# delegate's record before the resume that read their outcome. A round that
+# ends without a resume leaves its entry, which can only make a later resume
+# in the thread stricter; each entry is a few user ids, and a restart clears
+# them all.
 _RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
 # Requests held by a surface that will call resume when it is done: the ones
 # acquired with a resolver (#520 review). begin_resume waits on these only. A
@@ -233,7 +235,7 @@ def _parked(channel, thread_ts, pool):
     return retval
 
 
-def _forget_deferred(req, inline=False):
+def _forget_deferred(req):
     """A request left _PENDING by a route that is not withdraw(): drop the
     outcome kept for its thread if nothing there is parked any more (#356
     review). Caller holds _LOCK.
@@ -248,11 +250,6 @@ def _forget_deferred(req, inline=False):
     for key in [k for k in _DEFERRED if k[0] == channel and thread_ts in (k[1], None)]:
         if not _parked(key[0], key[1], _PENDING.values()):
             del _DEFERRED[key]
-            # A model-called approve closing the round resumes nothing, so the
-            # round's resolvers would otherwise cap a later one (#520 review) --
-            # unless a surface still holding a request here will resume it.
-            if inline and not _parked(key[0], key[1], (_RESOLVING[k] for k in _CALLBACKS if k in _RESOLVING)):
-                _RESOLVERS.pop(key, None)
 
 
 def begin_resume(channel, thread_ts, outcome=None):
@@ -295,7 +292,7 @@ def begin_resume(channel, thread_ts, outcome=None):
     return retval
 
 
-def take_deferred(channel, thread_ts, drain=False):
+def take_deferred(channel, thread_ts):
     """The outcome a withdrawal should resume this thread with, or None (#356).
 
     Only when nothing is parked in the thread any more and a human resolved a
@@ -308,12 +305,7 @@ def take_deferred(channel, thread_ts, drain=False):
     Not while a request in the thread is being resolved, either: that surface
     calls resume() when it is done, and resuming here first would leave its
     outcome to an "already resuming" refusal. The kept outcome stays; that
-    claim drops it.
-
-    `drain` is for a caller that takes the round over without resuming it
-    (#519): the round's resolvers go with its outcome, in the same critical
-    section, so a newer round's records cannot be caught in between. A surface
-    that resumes afterwards leaves them for handler.resume."""
+    claim drops it."""
     key = (channel, thread_ts)
     with _LOCK:
         if (_parked(channel, thread_ts, _PENDING.values())
@@ -321,8 +313,6 @@ def take_deferred(channel, thread_ts, drain=False):
             retval = None
         else:
             retval = _DEFERRED.pop(key, None)
-            if retval is not None and drain:
-                _RESOLVERS.pop(key, None)
     return retval
 
 
@@ -584,7 +574,7 @@ def acquire(key, channel, by=None):
             del _PENDING[k]
             _INFLIGHT[k] = req
             _RESOLVING[k] = req
-            _forget_deferred(req, inline=not by)
+            _forget_deferred(req)
             if by:
                 _CALLBACKS.add(k)
                 rk = (channel, req.get("thread_ts"))

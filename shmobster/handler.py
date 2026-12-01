@@ -404,6 +404,7 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
             retval = _done(msg.content)
             return retval
         messages.append(msg.model_dump())
+        pending_images = []      # view_image output, shown after every tool result of this step
         for call in calls:
             try:
                 args = json.loads(call.function.arguments or "{}")
@@ -444,13 +445,29 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
                                                 user_id=user_id)
             else:
                 result = tools.dispatch(name, args, policy, channel, thread_ts, user_id)
+            # A tool can hand back pixels (view_image): {"text", "images"}. A
+            # tool message carries text only on most vendors, so the images
+            # follow as a user message the model reads next, labelled as the
+            # tool's output, never as something a person sent.
+            shown = []
+            if isinstance(result, dict) and isinstance(result.get("images"), list):
+                shown = [p for p in result["images"] if isinstance(p, dict) and p.get("type") == "image_url"]
+                result = str(result.get("text") or "")
             # Redact at collection (#72): every downstream copy -- this context,
             # the vendor's logs, the Slack message -- inherits the scrub, and a
             # credential never reaches the model to be repeated later.
             messages.append(
                 {"role": "tool", "tool_call_id": call.id, "content": redact.scrub(result)}
             )
+            if shown:
+                pending_images.append((name, shown))
             trace.append(trajectory.step(name, args, result))
+        # After the whole step: a vendor expects every tool result directly
+        # after the call that asked for it, so the images cannot sit between.
+        for _name, _shown in pending_images:
+            messages.append({"role": "user", "content": [
+                {"type": "text", "text": f"[{_name} output: the image you asked to see. Nobody sent it; "
+                                         "describe what is actually in it.]"}] + _shown})
     # Hit the step cap -> one final tools-less call so the user gets a real
     # answer from what we gathered, instead of a dead-end "(stopped)" message.
     final = llm.complete(messages)

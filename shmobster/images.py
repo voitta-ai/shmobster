@@ -83,7 +83,10 @@ DRAW_PANEL = {
             "tool costs money per image, so only a trusted user's request may call it, up "
             "to the channel's daily cap. That limit is on this tool only: writing SVG or "
             "other text, or asking another agent to render something, is not this tool "
-            "and is not limited. Do not ask the model to letter dialogue -- put it in with "
+            "and is not limited. When you redraw a panel that shows several characters, "
+            "pass every one of their cards as references, not only the one you are "
+            "changing, or the others' faces drift. Check each result with view_image "
+            "before you send it. Do not ask the model to letter dialogue -- put it in with "
             "compose_strip. Returns the saved paths, or why not."
         ),
         "parameters": {

@@ -157,6 +157,12 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # gh nouns whose writes `github_write_free` lets through without a card (#505):
 # issues, pull requests, and API calls; policy checks the repo either way.
 _FREE_GH_NOUNS = frozenset(("issue", "pr", "api", "label"))
+# The gh api endpoints a card-free call may name: one repo's issues, pull
+# requests (not merging them) and labels (#505 review).
+_FREE_API_PATH = re.compile(
+    r"^/?repos/[\w.-]+/[\w.-]+/(?:issues(?:/\d+(?:/(?:comments|labels|assignees))?)?|issues/comments/\d+|"
+    r"pulls(?:/\d+(?:/(?:comments|reviews|requested_reviewers))?)?|pulls/comments/\d+|"
+    r"labels(?:/[^/]+)?)$")
 # The only git push options a card-free push may carry (#505 review): no
 # force, delete, mirror, tags, destination overrides or push options.
 _PUSH_FREE_OPTS = frozenset(("-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose",
@@ -2312,7 +2318,8 @@ class _Walker:
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
         elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
-              and not (len(words) > 1 and words[0] == "issue" and words[1] == "transfer")):
+              and not (len(words) > 1 and words[0] == "issue" and words[1] == "transfer")
+              and (words[0] != "api" or self._free_api(args))):
             # (`gh issue transfer` names a second repo policy does not bind,
             # so it keeps its card -- #505 review.)
             # `github_write_free`: the operator said writes inside
@@ -2342,6 +2349,17 @@ class _Walker:
         if not self.policy.get("github_write"):
             return False
         retval = mode == "all" or (mode == "trusted" and bool(self.policy.get("_asker_trusted")))
+        return retval
+
+    def _free_api(self, args):
+        """Whether a `gh api` call may skip its card: its endpoint is an issue,
+        pull request or label path of one repo (#505 review). Git refs,
+        contents, branches, merges and everything else that can move code
+        keep their card; policy still checks the repo."""
+        texts = ["gh"] + [_unquote(_text(a, self.src)) if _static(a) else "\x00" for a in args]
+        endpoint = policy_mod._gh_api_endpoint(texts)
+        m = _FREE_API_PATH.match(endpoint or "")
+        retval = bool(m)
         return retval
 
     def _free_push(self, rest, directory):

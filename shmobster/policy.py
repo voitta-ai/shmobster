@@ -154,6 +154,9 @@ _GH_API_PATH = re.compile(
 )
 
 
+_GH_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull|pulls)(?:/|$)")
+
+
 def _gh_repos(tokens):
     """(repos, unresolvable) for a `gh` command.
 
@@ -195,6 +198,11 @@ def _gh_repos(tokens):
                 unresolvable = True
             else:
                 repos.append(m.group(1))
+    # An issue or PR given as its URL names its repo (#505 review).
+    for t in tokens:
+        m = _GH_ITEM_URL.match(t)
+        if m:
+            repos.append(m.group(1))
     if not repos:
         # positional owner/repo, e.g. `gh repo view owner/repo`
         for t in tokens[1:]:
@@ -804,16 +812,11 @@ def push_destinations(cwd, operand, policy):
     return retval
 
 
-_DEFAULT_BRANCHES = {}       # repo -> (fetched at, default branch)
-
-
 def github_default_branch(repo, policy):
     """The default branch GitHub reports for `repo`, asked with the channel's
-    own credentials, cached ten minutes; None when it cannot be asked."""
-    import time
-    hit = _DEFAULT_BRANCHES.get(repo.lower())
-    if hit and time.time() - hit[0] < 600:
-        return hit[1]
+    own credentials; None when it cannot be asked."""
+    # Fresh on every call, never cached (#505 review): a default branch that
+    # changed a minute ago must not let a push to it through.
     from . import tools  # deferred: tools imports this module
     try:
         proc = subprocess.run(["gh", "api", f"repos/{repo}", "--jq", ".default_branch"],
@@ -821,10 +824,8 @@ def github_default_branch(repo, policy):
         branch = proc.stdout.strip() if proc.returncode == 0 else ""
     except Exception:
         branch = ""
-    if not branch:
-        return None
-    _DEFAULT_BRANCHES[repo.lower()] = (time.time(), branch)
-    return branch
+    retval = branch or None
+    return retval
 
 
 def _github_write(command, tokens):

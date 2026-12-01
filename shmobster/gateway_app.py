@@ -1094,6 +1094,8 @@ def _gaps(path, msgs, since=None, strict=False):
         return ({}, None, False)
     partial = (since is not None and len(wide) >= _HISTORY_ROWS
                and (_when(wide[0]) or since) >= since)
+    covered = since is not None and (len(wide) < _HISTORY_ROWS
+                                     or (bool(wide) and (_when(wide[0]) or since) < since))
     ids, pos = set(known), {k: i for i, k in enumerate(known)}
     before, run, seen, last = {}, None, [], None
     for m in wide:
@@ -1111,9 +1113,11 @@ def _gaps(path, msgs, since=None, strict=False):
             # newer than the first read), and the run cannot be placed.
             if run and last in pos and pos[last] == pos[mid] - 1:
                 before[mid] = run
-            # An explicit window read whose wider read is uncapped holds the
-            # whole record: a run before the first addressed row is complete.
-            elif run and last is None and since is not None and len(wide) < _HISTORY_ROWS:
+            # An explicit window read whose wider read reaches back past the
+            # window's start (uncapped, or its oldest row is older than `since`)
+            # holds all of the window: a run before the first addressed row in
+            # it is complete.
+            elif run and last is None and covered:
                 before[mid] = run
         run, last = None, mid
     if seen != [k for k in known if k in set(seen)]:

@@ -532,8 +532,14 @@ def view_image(channel, path):
         size = im.size
         if max(im.size) > _VIEW_MAX_SIDE:
             im.thumbnail((_VIEW_MAX_SIDE, _VIEW_MAX_SIDE), Image.Resampling.LANCZOS)
+        # Flattened onto white the way a viewer shows it: a plain RGB convert
+        # keeps the colour under fully transparent pixels, which the person
+        # receiving the PNG never sees (#503 review).
+        rgba = im.convert("RGBA")
+        flat = Image.new("RGB", rgba.size, (255, 255, 255))
+        flat.paste(rgba, mask=rgba.getchannel("A"))
         out = io.BytesIO()
-        im.convert("RGB").save(out, "JPEG", quality=85)
+        flat.save(out, "JPEG", quality=85)
         blob, mime = out.getvalue(), "image/jpeg"
     except ImportError:
         size, mime = None, "image/png"

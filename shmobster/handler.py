@@ -466,8 +466,10 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
         # after the call that asked for it, so the images cannot sit between.
         for _name, _shown in pending_images:
             messages.append({"role": "user", "content": [
-                {"type": "text", "text": f"[{_name} output: the image you asked to see. Nobody sent it; "
-                                         "describe what is actually in it.]"}] + _shown})
+                {"type": "text", "text": f"[{_name} output: the image you asked to see. Nobody sent it. "
+                                         "Describe only what you actually see in it; if no image "
+                                         "reaches you here (a model that reads text only), say "
+                                         "you could not view it, and do not guess.]"}] + _shown})
     # Hit the step cap -> one final tools-less call so the user gets a real
     # answer from what we gathered, instead of a dead-end "(stopped)" message.
     final = llm.complete(messages)

@@ -546,7 +546,11 @@ def view_image(channel, path):
     except Exception as exc:  # noqa: BLE001
         return f"could not view: the image could not be decoded ({type(exc).__name__})"
     dims = f", {size[0]}x{size[1]}" if size else ""
-    retval = {"text": f"viewing {path}{dims}; its pixels follow this result",
+    # One still: the shared reader keeps the first frame of an animated GIF or
+    # WebP, so say so rather than let a still pass for the animation (#503 review).
+    retval = {"text": (f"viewing {path}{dims} as one still image; its pixels follow this result. "
+                       "If the file is animated, this is its first frame only: you have not "
+                       "seen the motion or the later frames"),
               "images": [attachments._part("view.jpg", mime, blob)]}
     return retval
 

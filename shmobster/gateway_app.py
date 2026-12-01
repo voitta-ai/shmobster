@@ -1066,8 +1066,10 @@ def _gap_line(gap):
 
 
 def _gaps(path, msgs, since=None, strict=False):
-    """({message_id: [people, agents]}, [people, agents] or None): the withheld
-    group messages just before each of `msgs`, and after the last of them.
+    """({message_id: [people, agents]}, [people, agents] or None, partial): the
+    withheld group messages just before each of `msgs`, and after the last of
+    them; `partial` when the wider read hit its cap inside the `since` window,
+    so earlier gaps in it may be missing.
 
     A second, wider request, because withheld rows count against the gateway's
     limit and it has no paging. It only places gaps: a row it returns that is
@@ -1081,7 +1083,7 @@ def _gaps(path, msgs, since=None, strict=False):
     what fell inside it. With `strict`, a failed wider read raises."""
     known = [m["message_id"] for m in msgs if m.get("message_id")]
     if msgs and not known:
-        return ({}, None)
+        return ({}, None, False)
     try:
         wide = _call("GET", path + urllib.parse.urlencode(
             {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
@@ -1089,7 +1091,9 @@ def _gaps(path, msgs, since=None, strict=False):
     except Exception:  # noqa: BLE001
         if strict:
             raise
-        return ({}, None)
+        return ({}, None, False)
+    partial = (since is not None and len(wide) >= _HISTORY_ROWS
+               and (_when(wide[0]) or since) >= since)
     ids, pos = set(known), {k: i for i, k in enumerate(known)}
     before, run, seen, last = {}, None, [], None
     for m in wide:
@@ -1109,14 +1113,14 @@ def _gaps(path, msgs, since=None, strict=False):
                 before[mid] = run
         run, last = None, mid
     if seen != [k for k in known if k in set(seen)]:
-        return ({}, None)
+        return ({}, None, False)
     # A trailing run belongs after the last message shown only if nothing else
     # came between: a message that arrived after the first read is not shown.
     # With nothing in the first read, any message in the wider one is newer than
     # it, so a run after it is not after anything shown.
     if (known and last != known[-1]) or (not known and any(not m.get("unaddressed") for m in wide)):
         run = None
-    retval = (before, run)
+    retval = (before, run, partial)
     return retval
 
 
@@ -1151,21 +1155,23 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
         if strict:
             raise
         return None
-    cut = False
-    if since is not None:
-        kept = [m for m in msgs if (_when(m) is None or _when(m) >= since)]
-        cut = len(msgs) >= limit and len(kept) == len(msgs)
-        msgs = kept
+    # Out-of-window rows are read but not shown: they anchor the gaps that
+    # fall between them and the first row inside the window.
+    def inside(m):
+        return since is None or _when(m) is None or _when(m) >= since
+    cut = since is not None and len(msgs) >= limit and all(inside(m) for m in msgs)
     try:
-        before, trailing = _gaps(path, msgs, since=since, strict=strict)
+        before, trailing, partial = _gaps(path, msgs, since=since, strict=strict)
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
         if strict:
             raise
         logging.warning("gateway: could not place withheld messages in history", exc_info=True)
-        before, trailing = {}, None
+        before, trailing, partial = {}, None, False
     entries, sent_files = [], False      # lines, and a gap's line where one falls
     for i, m in enumerate(msgs):
-        gap = before.get(m.get("message_id")) if i else None   # before the oldest shown: not part of it
+        if not inside(m):
+            continue
+        gap = before.get(m.get("message_id")) if i else None   # before the oldest read: not part of it
         if gap:
             entries.append(_gap_line(gap))
         if m.get("message_id") == current:
@@ -1202,6 +1208,9 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
     if cut:
         entries.insert(0, f"[the gateway returns at most {limit} messages; older ones in that "
                           "period may exist and are not shown]")
+    elif partial:
+        entries.insert(0, "[the record of messages that did not address me is capped; earlier "
+                          "[not shown to me] lines in that period may be missing]")
     retval = "\n".join(entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES

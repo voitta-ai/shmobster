@@ -219,6 +219,10 @@ _RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
 # model-called approve also holds its request while it runs, but nothing
 # resumes after it, so waiting on it would strand the deferred outcome.
 _CALLBACKS = set()  # request ids
+# The resolvers a resume claimed, moved here under the claim's lock (#520
+# review): a record a later round adds between the claim and take_resolvers()
+# stays in _RESOLVERS for that round's own continuation.
+_CLAIMED = {}  # (channel, thread_ts) -> set of user ids
 
 
 def _parked(channel, thread_ts, pool):
@@ -229,7 +233,7 @@ def _parked(channel, thread_ts, pool):
     return retval
 
 
-def _forget_deferred(req):
+def _forget_deferred(req, inline=False):
     """A request left _PENDING by a route that is not withdraw(): drop the
     outcome kept for its thread if nothing there is parked any more (#356
     review). Caller holds _LOCK.
@@ -244,6 +248,11 @@ def _forget_deferred(req):
     for key in [k for k in _DEFERRED if k[0] == channel and thread_ts in (k[1], None)]:
         if not _parked(key[0], key[1], _PENDING.values()):
             del _DEFERRED[key]
+            # A model-called approve closing the round resumes nothing, so the
+            # round's resolvers would otherwise cap a later one (#520 review) --
+            # unless a surface still holding a request here will resume it.
+            if inline and not _parked(key[0], key[1], (_RESOLVING[k] for k in _CALLBACKS if k in _RESOLVING)):
+                _RESOLVERS.pop(key, None)
 
 
 def begin_resume(channel, thread_ts, outcome=None):
@@ -281,6 +290,7 @@ def begin_resume(channel, thread_ts, outcome=None):
         else:
             _DEFERRED.pop(key, None)
             _RESUMING.add(key)
+            _CLAIMED[key] = _RESOLVERS.pop(key, set())
             retval = True
     return retval
 
@@ -318,9 +328,9 @@ def take_deferred(channel, thread_ts, drain=False):
 
 def take_resolvers(channel, thread_ts):
     """Everyone who resolved a request feeding the resume just claimed (#519),
-    taken so the next round of parks starts empty."""
+    as begin_resume() snapshotted them under the claim's lock."""
     with _LOCK:
-        retval = _RESOLVERS.pop((channel, thread_ts), set())
+        retval = _CLAIMED.pop((channel, thread_ts), set())
     return retval
 
 
@@ -328,6 +338,7 @@ def end_resume(channel, thread_ts):
     """Release the claim, so the next round of parks in this thread can resume."""
     with _LOCK:
         _RESUMING.discard((channel, thread_ts))
+        _CLAIMED.pop((channel, thread_ts), None)
 
 
 def busy(channel, thread_ts):
@@ -573,7 +584,7 @@ def acquire(key, channel, by=None):
             del _PENDING[k]
             _INFLIGHT[k] = req
             _RESOLVING[k] = req
-            _forget_deferred(req)
+            _forget_deferred(req, inline=not by)
             if by:
                 _CALLBACKS.add(k)
                 rk = (channel, req.get("thread_ts"))

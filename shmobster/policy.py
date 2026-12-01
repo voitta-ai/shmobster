@@ -96,7 +96,18 @@ def _slug(url):
     return retval
 
 
-def _git_push_targets(cwd, policy=None):
+def _remote_names(cwd, policy=None):
+    """The configured remote names in `cwd`, or None."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "remote"], capture_output=True,
+                              text=True, timeout=5, env=_git_env(policy))
+    except Exception:
+        return None
+    retval = proc.stdout.split() if proc.returncode == 0 else None
+    return retval
+
+
+def _git_push_targets(cwd, policy=None, only=None):
     """Every repository a bare `git push` in `cwd` could reach: the push URLs
     of every configured remote, after `insteadOf`/`pushInsteadOf` rewriting
     (`git remote get-url --push --all` applies both). None when any of them is
@@ -109,7 +120,7 @@ def _git_push_targets(cwd, policy=None):
         if names.returncode != 0:
             return None
         out = []
-        for name in names.stdout.split():
+        for name in ([only] if only else names.stdout.split()):
             proc = subprocess.run(["git", "-C", cwd, "remote", "get-url", "--push", "--all", name],
                                   capture_output=True, text=True, timeout=5, env=_git_env(policy))
             if proc.returncode != 0:
@@ -216,7 +227,7 @@ _GH_READS = {
 }
 # Flags of gh's own that take a value, so the value is not read as a word.
 _GH_VALUE_FLAGS = frozenset(("-R", "--repo", "--hostname", "-H", "--header", "-X", "--method",
-                             "-q", "--jq", "-t", "--template", "--json", "--cache", "--preview",
+                             "-q", "--jq", "-t", "--template", "--json", "--cache", "--preview", "-p",
                              "-f", "--raw-field", "-F", "--field", "--input"))
 
 
@@ -277,6 +288,69 @@ _GIT_NOT_REMOTE_WRITES = frozenset((
     "stash", "status", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var",
     "verify-commit", "verify-tag", "version", "whatchanged", "worktree", "write-tree",
 ))
+
+
+def _gh_api_endpoint(seg):
+    """The endpoint operand of a `gh api` segment: the first word after `api`
+    that is not an option or an option's value (#500 review). None when there
+    is none or it cannot be told apart."""
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "gh"), None)
+    if start is None:
+        return None
+    i, seen_api = start + 1, False
+    while i < len(seg):
+        t = seg[i]
+        if t == "--":
+            return seg[i + 1] if i + 1 < len(seg) and seen_api else None
+        if t in _GH_VALUE_FLAGS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        if not seen_api:
+            if t != "api":
+                return None
+            seen_api = True
+            i += 1
+            continue
+        return t
+    return None
+
+
+# `git push` options that take the next word as their value.
+_PUSH_VALUE_OPTS = frozenset(("--repo", "--receive-pack", "--exec", "-o", "--push-option"))
+
+
+def _push_operand(seg):
+    """The destination a `git push` segment names -- `--repo=<r>` or the first
+    operand after `push` -- or None when it names none (#500 review)."""
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), None)
+    if start is None:
+        return None
+    try:
+        i = seg.index("push", start) + 1
+    except ValueError:
+        try:
+            i = seg.index("send-pack", start) + 1
+        except ValueError:
+            return None
+    while i < len(seg):
+        t = seg[i]
+        if t.startswith("--repo="):
+            return t.split("=", 1)[1]
+        if t == "--repo" and i + 1 < len(seg):
+            return seg[i + 1]
+        if t == "--":
+            return seg[i + 1] if i + 1 < len(seg) else None
+        if t in _PUSH_VALUE_OPTS:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        return t
+    return None
 
 
 def _git_writes(seg):
@@ -568,8 +642,9 @@ def _check_github(command, policy):
             # GH_REPO. A -R or GH_REPO beside any other path -- `graphql`,
             # whose target is a node id in the body -- binds nothing, so it
             # is no evidence of where the request goes (#500 review).
-            api_bound = any(_GH_API_PATH.match(t) for t in seg) or (
-                bool(seg_repos) and any("{owner}/{repo}" in t for t in seg))
+            endpoint = _gh_api_endpoint(seg)
+            api_bound = endpoint is not None and (bool(_GH_API_PATH.match(endpoint)) or (
+                bool(seg_repos) and endpoint.lstrip("/").startswith("repos/{owner}/{repo}")))
             gh_api_bare = gh_api_bare or ("api" in seg and not api_bound)
             gh_tokens += seg
     if gh_unresolvable:
@@ -666,7 +741,6 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
     push URLs. A config override or a GIT_* variable on the command could
     change either, so a push carrying one is refused; so is one whose
     destination is not a GitHub repository this policy can name."""
-    url_like = re.compile(r"^(?:[\w+.-]+://|[\w.-]+@[\w.-]+:)")
     for seg in push_segs:
         if any(t == "--config-env" or t.startswith(("--config-env=", "-c")) for t in seg):
             return "git push: a config override on a push cannot be checked"
@@ -686,19 +760,28 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
         rules = _url_rules(d, policy)
         if rules is None:
             return "git push: could not read this checkout's URL rewrites"
+        remotes = _remote_names(d, policy)
+        if remotes is None:
+            return "git push: could not read this checkout's remotes"
         for seg in push_segs:
-            named = [t for t in seg if url_like.match(t)]
-            for url in named:
-                m = _GITHUB_URL.match(_rewrite(url, rules))
+            dest = _push_operand(seg)
+            if dest is None:
+                # No destination named: git picks one from config; every
+                # remote's push URLs are checked rather than guessing which.
+                targets = _git_push_targets(d, policy)
+                if targets is None:
+                    return "git push: a remote's push URL is not a GitHub repo this policy can name"
+            elif dest in remotes:
+                targets = _git_push_targets(d, policy, only=dest)
+                if targets is None:
+                    return f"git push: remote {dest}'s push URL is not a GitHub repo this policy can name"
+            else:
+                # A URL, a path or a shorthand: resolved exactly as named,
+                # after rewriting; anything that is not a GitHub repo refuses.
+                m = _GITHUB_URL.match(_rewrite(dest, rules))
                 if not m:
-                    return f"git push: {url} does not resolve to a GitHub repository"
-                if not in_scope(m.group(1)):
-                    return f"repo '{m.group(1)}' not in this channel's {scope} {allowed}"
-            if named:
-                continue
-            targets = _git_push_targets(d, policy)
-            if targets is None:
-                return "git push: a remote's push URL is not a GitHub repo this policy can name"
+                    return f"git push: {dest} does not resolve to a GitHub repository"
+                targets = [m.group(1)]
             for r in targets:
                 if not in_scope(r):
                     return f"repo '{r}' not in this channel's {scope} {allowed}"

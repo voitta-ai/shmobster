@@ -23,6 +23,7 @@ Approvals are text, and they are not the model's call. A trusted user's whole
 message reading `approve <id>` or `deny <id>` resolves that request here, the
 way a button click does on Slack. Anything else is a turn, in which the model
 can still call approve_command, under the same trusted-user check."""
+import datetime
 import hashlib
 import json
 import logging
@@ -357,10 +358,13 @@ class GatewaySurface(Surface):
     def tools(self, channel):
         # draw_panel/compose_strip only where send_image can carry the result (#486).
         retval = [SEND_IMAGE] + images.tools(policy.resolve(channel)) if _image_root(channel)[0] else []
+        retval = retval + [READ_HISTORY]
         return retval
 
     def call_tool(self, name, args, channel, user_id=None):
-        if name == "send_image":
+        if name == "read_history":
+            retval = read_history(channel, user_id, args)
+        elif name == "send_image":
             retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
         elif name == "draw_panel":
             retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
@@ -421,6 +425,57 @@ _MARK = "\ufffc"
 # after every symlink is resolved, and outside shmobster's own files and the
 # policy's `exclude`. Capped like inbound attachments. The post goes through
 # send(), so a group that is not closed gets no file either.
+
+_READ_HOURS = 168           # read_history: a week back at most
+
+READ_HISTORY = {
+    "type": "function",
+    "function": {
+        "name": "read_history",
+        "description": (
+            "Read this conversation further back than the recent messages you were "
+            "given: every message that addressed you (or that you sent) in the last "
+            "`hours`, labelled by speaker, with a [not shown to me] line where group "
+            "messages that did not address you fell. Their words and senders were never "
+            "kept, so this cannot show what was said to others. Only for a trusted user's "
+            "request."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "hours": {"type": "integer", "minimum": 1, "maximum": _READ_HOURS,
+                          "description": "How far back to read, in hours (24 = the last day)."},
+            },
+            "required": ["hours"],
+        },
+    },
+}
+
+
+def read_history(channel, user_id, args):
+    """The read_history tool: this conversation's recorded history for the last
+    `hours`, rendered as the turn's own history is. Trusted users only: the
+    gateway's record goes back before someone joined a group, and a newcomer
+    does not get to read what was said before they were there."""
+    if not admin_tools.is_trusted(user_id):
+        return "not allowed: only a trusted user's request may read the history"
+    cid = _CONVERSATIONS.get(channel)
+    if not cid:
+        return "no history: I do not know this conversation's gateway id yet"
+    try:
+        hours = max(1, min(_READ_HOURS, int(args.get("hours") or 24)))
+    except (TypeError, ValueError):
+        return "bad hours: give a whole number from 1 to %d" % _READ_HOURS
+    medium = str(channel).partition(":")[0] or "signal"
+    try:
+        text = _history(cid, None, medium=medium, channel=channel, limit=_HISTORY_ROWS,
+                        since=time.time() - hours * 3600, strict=True)
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: read_history failed for %s (%s)", channel, type(exc).__name__)
+        return "could not read the history: the gateway did not answer; say so, and that it may be retried"
+    retval = text or f"nothing recorded in the last {hours} hours"
+    return retval
+
 
 SEND_IMAGE = {
     "type": "function",
@@ -1010,9 +1065,22 @@ def _gap_line(gap):
     return retval
 
 
-def _gaps(path, msgs):
-    """({message_id: [people, agents]}, [people, agents] or None): the withheld
-    group messages just before each of `msgs`, and after the last of them.
+def _messages(reply, strict):
+    """A history reply's messages. Strict (an explicit read) takes only an
+    explicit list: a reply without one is a failed read, not a quiet window."""
+    retval = reply.get("messages") if isinstance(reply, dict) else None
+    if not isinstance(retval, list):
+        if strict:
+            raise ValueError("history reply carries no message list")
+        retval = []
+    return retval
+
+
+def _gaps(path, msgs, since=None, strict=False):
+    """({message_id: [people, agents]}, [people, agents] or None, partial): the
+    withheld group messages just before each of `msgs`, and after the last of
+    them; `partial` when the wider read hit its cap inside the `since` window,
+    so earlier gaps in it may be missing.
 
     A second, wider request, because withheld rows count against the gateway's
     limit and it has no paging. It only places gaps: a row it returns that is
@@ -1020,20 +1088,30 @@ def _gaps(path, msgs):
     run before it rather than being shown. Nothing when the two requests
     disagree about the order of the messages they share -- an edit or deletion
     landed between them -- or when `msgs` carries no ids to place gaps against
-    (history the platform serves itself, which has no gaps to report)."""
+    (history the platform serves itself, which has no gaps to report).
+
+    `since` drops withheld rows older than it, so a window's gaps count only
+    what fell inside it. With `strict`, a failed wider read raises."""
     known = [m["message_id"] for m in msgs if m.get("message_id")]
     if msgs and not known:
-        return ({}, None)
+        return ({}, None, False)
     try:
-        wide = _call("GET", path + urllib.parse.urlencode(
-            {"limit": _HISTORY_ROWS, "unaddressed": "true"}),
-            timeout=_GAPS_TIMEOUT).get("messages", [])
+        wide = _messages(_call("GET", path + urllib.parse.urlencode(
+            {"limit": _HISTORY_ROWS, "unaddressed": "true"}), timeout=_GAPS_TIMEOUT), strict)
     except Exception:  # noqa: BLE001
-        return ({}, None)
+        if strict:
+            raise
+        return ({}, None, False)
+    partial = (since is not None and len(wide) >= _HISTORY_ROWS
+               and (_when(wide[0]) or since) >= since)
+    covered = since is not None and (len(wide) < _HISTORY_ROWS
+                                     or (bool(wide) and (_when(wide[0]) or since) < since))
     ids, pos = set(known), {k: i for i, k in enumerate(known)}
     before, run, seen, last = {}, None, [], None
     for m in wide:
         if m.get("unaddressed"):
+            if since is not None and (_when(m) or since) < since:
+                continue
             run = run or [0, 0]
             run[1 if (m.get("sender") or {}).get("agent") else 0] += 1
             continue
@@ -1045,40 +1123,82 @@ def _gaps(path, msgs):
             # newer than the first read), and the run cannot be placed.
             if run and last in pos and pos[last] == pos[mid] - 1:
                 before[mid] = run
+            # An explicit window read whose wider read reaches back past the
+            # window's start (uncapped, or its oldest row is older than `since`)
+            # holds all of the window: a run before the first addressed row in
+            # it is complete.
+            elif run and last is None and covered:
+                before[mid] = run
         run, last = None, mid
     if seen != [k for k in known if k in set(seen)]:
-        return ({}, None)
+        return ({}, None, False)
     # A trailing run belongs after the last message shown only if nothing else
     # came between: a message that arrived after the first read is not shown.
     # With nothing in the first read, any message in the wider one is newer than
     # it, so a run after it is not after anything shown.
-    if (known and last != known[-1]) or (not known and any(not m.get("unaddressed") for m in wide)):
+    # A page of nothing but withheld rows, all timestamped after the last row
+    # shown, follows it: keep that run (the cap note says it may be short).
+    newest = _when(next((m for m in reversed(msgs) if m.get("message_id")), {}))
+    after_shown = (last is None and wide and newest is not None
+                   and all(m.get("unaddressed") for m in wide)
+                   and (_when(wide[0]) or newest - 1) >= newest)
+    if not after_shown and ((known and last != known[-1])
+                            or (not known and any(not m.get("unaddressed") for m in wide))):
         run = None
-    retval = (before, run)
+    retval = (before, run, partial)
     return retval
 
 
-def _history(conversation_id, current, medium="signal", channel=None):
+def _when(m):
+    """A history row's time as epoch seconds, or None when it has none."""
+    try:
+        retval = datetime.datetime.fromisoformat(str(m.get("time")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        retval = None
+    return retval
+
+
+def _history(conversation_id, current, medium="signal", channel=None, limit=_HISTORY, since=None,
+             strict=False):
     """The conversation so far, labelled by speaker, as slack_app does for a
     thread. Best-effort: no history is a turn without context, not a failure.
 
     Group messages that addressed no agent are shown as gaps (`_gap_line`).
     The messages, and their order, come only from the addressed-only history,
     as they always did, so a busy stretch of chatter cannot push them out;
-    `_gaps` only says where gaps fall among them."""
+    `_gaps` only says where gaps fall among them.
+
+    `since` (epoch seconds) keeps only what is at least that recent, for
+    read_history; a row without a time is kept. When the gateway's `limit` rows
+    all fall inside it, older ones may exist, and the result says so. With
+    `strict`, a failed read raises instead of reading as no history: an
+    explicit read must not report a gateway outage as a quiet day."""
     path = f"/v1/conversations/{conversation_id}/history?"
     try:
-        msgs = _call("GET", path + urllib.parse.urlencode({"limit": _HISTORY})).get("messages", [])
+        msgs = _messages(_call("GET", path + urllib.parse.urlencode({"limit": limit})), strict)
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         return None
+    # Out-of-window rows are read but not shown: they anchor the gaps that
+    # fall between them and the first row inside the window.
+    def inside(m):
+        return since is None or _when(m) is None or _when(m) >= since
+    cut = since is not None and len(msgs) >= limit and all(inside(m) for m in msgs)
     try:
-        before, trailing = _gaps(path, msgs)
+        before, trailing, partial = _gaps(path, msgs, since=since, strict=strict)
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
+        if strict:
+            raise
         logging.warning("gateway: could not place withheld messages in history", exc_info=True)
-        before, trailing = {}, None
+        before, trailing, partial = {}, None, False
     entries, sent_files = [], False      # lines, and a gap's line where one falls
     for i, m in enumerate(msgs):
-        gap = before.get(m.get("message_id")) if i else None   # before the oldest shown: not part of it
+        if not inside(m):
+            continue
+        # Before the oldest read: not part of it -- unless `_gaps` placed one
+        # there, which it does only for a window read holding the whole record.
+        gap = before.get(m.get("message_id")) if (i or since is not None) else None
         if gap:
             entries.append(_gap_line(gap))
         if m.get("message_id") == current:
@@ -1112,6 +1232,12 @@ def _history(conversation_id, current, medium="signal", channel=None):
                                        for p in m.get("parts") or [])
     if trailing:
         entries.append(_gap_line(trailing))
+    if partial:
+        entries.insert(0, "[the record of messages that did not address me is capped; earlier "
+                          "[not shown to me] lines in that period may be missing]")
+    if cut:
+        entries.insert(0, f"[the gateway returns at most {limit} messages; older ones in that "
+                          "period may exist and are not shown]")
     retval = "\n".join(entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES

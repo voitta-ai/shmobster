@@ -238,11 +238,16 @@ def _gh_repos(tokens):
     if m:
         repos.append(m.group(1))
     if not repos:
-        # positional owner/repo, e.g. `gh repo view owner/repo`
-        for t in tokens[1:]:
-            if re.match(r"^[\w.-]+/[\w.-]+$", t):
-                repos.append(t)
-                break
+        # positional owner/repo, e.g. `gh repo view owner/repo` -- only for
+        # `gh repo`, whose operand it is. Anywhere else an owner/repo-shaped
+        # word is a title, a body or a path, not a target (#505 review).
+        start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+        nouns = [t for t in tokens[(start or 0) + 1:] if not t.startswith("-")][:1]
+        if nouns == ["repo"]:
+            for t in tokens[1:]:
+                if re.match(r"^[\w.-]+/[\w.-]+$", t):
+                    repos.append(t)
+                    break
     return (repos, unresolvable)
 
 
@@ -290,10 +295,13 @@ def _gh_writes(seg):
             method = t.split("=", 1)[1].upper()
         elif t.startswith("-X") and len(t) > 2:
             method = t[2:].upper()
-        # pflag spellings: `-f k=v`, `-fk=v`, `--field k=v`, `--field=k=v`.
+        # pflag spellings: `-f k=v`, `-fk=v`, `--field k=v`, `--field=k=v`,
+        # and short-flag clusters (`-iXDELETE`, `-pf k=v`): any cluster that
+        # holds X, f or F may set a method or a field, so it counts as a
+        # write (#505 review).
         if t in ("-f", "--raw-field", "-F", "--field", "--input") or t.startswith(
                 ("--raw-field=", "--field=", "--input=")) or (
-                len(t) > 2 and t[0] == "-" and t[1] in "fF"):
+                len(t) > 2 and t[0] == "-" and t[1] != "-" and set(t[1:]) & set("XfF")):
             fields = True
         if t in _GH_VALUE_FLAGS:
             i += 2

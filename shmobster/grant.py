@@ -2380,6 +2380,8 @@ class _Walker:
         plain push, or a destination this cannot verify still parks."""
         if None in rest or self._git_globbed:
             return (False, "git push: an argument is not a literal")
+        if directory is None:
+            return (False, "git push: directory not statically known")
         if any(r.startswith("-") and r not in _PUSH_FREE_OPTS for r in rest):
             bad = next(r for r in rest if r.startswith("-") and r not in _PUSH_FREE_OPTS)
             return (False, f"git push: {bad.split('=')[0]} needs a card")
@@ -2395,6 +2397,16 @@ class _Walker:
         for spec in refspecs:
             if mapped and ":" not in spec:
                 return (False, f"git push: {remote} has a configured push mapping; name the destination as src:dst")
+            # A destination must be a full refs/heads/ name: git resolves a
+            # shorthand (`heads/main`, `v1`) against the remote's refs, so the
+            # text is not the ref it lands on. A source-only refspec is fine
+            # when its source is a local branch: git pushes it to the same
+            # refs/heads/ name (#505 review).
+            if ":" in spec and not spec.split(":", 1)[1].startswith("refs/heads/"):
+                return (False, f"git push: name the destination of {spec} as refs/heads/<branch>")
+            if ":" not in spec and self.probe._runner(
+                    directory, ["show-ref", "--verify", "--quiet", "refs/heads/" + spec]) is None:
+                return (False, f"git push: {spec} is not a local branch")
             dst = spec.split(":", 1)[-1]
             if (spec.startswith(("+", ":")) or spec.count(":") > 1 or "*" in spec
                     or (dst.startswith("refs/") and not dst.startswith("refs/heads/"))):
@@ -2405,6 +2417,11 @@ class _Walker:
             targets.append(dst)
         if directory is None:
             return (False, "git push: directory not statically known")
+        # Submodules: push.recurseSubmodules can push them too, to remotes and
+        # branches nothing above checked (#505 review).
+        top = self.probe._runner(directory, ["rev-parse", "--show-toplevel"])
+        if top is None or os.path.exists(os.path.join(top.strip(), ".gitmodules")):
+            return (False, "git push: a repository with submodules needs a card")
         repos = policy_mod.push_destinations(directory, remote, self.policy)
         if not repos:
             return (False, f"git push: cannot tell which GitHub repository {remote} is")

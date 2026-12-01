@@ -161,7 +161,7 @@ def run_denied(request_id, req, ctx):
     it and report. The button path acquires in _resolve; the text path in
     deny()."""
     approvals.finish(request_id)
-    retval = f"DENIED by {identity.mention(ctx.get('user_id'))}, not run: {req['command']}"
+    retval = f"DENIED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}, not run: {req['command']}"
     return retval
 
 
@@ -185,8 +185,9 @@ def deny(request_id, ctx):
     return retval
 
 
-def _trusted_tags():
-    return " ".join(identity.mention(u) for u in config.TRUSTED_USERS) or "(no trusted users configured)"
+def _trusted_tags(channel=None):
+    return (" ".join(identity.mention(u, channel) for u in identity.same_medium(config.TRUSTED_USERS, channel))
+            or "(no trusted users configured)")
 
 
 _REFUSED = "REFUSED: requester is not a trusted user. Trusted users have been notified."
@@ -226,9 +227,9 @@ def _refuse(ctx, what):
     The button path does know who acted and writes its own alert -- see
     refuse_click, where the hedge above would be a lie (#94)."""
     alert = (
-        f":warning: A privileged change was attempted during {identity.mention(ctx.get('user_id'))}'s turn "
+        f":warning: A privileged change was attempted during {identity.mention(ctx.get('user_id'), ctx.get('channel'))}'s turn "
         f"(to {what}) and refused -- only trusted users may. This can be my own "
-        f"doing, not necessarily their request. {_trusted_tags()} for visibility."
+        f"doing, not necessarily their request. {_trusted_tags(ctx.get('channel'))} for visibility."
     )
     _post_alert(ctx, alert)
     return _REFUSED
@@ -326,7 +327,7 @@ def refuse_click(request_id, ctx, action_id):
     """
     label = _CLICK_LABELS.get(action_id, "a button")
     user_id = ctx.get("user_id")
-    who = identity.mention(user_id)
+    who = identity.mention(user_id, ctx.get("channel"))
     channel = ctx.get("channel")
     # Keyed on the canonical id, so a `#4` and a `4` are one request and one
     # alert -- and so a previous boot's id and this boot's cannot share an entry
@@ -359,7 +360,7 @@ def refuse_click(request_id, ctx, action_id):
         alert = (
             f":warning: {who} clicked *{label}* on request [{key}], but only "
             f"trusted users may act on a parked command -- nothing ran. A trusted "
-            f"user is already acting on it. {_trusted_tags()} for visibility."
+            f"user is already acting on it. {_trusted_tags(ctx.get('channel'))} for visibility."
         )
         if req is not None:
             alert += "\n" + redact.scrub(f"```{req['command']}```")
@@ -370,7 +371,7 @@ def refuse_click(request_id, ctx, action_id):
         alert = (
             f":warning: {who} clicked *{label}* on request [{key}], which is "
             f"no longer pending in this channel -- nothing ran. Only trusted users "
-            f"may act on a parked command. {_trusted_tags()} for visibility."
+            f"may act on a parked command. {_trusted_tags(ctx.get('channel'))} for visibility."
         )
     else:
         # Says what happens next, not just what the rule is (#107). The card
@@ -408,11 +409,11 @@ def refuse_click(request_id, ctx, action_id):
             # this is a fresh channel post.
             alert = (
                 f"{head} and the *Approve* / *Deny* buttons on the card above "
-                f"are still live, so {_trusted_tags()} can act on it there."
+                f"are still live, so {_trusted_tags(ctx.get('channel'))} can act on it there."
                 "\n" + redact.scrub(f"```{shown}```")
             )
         else:
-            alert = f"{head}, so {_trusted_tags()} can act on it right here."
+            alert = f"{head}, so {_trusted_tags(ctx.get('channel'))} can act on it right here."
     if _post_alert(ctx, alert, card):
         _mark_alerted(key, channel, user_id)
     retval = _REFUSED
@@ -448,7 +449,7 @@ def run_approved(request_id, req, ctx):
         # approver's token.
         policy = policy_mod.resolve(ctx.get("channel"), req.get("requester"))
         out = tools.execute(req["command"], policy)
-    retval = f"APPROVED by {identity.mention(ctx.get('user_id'))} and ran: {req['command']}\n{out}"
+    retval = f"APPROVED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))} and ran: {req['command']}\n{out}"
     return retval
 
 

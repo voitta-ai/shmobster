@@ -391,11 +391,6 @@ class GatewaySurface(Surface):
             retval = f"unknown tool: {name}"
         return retval
 
-    def who(self, channel, user_id):
-        medium, _, member_id = str(user_id).partition(":")
-        retval = (_name(channel, member_id) if channel and medium == self.medium and member_id
-                  else identity.mention(user_id))
-        return retval
 
     def self_line(self):
         account = f" (its profile name is {config.GATEWAY_ACCOUNT_NAME})" if config.GATEWAY_ACCOUNT_NAME else ""
@@ -821,6 +816,9 @@ def _name(channel, member_id):
     medium = str(channel or "signal").partition(":")[0] or "signal"
     retval = m["person_id"] if m and m.get("person_id") else identity.handle(f"{medium}:{member_id}")
     return retval
+
+
+identity.set_namer("signal", _name)
 
 
 def _closed(channel):

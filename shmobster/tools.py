@@ -136,7 +136,7 @@ TOOLS = [RUN_SHELL, DESCRIBE, REPORT_COST, WEB_FETCH, WITHDRAW]
 _MAX_OUTPUT = 4000
 
 
-def _asker_tag(user_id):
+def _asker_tag(user_id, channel=None):
     """The person whose turn this is, as a mention (#256).
 
     Rendered here rather than left to the model: `run_shell` is called on a
@@ -144,15 +144,17 @@ def _asker_tag(user_id):
     thread transcript excludes the current message -- so "tag the person who
     asked" was an instruction the model could only guess at (Codex adversarial
     review)."""
-    retval = identity.mention(user_id) if user_id else "the person who asked"
+    retval = identity.mention(user_id, channel) if user_id else "the person who asked"
     return retval
 
 
-def _trusted_tags():
+def _trusted_tags(channel=None):
     """The trusted users, as Slack mentions, for the approver half of a park
     message (#256). Built here from config rather than imported from
     admin_tools, which imports this module -- one helper is not worth a cycle."""
-    retval = " ".join(identity.mention(u) for u in config.TRUSTED_USERS) or "the trusted users"
+    retval = (" ".join(identity.mention(u, channel)
+                       for u in identity.same_medium(config.TRUSTED_USERS, channel))
+              or "the trusted users")
     return retval
 
 
@@ -230,7 +232,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         # Each tag goes on its own line (#297). "Tag both" after the approver
         # item read as "both are approvers", and an untrusted asker was told
         # to approve a command they cannot.
-        f"Tag {_asker_tag(user_id)} on this line.\n"
+        f"Tag {_asker_tag(user_id, channel)} on this line.\n"
         f"2. `for the approver:` what a trusted user needs to say yes "
         f"without reading the thread back -- the exact command, what it "
         f"will change, why it parked ({why}), and what to send: "
@@ -239,7 +241,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         + ("The person who asked is a trusted user and can approve it "
            "themselves; do not tag them again.\n"
            if user_id and user_id in config.TRUSTED_USERS else
-           f"Tag {_trusted_tags()} on this line, and only there.\n")
+           f"Tag {_trusted_tags(channel)} on this line, and only there.\n")
         + "Nobody should need a follow-up question to act. Do not retry the "
         "command. End your turn now: once it is approved and runs, you are "
         "continued automatically with its output and can finish from there."
@@ -532,7 +534,7 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
         if (state == "pending" and held.get("thread_ts") == thread_ts
                 and held.get("requester") != user_id):
             retval = (f"[{key}] is someone else's request, so only they or a trusted user "
-                      f"can have it withdrawn ({_trusted_tags()}). Nothing was changed.")
+                      f"can have it withdrawn ({_trusted_tags(channel)}). Nothing was changed.")
         elif state == "held":
             retval = (f"[{key}] is being acted on by a trusted user right now, so it cannot be "
                       "withdrawn; that answer resolves it.")
@@ -561,7 +563,7 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
             ran = ("it ran and FAILED -- treat its output as a failure report, not as findings"
                    if trajectory.failed(outcome["result"]) else "it ran and succeeded")
             body = f"{ran}. Its output was:\n<output>\n{redact.scrub(outcome['result'])}\n</output>"
-        who = identity.mention(outcome["user_id"]) if outcome.get("user_id") else "someone"
+        who = identity.mention(outcome["user_id"], channel) if outcome.get("user_id") else "someone"
         lines.append(
             f"Nothing else is parked in this thread now. While it waited, {who} "
             f"{'approved' if outcome['approved'] else 'denied'} [{outcome['req_id']}] "

@@ -595,11 +595,11 @@ def propose_acquired(key, prop, ctx, api=_gh, scope=None):
     link = _permalink({**ctx, "thread_ts": thread_ts})
     body = (
         f"Proposed from a shmobster turn in `#{channel_slug(channel)}`, flagged by the agent "
-        f"and opened by {identity.mention(ctx.get('user_id'))}.\n\n**Why:** {why}\n\n"
+        f"and opened by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}.\n\n**Why:** {why}\n\n"
         + (f"**Thread:** {link}\n\n" if link else "")
         + (f"**Scope:** {'this channel only' if _scope == 'channel' else 'every channel'}"
            + (f" -- {prop.get('scope_reason')}" if prop.get("scope_reason") else "")
-           + (f", overridden by {identity.mention(ctx.get('user_id'))}" if scope in SCOPES else "") + "\n\n")
+           + (f", overridden by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}" if scope in SCOPES else "") + "\n\n")
         + (f"**May amend:** `{prop['amends']}` -- check whether this belongs as a section there "
            f"rather than as a new file.\n\n" if prop.get("amends") else "")
         + "Merging this PR is what makes the skill load (learning L1, #130); until then it is a proposal.\n\n"
@@ -616,7 +616,7 @@ def propose_acquired(key, prop, ctx, api=_gh, scope=None):
     mark_thread(thread_ts, "proposed")
     logging.info("learning: PR opened for %s in %s by %s: %s", name, channel, ctx.get("user_id"), url)
     _where = "this channel only" if _scope == "channel" else "every channel"
-    retval = (f"PR opened by {identity.mention(ctx.get('user_id'))} for `{name}` ({_where}): {url}\n"
+    retval = (f"PR opened by {identity.mention(ctx.get('user_id'), ctx.get('channel'))} for `{name}` ({_where}): {url}\n"
               f"Merging it is the promotion; nothing loads until then.")
     return retval
 
@@ -624,7 +624,7 @@ def propose_acquired(key, prop, ctx, api=_gh, scope=None):
 def decline_acquired(key, prop, ctx):
     proposals.finish(key)
     mark_thread(prop["thread_ts"], "declined")
-    retval = f"DECLINED by {identity.mention(ctx.get('user_id'))}: `{prop['name']}` -- this thread will not be asked again."
+    retval = f"DECLINED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}: `{prop['name']}` -- this thread will not be asked again."
     return retval
 
 

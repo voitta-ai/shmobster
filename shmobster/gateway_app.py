@@ -51,7 +51,10 @@ from .surface import Surface
 # when the gateway does not say its version, nothing is served from it.
 GATEWAY_MIN = (0, 3, 0)
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
-_READY = False              # the gateway passed the version check since it was last unreachable
+# Whether the gateway last answered the version check with a supported version.
+# Only an answer changes it: an unreachable gateway fails posts on its own
+# ("retry"), and a poll blip must not turn a finished reply into a held one.
+_READY = False
 _THREAD = "main"            # Signal has no threads: a conversation is one thread
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
@@ -249,8 +252,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     refusal, so nothing treats it as a reason to carry a task on. Only the
     refusal itself is `force`d."""
     # Nothing goes to a gateway too old to trust, forced or not. "retry", not
-    # "withheld": readiness comes back (a poll blip clears it), so a card held
-    # here stays pending and is surfaced again rather than withdrawn.
+    # "withheld": the group did not refuse it, and an upgraded gateway passes.
     if not _READY:
         logging.warning("gateway: held a post to %s: the gateway has not passed the version check", channel)
         return "retry"
@@ -1717,9 +1719,11 @@ def _gateway_version():
 def _new_enough(last_log):
     """Whether the gateway may be served; logs why not at most hourly. Returns
     (ok, the time of the last such log)."""
+    global _READY
     try:
         v = _gateway_version()
-        why = (None if v is not None and v >= GATEWAY_MIN else
+        _READY = v is not None and v >= GATEWAY_MIN
+        why = (None if _READY else
                f"voitta-gateway {'.'.join(map(str, v)) if v else 'without a reported version'} is older "
                f"than {'.'.join(map(str, GATEWAY_MIN))}, the oldest this shmobster is written against; "
                "upgrade the gateway")
@@ -1728,9 +1732,7 @@ def _new_enough(last_log):
     if why and time.time() - last_log >= 3600:
         logging.error("gateway: not serving: %s", why)
         last_log = time.time()
-    global _READY
-    _READY = why is None
-    retval = (_READY, last_log)
+    retval = (why is None, last_log)
     return retval
 
 
@@ -1740,20 +1742,21 @@ def _loop():
     what was still queued. Turns that had started are skipped on that re-read
     (`_STARTED`): at most once for anything that may have acted, at least once
     for the rest."""
-    global _READY
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    last_log = 0.0
+    last_log, recheck = 0.0, True
     while True:
         # Nothing is served from a gateway too old to trust. Asked again after
         # any failed poll: a gateway that went away may come back older.
-        if not _READY:
+        if recheck or not _READY:
             ok, last_log = _new_enough(last_log)
             if not ok:
                 time.sleep(_VERSION_RECHECK)
                 continue
-            logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+            if recheck:
+                logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+            recheck = False
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):
                 acked = inflight.pop(0)[0]
@@ -1789,7 +1792,7 @@ def _loop():
                 fetched = body["next"]
         except Exception as exc:  # noqa: BLE001 -- this thread must not die (#66: deaf but alive)
             logging.warning("gateway: poll failed (%s); retrying", type(exc).__name__)
-            _READY = False
+            recheck = True
             time.sleep(5)
 
 

@@ -248,9 +248,12 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     the check is here, and a withheld post returns "withheld": not a gateway
     refusal, so nothing treats it as a reason to carry a task on. Only the
     refusal itself is `force`d."""
-    if not _READY:                  # nothing goes to a gateway too old to trust, forced or not
-        logging.warning("gateway: withheld a post to %s: the gateway has not passed the version check", channel)
-        return "withheld"
+    # Nothing goes to a gateway too old to trust, forced or not. "retry", not
+    # "withheld": readiness comes back (a poll blip clears it), so a card held
+    # here stays pending and is surfaced again rather than withdrawn.
+    if not _READY:
+        logging.warning("gateway: held a post to %s: the gateway has not passed the version check", channel)
+        return "retry"
     if not force and _group(channel) is not None and not _may_post(channel):
         return "withheld"
     retval = "ok"

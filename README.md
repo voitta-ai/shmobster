@@ -2112,9 +2112,12 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
 }
 ```
 
-- **`model_call_reserve_usd`** is the most one model call can cost: the
-  primary rung's price for a full context plus a long answer. A capped channel
-  gets no answer without it.
+- **`model_call_reserve_usd`** is the most one model call can cost, over every
+  rung of the waterfall, since the reservation is made once and any rung may
+  answer: the most expensive rung's price for a full context plus a long
+  answer. A call that costs more is still settled to what it cost, so an
+  undersized reserve lets the cap be passed by the difference. A capped
+  channel gets no answer without it.
 - **`images.prices`** turns an image call's reported tokens into dollars, per
   model, and `worst_case_usd` is the most one image can cost. Image output is
   fixed by size and quality (a high 1536x1024 `gpt-image-2` panel reports
@@ -2125,9 +2128,9 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
   it is the safe direction.
 - **An unpriced call counts at its worst case, never 0.** The codex
   subscription rung, a model missing from LiteLLM's cost map, and an image
-  model with no rates all settle at what they reserved. A model call that
-  failed outright is settled to 0, and an image that may have been drawn (a
-  timeout) keeps its reservation, as it keeps its count.
+  model with no rates all settle at what they reserved. A call the vendor
+  refused (a 4xx) is settled to 0; one that may have been carried out (a
+  timeout, a reset, a 5xx) keeps its reservation, model call or image.
 - **Past the cap**, a new turn is refused with one line saying why and that it
   resets at local midnight, at most once an hour per channel; other messages
   in that hour get no reply. A turn that reaches the cap partway through says

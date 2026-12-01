@@ -833,13 +833,15 @@ def complete(messages, tools=None):
         kwargs["tools"] = tools
     router, rungs = _ensure()
     # Reserved before anything leaves (#496): raises spend.CapReached when this
-    # call could pass the channel's daily cap. A chain that answered nothing is
-    # settled to 0 -- vendors bill completions, not refusals.
+    # call could pass the channel's daily cap. Only a refusal the vendor
+    # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
+    # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
     try:
         resp, vendor = _complete(router, rungs, kwargs)
-    except BaseException:
-        spend.after_call(held, 0.0)
+    except BaseException as exc:
+        if _refused(exc):
+            spend.after_call(held, 0.0)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
     # have failed over, so the vendor is read back off the response rather than
@@ -848,6 +850,14 @@ def complete(messages, tools=None):
     # reservation: unknown cost is never 0.
     spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
     retval = resp.choices[0].message
+    return retval
+
+
+def _refused(exc):
+    """Whether the vendor answered `exc` with a refusal (4xx other than 408),
+    so nothing was carried out or billed."""
+    code = getattr(exc, "status_code", None)
+    retval = isinstance(code, int) and 400 <= code < 500 and code != 408
     return retval
 
 

@@ -19,9 +19,14 @@ cost map, an image model with no rates -- settles at what it reserved. A call
 whose worst case is not configured cannot be reserved, so a capped channel
 refuses it rather than guess.
 
-A failure that answered nothing is settled to 0: a vendor bills a completion,
-not a refusal. An image call that may have drawn (a timeout, a reset) keeps its
-reservation, as its count does (images._call).
+A call the vendor refused (a 4xx) is settled to 0: nothing was carried out. A
+call that may have been carried out -- a timeout, a reset, a 5xx -- keeps its
+reservation, for a model call as for an image (images._call).
+
+One reservation covers the whole waterfall, and the Router may answer from a
+fallback, so `model_call_reserve_usd` is the worst case over every rung, not
+the primary's. A call that costs more than it reserved is settled to what it
+cost, past the cap if it must be: the bound is only as good as that sizing.
 
 The day is local time, the boundary images._today() uses. The total is kept in
 the state file, so a restart neither forgets the day's spending nor frees a

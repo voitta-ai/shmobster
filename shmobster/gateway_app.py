@@ -467,8 +467,12 @@ def read_history(channel, user_id, args):
     except (TypeError, ValueError):
         return "bad hours: give a whole number from 1 to %d" % _READ_HOURS
     medium = str(channel).partition(":")[0] or "signal"
-    text = _history(cid, None, medium=medium, channel=channel, limit=_HISTORY_ROWS,
-                    since=time.time() - hours * 3600)
+    try:
+        text = _history(cid, None, medium=medium, channel=channel, limit=_HISTORY_ROWS,
+                        since=time.time() - hours * 3600, strict=True)
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: read_history failed for %s (%s)", channel, type(exc).__name__)
+        return "could not read the history: the gateway did not answer; say so, and that it may be retried"
     retval = text or f"nothing recorded in the last {hours} hours"
     return retval
 
@@ -1118,7 +1122,8 @@ def _when(m):
     return retval
 
 
-def _history(conversation_id, current, medium="signal", channel=None, limit=_HISTORY, since=None):
+def _history(conversation_id, current, medium="signal", channel=None, limit=_HISTORY, since=None,
+             strict=False):
     """The conversation so far, labelled by speaker, as slack_app does for a
     thread. Best-effort: no history is a turn without context, not a failure.
 
@@ -1129,11 +1134,15 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
 
     `since` (epoch seconds) keeps only what is at least that recent, for
     read_history; a row without a time is kept. When the gateway's `limit` rows
-    all fall inside it, older ones may exist, and the result says so."""
+    all fall inside it, older ones may exist, and the result says so. With
+    `strict`, a failed read raises instead of reading as no history: an
+    explicit read must not report a gateway outage as a quiet day."""
     path = f"/v1/conversations/{conversation_id}/history?"
     try:
         msgs = _call("GET", path + urllib.parse.urlencode({"limit": limit})).get("messages", [])
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         return None
     cut = False
     if since is not None:

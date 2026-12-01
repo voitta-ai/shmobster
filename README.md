@@ -1391,6 +1391,23 @@ Two tiers:
   Only they can widen scope; the `trusted_users` list itself is
   **file-only** (the agent can't grant trust -- no escalation). A non-trusted
   user who tries is refused loudly and all trusted users are tagged.
+- **Channel-trusted users** (`channel_trusted_users` in config:
+  `{"<channel id>": ["<user id>", ...]}`) -- trusted in that one conversation
+  only (#519). For a client's lead who should release their own channel's
+  cards without gaining any say over the rest of the deployment. Also
+  file-only, and deliberately not a policy key, since `set_policy` writes
+  policies. No inheritance: a gateway conversation mirroring a Slack channel
+  is listed by its own id.
+
+| Power | `trusted_users` | `channel_trusted_users` (that channel only) |
+|---|---|---|
+| Approve / deny parked commands | yes | yes |
+| GitHub writes under `github_write_free: "trusted"` | yes | yes |
+| Withdraw someone else's parked request | yes | yes |
+| `draw_panel`, `read_history` | yes | yes |
+| Tagged on refusals and park messages | yes | yes |
+| `set_policy`, `reload_skills`, skill proposals | yes | no |
+| Operator voice, dead-rung notices | yes | no |
 
 The `trusted_users` gate protects **config changes and approvals**, not general
 use.

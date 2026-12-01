@@ -335,7 +335,7 @@ def _draw_panel(channel, pol, user_id, args, read_image, image_root):
     conf = settings(pol)
     if conf is None:
         return "could not draw: images are not enabled in this conversation"
-    if not admin_tools.is_trusted(user_id):
+    if not admin_tools.is_trusted(user_id, channel):
         return ("could not draw: draw_panel costs money per image, so only a trusted "
                 "user's request may call it; ask one of them. This limits draw_panel only.")
     root, why = image_root(channel)

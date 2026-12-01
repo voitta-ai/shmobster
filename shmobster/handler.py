@@ -326,6 +326,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 "Answer in plain language: what happened, what it means for "
                 "their work, what happens next. No command lines, no request "
                 "ids they cannot act on, no jargon they did not use first."
+                + (" They are trusted in this conversation, so they can approve "
+                   "or deny its parked commands themselves."
+                   if config.is_trusted(user_id, channel) else "")
             )
     if _ident:
         system = " ".join(_ident) + "\n\n" + system

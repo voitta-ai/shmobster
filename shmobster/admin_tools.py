@@ -134,9 +134,22 @@ TOOLS = TOOLS + _LEARNING_TOOLS
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
-def is_trusted(user_id):
-    retval = user_id in config.TRUSTED_USERS
+def is_trusted(user_id, channel):
+    """Trusted in this conversation: deployment-wide, or listed for it (#519)."""
+    retval = config.is_trusted(user_id, channel)
     return retval
+
+
+def is_operator(user_id):
+    """Trusted deployment-wide (#519): the powers that reach past one
+    conversation -- policy, skills, operator notices -- need this."""
+    retval = bool(user_id) and user_id in config.TRUSTED_USERS
+    return retval
+
+
+# What a channel-trusted user may do through dispatch (#519). Everything else
+# there changes the deployment, not the conversation.
+_CHANNEL_TOOLS = {"approve_command", "deny_command"}
 
 
 def _held_answer(kind, key, channel, queue):
@@ -169,7 +182,7 @@ def deny(request_id, ctx):
     """Drop a parked request without running it (#50 -- the Deny button).
     Trust-gated like approve_command; denial is a privileged act too, since a
     stranger could otherwise cancel work a trusted user asked for."""
-    if not is_trusted(ctx.get("user_id")):
+    if not is_trusted(ctx.get("user_id"), ctx.get("channel")):
         retval = _refuse(ctx, "deny a mutating command")
         return retval
     channel = ctx.get("channel")
@@ -186,7 +199,7 @@ def deny(request_id, ctx):
 
 
 def _trusted_tags(channel=None):
-    return (" ".join(identity.mention(u, channel) for u in identity.same_medium(config.TRUSTED_USERS, channel))
+    return (" ".join(identity.mention(u, channel) for u in identity.same_medium(config.trusted_in(channel), channel))
             or "(no trusted users configured)")
 
 
@@ -201,7 +214,7 @@ def _refused(ctx, posted):
         return ("REFUSED: requester is not a trusted user. The alert to trusted users could "
                 "not be posted, so none of them has been notified.")
     surface, channel = ctx.get("surface"), ctx.get("channel")
-    trusted = identity.same_medium(config.TRUSTED_USERS, channel)
+    trusted = identity.same_medium(config.trusted_in(channel), channel)
     reachable = surface.reachable(channel, trusted) if surface is not None else trusted
     if not reachable:
         return ("REFUSED: requester is not a trusted user. The alert is posted here, but no "
@@ -505,7 +518,7 @@ def dispatch(name, args, ctx):
     if name not in NAMES:
         return f"unknown admin tool: {name}"
     user_id = ctx.get("user_id")
-    if not is_trusted(user_id):
+    if not (is_operator(user_id) or (name in _CHANNEL_TOOLS and is_trusted(user_id, ctx.get("channel")))):
         what = {
             "set_policy": "change my config restrictions",
             "reload_skills": "reload my skills",

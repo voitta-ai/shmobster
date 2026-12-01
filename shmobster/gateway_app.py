@@ -484,7 +484,7 @@ def read_history(channel, user_id, args):
     `hours`, rendered as the turn's own history is. Trusted users only: the
     gateway's record goes back before someone joined a group, and a newcomer
     does not get to read what was said before they were there."""
-    if not admin_tools.is_trusted(user_id):
+    if not admin_tools.is_trusted(user_id, channel):
         return "not allowed: only a trusted user's request may read the history"
     cid = _CONVERSATIONS.get(channel)
     if not cid:
@@ -1418,7 +1418,7 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
             who = (_name(channel, sender.get("id")) if channel else identity.handle(user))
             who += (" (another agent, on its own account)"
                     if channel and (_member(channel, sender.get("id")) or {}).get("agent") else "")
-            who += " (trusted)" if admin_tools.is_trusted(user) else ""
+            who += " (trusted)" if admin_tools.is_trusted(user, channel) else ""
         if text:
             entries.append(f"[{who}] {text}")
         sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
@@ -1501,7 +1501,7 @@ def _approval(data):
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
     m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user)) or _tool(data):
+    if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
         return None
     retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium))
     return retval

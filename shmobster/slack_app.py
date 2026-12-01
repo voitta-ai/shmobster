@@ -400,7 +400,10 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # displayed -- overwriting it with a refusal both loses the command text and
     # takes the buttons away from the trusted user who could still act on it,
     # while the request itself stays in the queue, surfaced and unreachable.
-    if not admin_tools.is_trusted(ctx["user_id"]):
+    # A skill proposal changes the deployment, so its buttons need deployment-wide
+    # trust; a parked command's need trust in this channel (#519).
+    if not (admin_tools.is_operator(ctx["user_id"]) if action.get("action_id") in admin_tools._QUEUES
+            else admin_tools.is_trusted(ctx["user_id"], channel)):
         admin_tools.refuse_click(action["value"], ctx, action.get("action_id"))
         return
     req_id = action["value"]
@@ -690,7 +693,7 @@ def _turn(event, say, client, logger):
     # own post so a mirror never carries it. Only in a trusted user's turn: an
     # operator notice belongs to an operator, not a client channel, a stranger's
     # DM or a Signal group. Until then it waits in the state file.
-    if admin_tools.is_trusted(asker):
+    if admin_tools.is_operator(asker):
         try:
             for notice in llm.claim_dead_notices():
                 say(thread_ts=thread_ts, **_reply_payload(notice))

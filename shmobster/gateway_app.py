@@ -23,6 +23,7 @@ Approvals are text, and they are not the model's call. A trusted user's whole
 message reading `approve <id>` or `deny <id>` resolves that request here, the
 way a button click does on Slack. Anything else is a turn, in which the model
 can still call approve_command, under the same trusted-user check."""
+import datetime
 import hashlib
 import json
 import logging
@@ -357,10 +358,13 @@ class GatewaySurface(Surface):
     def tools(self, channel):
         # draw_panel/compose_strip only where send_image can carry the result (#486).
         retval = [SEND_IMAGE] + images.tools(policy.resolve(channel)) if _image_root(channel)[0] else []
+        retval = retval + [READ_HISTORY]
         return retval
 
     def call_tool(self, name, args, channel, user_id=None):
-        if name == "send_image":
+        if name == "read_history":
+            retval = read_history(channel, user_id, args)
+        elif name == "send_image":
             retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
         elif name == "draw_panel":
             retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
@@ -421,6 +425,53 @@ _MARK = "\ufffc"
 # after every symlink is resolved, and outside shmobster's own files and the
 # policy's `exclude`. Capped like inbound attachments. The post goes through
 # send(), so a group that is not closed gets no file either.
+
+_READ_HOURS = 168           # read_history: a week back at most
+
+READ_HISTORY = {
+    "type": "function",
+    "function": {
+        "name": "read_history",
+        "description": (
+            "Read this conversation further back than the recent messages you were "
+            "given: every message that addressed you (or that you sent) in the last "
+            "`hours`, labelled by speaker, with a [not shown to me] line where group "
+            "messages that did not address you fell. Their words and senders were never "
+            "kept, so this cannot show what was said to others. Only for a trusted user's "
+            "request."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "hours": {"type": "integer", "minimum": 1, "maximum": _READ_HOURS,
+                          "description": "How far back to read, in hours (24 = the last day)."},
+            },
+            "required": ["hours"],
+        },
+    },
+}
+
+
+def read_history(channel, user_id, args):
+    """The read_history tool: this conversation's recorded history for the last
+    `hours`, rendered as the turn's own history is. Trusted users only: the
+    gateway's record goes back before someone joined a group, and a newcomer
+    does not get to read what was said before they were there."""
+    if not admin_tools.is_trusted(user_id):
+        return "not allowed: only a trusted user's request may read the history"
+    cid = _CONVERSATIONS.get(channel)
+    if not cid:
+        return "no history: I do not know this conversation's gateway id yet"
+    try:
+        hours = max(1, min(_READ_HOURS, int(args.get("hours") or 24)))
+    except (TypeError, ValueError):
+        return "bad hours: give a whole number from 1 to %d" % _READ_HOURS
+    medium = str(channel).partition(":")[0] or "signal"
+    text = _history(cid, None, medium=medium, channel=channel, limit=_HISTORY_ROWS,
+                    since=time.time() - hours * 3600)
+    retval = text or f"nothing recorded in the last {hours} hours"
+    return retval
+
 
 SEND_IMAGE = {
     "type": "function",
@@ -1058,19 +1109,37 @@ def _gaps(path, msgs):
     return retval
 
 
-def _history(conversation_id, current, medium="signal", channel=None):
+def _when(m):
+    """A history row's time as epoch seconds, or None when it has none."""
+    try:
+        retval = datetime.datetime.fromisoformat(str(m.get("time")).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        retval = None
+    return retval
+
+
+def _history(conversation_id, current, medium="signal", channel=None, limit=_HISTORY, since=None):
     """The conversation so far, labelled by speaker, as slack_app does for a
     thread. Best-effort: no history is a turn without context, not a failure.
 
     Group messages that addressed no agent are shown as gaps (`_gap_line`).
     The messages, and their order, come only from the addressed-only history,
     as they always did, so a busy stretch of chatter cannot push them out;
-    `_gaps` only says where gaps fall among them."""
+    `_gaps` only says where gaps fall among them.
+
+    `since` (epoch seconds) keeps only what is at least that recent, for
+    read_history; a row without a time is kept. When the gateway's `limit` rows
+    all fall inside it, older ones may exist, and the result says so."""
     path = f"/v1/conversations/{conversation_id}/history?"
     try:
-        msgs = _call("GET", path + urllib.parse.urlencode({"limit": _HISTORY})).get("messages", [])
+        msgs = _call("GET", path + urllib.parse.urlencode({"limit": limit})).get("messages", [])
     except Exception:  # noqa: BLE001
         return None
+    cut = False
+    if since is not None:
+        kept = [m for m in msgs if (_when(m) is None or _when(m) >= since)]
+        cut = len(msgs) >= limit and len(kept) == len(msgs)
+        msgs = kept
     try:
         before, trailing = _gaps(path, msgs)
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
@@ -1112,6 +1181,9 @@ def _history(conversation_id, current, medium="signal", channel=None):
                                        for p in m.get("parts") or [])
     if trailing:
         entries.append(_gap_line(trailing))
+    if cut:
+        entries.insert(0, f"[the gateway returns at most {limit} messages; older ones in that "
+                          "period may exist and are not shown]")
     retval = "\n".join(entries) or None
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES

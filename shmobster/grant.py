@@ -154,6 +154,14 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # (runs a third-party binary), `alias` (same shape as git's), `codespace` (ssh
 # into a remote machine), and `auth` (changes or prints the credential; `auth
 # status` is already granted on its own terms).
+# gh nouns whose writes `github_write_free` lets through without a card (#505):
+# issues, pull requests, and API calls; policy checks the repo either way.
+_FREE_GH_NOUNS = frozenset(("issue", "pr", "api", "label"))
+# git push options that rewrite or remove history, or push more than a branch.
+_PUSH_UNFREE = frozenset(("-f", "--force", "--force-with-lease", "--force-if-includes",
+                          "-d", "--delete", "--mirror", "--all", "--tags", "--prune",
+                          "--follow-tags", "--repo", "--receive-pack", "--exec", "-o",
+                          "--push-option"))
 _UNATTENDED_GH_NOUNS = frozenset((
     "pr", "issue", "repo", "run", "workflow", "release", "label", "api",
     "browse", "cache", "gist", "project", "org", "ruleset", "search",
@@ -2215,6 +2223,8 @@ class _Walker:
             why = (f"git {sub}: an argument is not a literal" if None in rest
                    else _git_grep_refusal(rest) if sub == "grep" else None)
             retval = (False, why) if why else (True, f"git {sub}: read-only")
+        elif sub == "push" and self._github_write_free():
+            retval = self._free_push(rest, directory)
         elif sub is None:                 # `git -C <dir>` alone: nothing to vouch for
             retval = (False, "git: no subcommand")
         else:
@@ -2302,6 +2312,15 @@ class _Walker:
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
+        elif words and words[0] in _FREE_GH_NOUNS and self._github_write_free():
+            # `github_write_free`: the operator said writes inside
+            # `github_write` need no card. Where they may go is still policy's
+            # call: execute() checks every target against `github_write`.
+            texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
+                retval = (False, "gh --hostname: another host is outside this channel's scope")
+            else:
+                retval = (True, f"gh {words[0]}: a GitHub write this channel's github_write allows")
         elif len(words) >= 2 and words[0] == "auth" and words[1] == _GH_AUTH_READ:
             # Which account is logged in is a read; every other `gh auth`
             # subcommand changes the credential (#236). `--show-token` prints
@@ -2310,6 +2329,47 @@ class _Walker:
             texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
             why = _gh_auth_refusal(texts)
             retval = (False, why) if why else (True, "gh auth status: read-only")
+        return retval
+
+    def _github_write_free(self):
+        """Whether this channel's GitHub writes need no card (#505):
+        `github_write_free` is "all", or "trusted" and the person asking is a
+        trusted user. Never without an explicit `github_write` list, which is
+        what execution checks the target against."""
+        mode = self.policy.get("github_write_free")
+        if not self.policy.get("github_write"):
+            return False
+        retval = mode == "all" or (mode == "trusted" and bool(self.policy.get("_asker_trusted")))
+        return retval
+
+    def _free_push(self, rest, directory):
+        """(ok, reason) for `git push` under github_write_free: a plain push of
+        a branch other than the repository's default. Forcing, deleting,
+        mirroring, tags or every branch at once still park, and so does
+        anything whose destination branch this cannot read."""
+        if None in rest or self._git_globbed:
+            return (False, "git push: an argument is not a literal")
+        bad = next((r for r in rest if r.split("=")[0] in _PUSH_UNFREE or r.startswith(("+", ":"))), None)
+        if bad:
+            return (False, f"git push: {bad.split('=')[0]} needs a card")
+        st = self.probe.state(directory) if directory is not None else None
+        if st is None:
+            return (False, "git push: not a git working tree here")
+        default = st.get("default_branch")
+        if not default:
+            return (False, "git push: cannot tell the default branch")
+        operands = [r for r in rest if not r.startswith("-")]
+        refspecs = operands[1:]
+        if refspecs:
+            targets = [r.split(":", 1)[-1] for r in refspecs]
+        elif st.get("detached"):
+            return (False, "git push: detached HEAD")
+        else:
+            targets = [st.get("branch")]
+        targets = [t.removeprefix("refs/heads/") for t in targets if t]
+        if not targets or any(t in (default, "HEAD") for t in targets):
+            return (False, f"git push: to the default branch ({default}) needs a card")
+        retval = (True, f"git push: {', '.join(targets)}, which this channel's github_write allows")
         return retval
 
     def npm(self, args):

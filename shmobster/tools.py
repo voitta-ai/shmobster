@@ -322,8 +322,11 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     # to stop asking about. The grant layer still has to vouch for the
     # verb, and repo scope, egress and the sandbox are unchanged.
     refused = decision == "deny" and not policy.get("unattended")
+    # The grant layer has no user; github_write_free "trusted" needs to know
+    # whether the person asking is one (#505).
     granted, why = (False, reason) if refused else grant.check(
-        command, policy, channel, thread_ts)
+        command, {**policy, "_asker_trusted": bool(user_id) and user_id in config.TRUSTED_USERS},
+        channel, thread_ts)
     if granted:
         logging.info(
             "run_shell: granted in %s (%s): %s",

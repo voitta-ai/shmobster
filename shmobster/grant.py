@@ -791,6 +791,25 @@ _GH_AUTH_REFUSED_LONG = frozenset(("--show-token",))
 _GH_AUTH_REFUSED_LETTERS = frozenset("t")
 
 
+def _second_namespace(words, texts):
+    """Why a card-free gh write reaches past the one repository policy checks,
+    or None (#507 review): an API call that forks, transfers or generates a
+    repository into another namespace, or a secret or variable set on an
+    organization or user rather than the repository."""
+    if words[0] == "api":
+        endpoint = policy_mod._gh_api_endpoint(["gh"] + [t if t is not None else "\x00" for t in texts]) or ""
+        if re.search(r"/(?:forks|transfer|generate)/?$", endpoint):
+            return "gh api: this endpoint creates or moves a repository elsewhere"
+    if words[0] in ("secret", "variable"):
+        for t in texts:
+            if t is None:
+                return f"gh {words[0]}: an argument is not a literal"
+            if t.startswith(("--org", "--user")) or (len(t) > 1 and t[0] == "-" and t[1] != "-"
+                                                     and t[1] in "ou"):
+                return f"gh {words[0]}: an organization or user {words[0]} reaches past the repository"
+    return None
+
+
 def _gh_auth_refusal(texts):
     """Why this `gh auth status` is not a read, or None."""
     retval = None
@@ -2324,8 +2343,11 @@ class _Walker:
             # card. execute() still checks every target against that list;
             # what is safe to do in a repository is the repository's rules.
             texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            why = _second_namespace(words, texts)
             if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
+            elif why:
+                retval = (False, why)
             else:
                 retval = (True, f"gh {words[0]}: a GitHub write; github_write decides where")
         elif len(words) >= 2 and words[0] == "auth" and words[1] == _GH_AUTH_READ:

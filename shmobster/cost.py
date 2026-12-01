@@ -21,8 +21,6 @@ one, and two channels talking at once cannot pour into each other's total.
 import logging
 import threading
 
-from . import config
-
 _local = threading.local()
 
 
@@ -80,16 +78,30 @@ def note(resp, vendor=None):
 
 
 def image_price(model, usage):
-    """An image call's cost from its token usage and `images.prices[model]`
-    (#496), or None when either is missing: the Images API reports tokens, not
-    a price."""
-    rates = (config.IMAGES.get("prices") or {}).get(model) if model else None
+    """An image call's cost from its token usage and LiteLLM's price list (#496),
+    the list turn prices already come from; None when the model is not in it
+    or the usage is missing. The Images API reports tokens, not a price.
+
+    Input is split into text and image tokens when the usage says how; when it
+    does not, all of it is priced at the image rate, the higher one."""
     retval = None
-    if isinstance(rates, dict) and isinstance(usage, dict):
-        tin, tout = usage.get("input_tokens"), usage.get("output_tokens")
-        pin, pout = rates.get("input_per_mtok"), rates.get("output_per_mtok")
-        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (tin, tout, pin, pout)):
-            retval = round((tin * pin + tout * pout) / 1_000_000, 6)
+    try:
+        import litellm
+        rates = litellm.model_cost.get(model) or {}
+    except Exception:  # noqa: BLE001 -- no price list is no price, not a failed draw
+        rates = {}
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if isinstance(usage, dict) and num(usage.get("input_tokens")) and num(usage.get("output_tokens")):
+        img_in = rates.get("input_cost_per_image_token") or rates.get("input_cost_per_token")
+        txt_in = rates.get("input_cost_per_token") or img_in
+        out = rates.get("output_cost_per_image_token") or rates.get("output_cost_per_token")
+        details = usage.get("input_tokens_details") or {}
+        if num(img_in) and num(out):
+            if num(details.get("text_tokens")) and num(details.get("image_tokens")):
+                cost_in = details["text_tokens"] * txt_in + details["image_tokens"] * img_in
+            else:
+                cost_in = usage["input_tokens"] * img_in
+            retval = round(cost_in + usage["output_tokens"] * out, 6)
     return retval
 
 

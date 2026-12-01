@@ -11,11 +11,12 @@ against today's total and is refused when that would pass the cap, so no
 request leaves that could overshoot it. When the call returns, the reservation
 is settled to what the call reported costing. A model call reserves
 `spend.model_call_reserve_usd` from shmobster-config.json; an image reserves its
-model's `worst_case_usd` from `images.prices`.
+model's `images.prices.<model>.worst_case_usd`, and is priced from LiteLLM's
+price list when it returns.
 
 **Unknown cost counts at the worst case, never 0** (cost.py). A call that
 reports no price -- the codex subscription rung, a model missing from LiteLLM's
-cost map, an image model with no rates -- settles at what it reserved. A call
+cost map -- settles at what it reserved. A call
 whose worst case is not configured cannot be reserved, so a capped channel
 refuses it rather than guess.
 

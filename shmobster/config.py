@@ -472,8 +472,7 @@ _positive_usd("spend.model_call_reserve_usd", SPEND.get("model_call_reserve_usd"
 for _model, _rates in (IMAGES.get("prices") or {}).items():
     if not isinstance(_rates, dict):
         raise SystemExit(f"config images.prices.{_model} must be an object")
-    for _k in ("input_per_mtok", "output_per_mtok", "worst_case_usd"):
-        _positive_usd(f"images.prices.{_model}.{_k}", _rates.get(_k))
+    _positive_usd(f"images.prices.{_model}.worst_case_usd", _rates.get("worst_case_usd"))
 if WARN_TOOL_STEPS >= MAX_TOOL_STEPS:
     raise SystemExit(
         f"config warn_tool_steps ({WARN_TOOL_STEPS}) must be < "

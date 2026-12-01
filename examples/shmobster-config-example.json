@@ -90,15 +90,13 @@
     "api_key": "${OPENAI_API_KEY}",
     "prices": {
       "gpt-image-2": {
-        "_comment": "Dollars per million tokens, and the most one image can cost (#496). Placeholders: take the rates from the vendor's pricing page. A channel with max_usd_per_day refuses to draw with a model that has no worst_case_usd here.",
-        "input_per_mtok": 10,
-        "output_per_mtok": 40,
-        "worst_case_usd": 0.4
+        "_comment": "The most one image can cost, reserved against a channel's max_usd_per_day before a draw (#496). The price itself comes from LiteLLM's price list. A channel with a cap refuses to draw with a model that has no worst_case_usd here.",
+        "worst_case_usd": 0.3
       }
     }
   },
   "spend": {
     "_comment": "What one model call reserves against a channel's max_usd_per_day before it is made (#496); an unpriced call settles at this. Required for a channel with a cap to get any answer.",
-    "model_call_reserve_usd": 0.5
+    "model_call_reserve_usd": 0.25
   }
 }

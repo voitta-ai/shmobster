@@ -1697,40 +1697,56 @@ def _begin(mid, started, folded=()):
         state.put(_STARTED, list(started))
 
 
-_FINISHED = "gateway_finished"  # message ids whose turn ran to its end, kept across restarts
+_RUNNING = "gateway_running"    # turn ids begun under this format and not yet finished
 _INTERRUPTED = ("I was restarted while working on this and did not finish it, so "
                 "nothing more is coming from that attempt. Ask again if you still need it.")
+_NOTICE_TRIES = 5
+
+
+def _running(update=None):
+    """The saved set of turns in progress; with `update(set)`, change it."""
+    if update is None:
+        return set(state.get(_RUNNING) or [])
+    def fn(cur):
+        cur = set(cur or [])
+        update(cur)
+        return sorted(cur)[-_STARTED_MAX:]
+    try:
+        state.update(_RUNNING, fn, [])
+    except Exception:  # noqa: BLE001 -- costs only the interrupted notice
+        logging.warning("gateway: could not update the running-turn record", exc_info=True)
+    return None
 
 
 def _finish(mid):
-    """Record that a turn ran to its end (#511), so a restart can tell a
-    message it answered from one it was cut off on."""
-    def add(done):
-        done = list(done or [])
-        done.append(mid)
-        del done[:-_STARTED_MAX]
-        return done
-    try:
-        state.update(_FINISHED, add, [])
-    except Exception:  # noqa: BLE001 -- costs only the interrupted notice
-        logging.warning("gateway: could not record a finished turn", exc_info=True)
+    """A turn ran to its end (#511): no longer in progress."""
+    _running(lambda cur: cur.discard(mid))
     logging.info("gateway: turn finished for %s", mid)
 
 
-def _interrupted(data, mid):
-    """A message whose turn began before a restart and never finished: the turn
-    is not run again (it may have acted), but the person hears that it was cut
-    off instead of silence (#511)."""
-    try:
-        channel = channel_of(data)
-        send(channel, _INTERRUPTED, reply_to=mid, key=f"interrupted:{mid}")
-        logging.warning("gateway: told %s that the turn for %s was cut off by a restart", channel, mid)
-    finally:
-        _finish(mid)
+def _interrupted(data, reply_mid, turn_id):
+    """A turn that was in progress when the process stopped: not rerun (it may
+    have acted), but the person hears it was cut off instead of silence
+    (#511). Retried while the gateway answers `retry`; only a terminal
+    outcome clears it. Records from before this format carry no running
+    marker and are left to the old silent skip."""
+    channel = channel_of(data)
+    outcome = None
+    for attempt in range(_NOTICE_TRIES):
+        outcome = send(channel, _INTERRUPTED, reply_to=reply_mid, key=f"interrupted:{turn_id}")
+        if outcome != "retry":
+            break
+        time.sleep(5 * (attempt + 1))
+    if outcome == "ok":
+        logging.warning("gateway: told %s that turn %s was cut off by a restart", channel, turn_id)
+    else:
+        logging.warning("gateway: could not tell %s that turn %s was cut off (%s)", channel, turn_id, outcome)
+    _finish(turn_id)
 
 
 def _run(fn, mid, started, *args):
     _begin(mid, started)
+    _running(lambda cur: cur.add(mid))
     logging.info("gateway: turn started for %s", mid)
     try:
         _guarded(fn, *args)
@@ -1839,6 +1855,7 @@ def _run_turn(mid, started):
             edit = data.get("edit_event")
             # The turn and the edits it absorbed are recorded in one write
             _begin(edit or mid, started, folded)
+            _running(lambda cur: cur.add(edit or mid))
             logging.info("gateway: turn started for %s", edit or mid)
             try:
                 _guarded(_guard, _turn if edit else _owned_turn, data, data)
@@ -1879,6 +1896,11 @@ def _edited(e, started):
     """Handle a `message.edited` event; the future its ack waits on, or None."""
     data, eid = e["data"], e.get("id")
     mid = data.get("message_id")
+    if isinstance(mid, str) and isinstance(eid, str) and eid in started and eid in _running() \
+            and _first_time(eid):
+        # An edit follow-up cut off by a restart (#511 review): the notice
+        # quotes the message it answered.
+        return _approvals_pool.submit(_guarded, _interrupted, data, mid, eid)
     if not (isinstance(mid, str) and isinstance(eid, str)) or eid in started or not _first_time(eid):
         return None
     medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"   # source is /gateway/<medium>
@@ -1989,9 +2011,8 @@ def _loop():
                     else:
                         fut = _submit_turn(mid, started, data)
                 elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
-                        and mid in started and mid not in set(state.get(_FINISHED) or [])
-                        and _first_time(mid)):
-                    fut = _approvals_pool.submit(_guarded, _interrupted, data, mid)
+                        and mid in started and mid in _running() and _first_time(mid)):
+                    fut = _approvals_pool.submit(_guarded, _interrupted, data, mid, mid)
                 elif e.get("type") == "ai.voitta.message.edited.v1":
                     fut = _edited(e, started)
                 if isinstance(e.get("id"), str):

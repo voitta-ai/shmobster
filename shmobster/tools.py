@@ -308,11 +308,12 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         logging.info("run_shell: operator-only (%s): %s",
                      repr(redact.scrub(impossible)), repr(redact.scrub(command)))
         retval = (
-            f"BLOCKED, no card: {impossible}: {command}\n"
+            f"BLOCKED, no card, nothing ran: {impossible}\n"
             "Do not retry it, move its target or probe with other commands: the "
             "refusal does not depend on the path. Tell the person who asked that "
-            "an operator has to run it, and give the exact command to run. Once "
-            "it exists you can work inside it."
+            "an operator has to run that git command -- only that one, with the "
+            "directory it runs in, not the rest of what you sent. Once it exists "
+            "you can work inside it."
         )
         return retval
     decision, reason = yolt_gate.classify(command, cwd=policy_mod.cwd_for(policy))

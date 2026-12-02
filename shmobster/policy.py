@@ -1247,14 +1247,19 @@ def operator_only(command):
         verb = next((t for t in rest if not t.startswith("-")), None)
         # What the profile does not freeze stays with the card: a bare
         # repository is `x.git`, not `.git`, and a dry-run prune writes nothing.
-        if sub in ("init", "clone") and {"--bare", "--mirror"} & set(rest):
+        # git honours the last of `--bare`/`--no-bare`, so `--bare --no-bare`
+        # makes a `.git` after all (#523 review).
+        bare = [t for t in rest if t in ("--bare", "--no-bare", "--mirror")]
+        if sub in ("init", "clone") and bare and bare[-1] != "--no-bare":
             continue
         if verb == "prune" and {"-n", "--dry-run"} & set(rest):
             continue
         if verbs is None or verb in verbs:
-            name = f"git {sub}" + (f" {verb}" if verbs else "")
-            return (f"{name} writes git metadata the sandbox freezes in every channel, "
-                    f"so it fails approved or not; an operator runs it")
+            # The segment, not the whole command: the reply asks for this to be
+            # handed to an operator, and the rest of a compound command must not
+            # ride along to a human who runs it unchecked (#523 review).
+            return (f"`{shlex.join(seg)}` writes git metadata the sandbox freezes in "
+                    f"every channel, so it fails approved or not; an operator runs it")
     return None
 
 

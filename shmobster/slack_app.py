@@ -423,6 +423,12 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # and nothing is posted -- the card is rewritten without the command, and
     # that is all. Checked before trust, so even a refusal says nothing there.
     why = slack_privacy.closed(client, channel)
+    if why == [slack_privacy.UNREADABLE]:
+        # Not known to be open, only unread -- a timeout or a rate limit. The
+        # click does nothing and the card keeps its buttons for another press;
+        # withdrawing here would destroy a valid request on a blip (#525 review).
+        logging.warning("slack: ignored a click on [%s] in %s: privacy unreadable", action["value"], channel)
+        return
     if why is not None:
         req_id = action["value"]
         logging.warning("slack: withdrew [%s] on a click in %s: %s", req_id, channel, "; ".join(why))

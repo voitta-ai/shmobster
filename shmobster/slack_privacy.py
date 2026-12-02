@@ -18,6 +18,10 @@ import time
 from . import config
 
 _REFUSE_EVERY = 3600
+# The reason given when Slack would not say. Refused like an open channel, but
+# a caller that would otherwise destroy something -- a click withdrawing its
+# card for good -- can tell "unknown" from "open" and leave it for a retry.
+UNREADABLE = "I could not check whether it is private"
 
 _LOCK = threading.Lock()
 _REFUSED = {}      # channel -> when the refusal was last said there
@@ -32,7 +36,7 @@ def _read(client, channel):
         err = getattr(exc, "response", {})
         err = err.get("error", "") if hasattr(err, "get") else ""
         logging.warning("slack: cannot read whether %s is private (%s)", channel, err or type(exc).__name__)
-        return ["I could not check whether it is private"]
+        return [UNREADABLE]
     if info.get("is_im"):
         return None
     reasons = []

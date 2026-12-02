@@ -322,7 +322,8 @@ Every bot scope the loop actually uses, all granted by
 | `message.im` event | receive direct messages, which are answered without a mention (#23) |
 | `reactions:write` | the `:eyes:` "on it" ack, and the end-of-turn mark that replaces it (#475) |
 | `files:read` | download image and text attachments on a mention (#68) |
-| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes |
+| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes; and read whether a channel is private before serving it (`conversations.info`, #524) |
+| `mpim:read` | the same privacy read for a group DM; without it a group DM is refused |
 
 One the manifest deliberately leaves out:
 
@@ -1214,8 +1215,9 @@ Upgrade the gateway first, then shmobster.
 - **Closed groups only.** shmobster serves a Signal group only while the gateway
   reports it closed: no group link, and only admins can add members. An open
   group, or one whose members cannot be checked, is refused, with a line in the
-  group at most once an hour saying why and how to close it. This is a fixed
-  rule, not a setting (CLAUDE.md). In the gateway, give such a group
+  group at most once an hour saying why and how to close it. The operator can
+  serve a specific open group anyway by listing `signal:<label>` in
+  `allow_open_channels` (see **Trust model**); nothing else turns it off. In the gateway, give such a group
   `admit: members` so every member's message gets through, as a private Slack
   channel's do. To close a group, a group admin, in the Signal app, opens the
   group's settings and:
@@ -1379,7 +1381,31 @@ answer useful. One channel's report never mentions another's.
 ### Trust model
 
 Assumes **private channels and trusted invitees -- no bad actors.** The agent
-responds to any @mention in any channel it's in (invite = permission to talk).
+responds to any @mention in any private channel it's in (invite = permission to
+talk).
+
+**Private conversations only (#524).** shmobster refuses a conversation anyone
+can walk into: a public Slack channel, a Slack Connect channel (shared with
+another organization, or waiting on that share -- the other side's admins decide
+who joins), and an open Signal group (see **Signal**). It also refuses one whose
+privacy it cannot read, and says why there at most once an hour. DMs pass. A
+refused channel gets no turns, no upgrade announcement, no mirror and no post
+from the agent's Slack tools; a task whose channel is opened mid-approval stops
+at the approval.
+
+The operator may serve specific open conversations anyway, by id, in the config
+file:
+
+```json
+"allow_open_channels": ["C0123456789", "signal:team-room"]
+```
+
+Absent means none. It is **file-only**, like `trusted_users`: a top-level config
+key, not a channel policy, so `set_policy` cannot write it and the agent cannot
+grant it; it takes effect at the next restart. Listing a channel accepts that
+everyone who can join it is an invitee in the sense above, with that channel's
+policy and credentials.
+
 Two tiers:
 
 - **Any invited user** -- the agent responds and acts, bounded by the channel's

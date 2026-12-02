@@ -475,6 +475,8 @@ config._positive_int("x", 5)  # valid -> no raise
 
 # 8) slack-read tools (#28): permalink ts parse + routing + no-client graceful
 class _FakeSlack:
+    def conversations_info(self, channel):  # private: the #524 check passes
+        return {"channel": {"id": channel, "is_private": True}}
     def __init__(self):
         self.last = None
 
@@ -596,6 +598,8 @@ _posted = {}
 
 
 class _FakePost:
+    def conversations_info(self, channel):  # private: the #524 check passes
+        return {"channel": {"id": channel, "is_private": True}}
     def chat_postMessage(self, channel, text, thread_ts=None, blocks=None):
         _posted["text"] = text
         _posted["blocks"] = blocks
@@ -854,6 +858,8 @@ assert "still parked" not in _posted["text"], _posted
 # is swallowed, so counting the attempt would leave the trusted users never
 # told and every retry suppressed as already-told.
 class _FailingPost:
+    def conversations_info(self, channel):  # private: the #524 check passes
+        return {"channel": {"id": channel, "is_private": True}}
     def chat_postMessage(self, channel, text, thread_ts=None, blocks=None):
         raise RuntimeError("slack is down")
 
@@ -1781,6 +1787,8 @@ assert "open_skill_pr" in _blocks and "decline_skill" in _blocks and "<@UT>" in 
 assert admin_tools.dispatch("propose_skill", {"request_id": _key}, _l_ctx).startswith("REFUSED")
 _alerts = []
 class _AlertClient:
+    def conversations_info(self, channel):  # private: the #524 check passes
+        return {"channel": {"id": channel, "is_private": True}}
     def chat_postMessage(self, **kw):
         _alerts.append(kw)
 admin_tools.refuse_click(_key, {**_l_ctx, "surface": SlackSurface(_AlertClient())}, "open_skill_pr")
@@ -3993,6 +4001,8 @@ for _k in approvals.ids("C_215L"):
 _r215f = approvals.add("echo spam_probe", "C_215S", "unknown")
 _posts = []
 class _CountPost:
+    def conversations_info(self, channel):  # private: the #524 check passes
+        return {"channel": {"id": channel, "is_private": True}}
     def chat_postMessage(self, channel, text, thread_ts=None, blocks=None):
         _posts.append(blocks)
         return {"ok": True, "ts": "1"}

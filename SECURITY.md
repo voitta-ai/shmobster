@@ -32,8 +32,12 @@ command past it is the most useful thing you can send:
 ## What is not
 
 The trust model, stated in the README, assumes **private channels and trusted
-invitees**. Reports that reduce to "a person who was invited to the channel can
-use the agent" are working as designed. So are:
+invitees**, and shmobster enforces the first half: it refuses public and Slack
+Connect channels and open Signal groups unless the operator lists one in
+`allow_open_channels` (#524). Reports that reduce to "a person who was invited
+to the channel can use the agent" are working as designed, and so is "anyone who
+can join a channel the operator listed in `allow_open_channels` can use the
+agent". So are:
 
 - `cwd` not being a sandbox by itself (it is not; the seatbelt is).
 - `github_repos` and `aws_profile` being best-effort text guards, which the

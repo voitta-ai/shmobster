@@ -17,12 +17,9 @@ import time
 
 from . import config
 
-_TTL = 60          # a channel turned public is refused within a minute
-_FAIL_TTL = 5      # a failed read is retried soon, so a blip is not an hour of silence
 _REFUSE_EVERY = 3600
 
 _LOCK = threading.Lock()
-_CACHE = {}        # channel -> (checked at, reasons or None)
 _REFUSED = {}      # channel -> when the refusal was last said there
 
 
@@ -35,35 +32,28 @@ def _read(client, channel):
         err = getattr(exc, "response", {})
         err = err.get("error", "") if hasattr(err, "get") else ""
         logging.warning("slack: cannot read whether %s is private (%s)", channel, err or type(exc).__name__)
-        return ["I could not check whether it is private"], False
+        return ["I could not check whether it is private"]
     if info.get("is_im"):
-        return None, True
+        return None
     reasons = []
     if not info.get("is_private"):
         reasons.append("it is a public channel")
     if info.get("is_ext_shared") or info.get("is_pending_ext_shared"):
         reasons.append("it is shared with another organization (Slack Connect)")
-    return (reasons or None), True
+    return reasons or None
 
 
-def closed(client, channel, fresh=False):
+def closed(client, channel):
     """None when `channel` may be served, else the reasons it may not.
 
-    `fresh` reads Slack whatever the cache holds: admitting a turn and
-    delivering its result do (#525 review), as Signal's `_guard` reads members
-    fresh, so a channel opened a moment ago is not served on a minute-old
-    "private". The cache is for the paths that fan out (announce, mirror)."""
+    Read from Slack every time, never cached (#525 review): every caller is
+    about to admit a turn or post something, and a cached "private" let a
+    channel opened a moment ago get either. One conversations.info per post is
+    far inside its rate limit at a chat agent's volume."""
     if not channel or str(channel).startswith("D") or channel in config.ALLOW_OPEN_CHANNELS:
         return None
-    now = time.time()
-    with _LOCK:
-        hit = _CACHE.get(channel)
-    if not fresh and hit and now - hit[0] < (_TTL if hit[2] else _FAIL_TTL):
-        return hit[1]
-    why, ok = _read(client, channel)
-    with _LOCK:
-        _CACHE[channel] = (now, why, ok)
-    return why
+    retval = _read(client, channel)
+    return retval
 
 
 def refusal_due(channel):

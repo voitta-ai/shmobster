@@ -342,7 +342,7 @@ def _deliverable(client, channel, thread_ts):
     opened while the turn ran gets nothing: its parked requests are withdrawn
     unrun and its skill proposals dropped, since nobody can be shown their
     cards, and a request no human can see holds the thread's resume forever."""
-    why = slack_privacy.closed(client, channel, fresh=True)
+    why = slack_privacy.closed(client, channel)
     if why is None:
         return True
     logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
@@ -520,6 +520,14 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         blocks.insert(0, {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {result[len(learning.RETRY):].strip()[:2800]}"}})
     else:
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"```{result[:2900]}```"}}]
+    # The command ran -- that was the approver's call -- but its output is not
+    # written into a channel that has opened since the card went up (#525
+    # review). The resume below stops on the same check.
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        logging.warning("slack: withheld the output of [%s] from %s: %s", req_id, channel, "; ".join(why))
+        result = f"[{req_id}] resolved; its output is withheld because this channel is no longer private."
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": result}}]
     try:
         client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
     except Exception:
@@ -677,7 +685,7 @@ def _turn(event, say, client, logger):
     # Private conversations only (#524), checked before anything is read or
     # acked: a public or Slack Connect channel gets one line an hour saying
     # why, and nothing else -- no reaction, no thread read, no turn.
-    why = slack_privacy.closed(client, channel, fresh=True)
+    why = slack_privacy.closed(client, channel)
     if why is not None:
         logging.warning("slack: not serving %s: %s", channel, "; ".join(why))
         if slack_privacy.refusal_due(channel):

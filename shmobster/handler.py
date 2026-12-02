@@ -159,10 +159,11 @@ def resume(req_id, approved, command, result, thread_context=None, channel=None,
         logging.info("resume: [%s] resolved, but this thread is not ready to continue "
                      "(still parked, or already resuming)", req_id)
         return None
+    resolvers = {user_id} | (approvals.take_resolvers(channel, thread_ts) if channel is not None else set())
     try:
         retval = _resume_turn(req_id, approved, command, result, thread_context,
                               channel, thread_ts, user_id, surface, requester,
-                              attachments, attachment_notes)
+                              attachments, attachment_notes, resolvers)
     finally:
         if channel is not None:
             approvals.end_resume(channel, thread_ts)
@@ -178,7 +179,7 @@ def _who(channel, user_id, surface):
 
 def _resume_turn(req_id, approved, command, result, thread_context, channel,
                  thread_ts, user_id, surface, requester=None,
-                 attachments=None, attachment_notes=None):
+                 attachments=None, attachment_notes=None, resolvers=None):
     # Scrubbed here as well as upstream: a command line carries credentials
     # routinely, and this text becomes a turn, a trajectory record and whatever
     # the model quotes back (#72, and the same rule approvals follows).
@@ -209,23 +210,28 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # The turn is answered to whoever ASKED, not to whoever approved (#262):
     # the approver is named in the text above, and a task a designer started
     # must not come back written for an operator because an operator clicked.
+    # Every approver feeding this turn still caps what it may do (#519): a
+    # channel delegate resolving one of an operator's cards must not hand the
+    # continuation the operator's deployment-wide tools.
     retval = handle(text, thread_context=thread_context, channel=channel,
                     thread_ts=thread_ts, user_id=requester or user_id,
-                    surface=surface, attachments=attachments)
+                    surface=surface, attachments=attachments,
+                    resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
 
 
-def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None):
+def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
+           resumed_by=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
-        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments)
+        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by)
     finally:
         spend.end()
     return retval
 
 
-def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments):
+def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -326,6 +332,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 "Answer in plain language: what happened, what it means for "
                 "their work, what happens next. No command lines, no request "
                 "ids they cannot act on, no jargon they did not use first."
+                + (" They are trusted in this conversation, so they can approve "
+                   "or deny its parked commands themselves."
+                   if config.is_trusted(user_id, channel) else "")
             )
     if _ident:
         system = " ".join(_ident) + "\n\n" + system
@@ -428,7 +437,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     args = {}
                 name = call.function.name
                 if name in admin_tools.NAMES:
-                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
+                    ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
+                           "resumed_by": resumed_by}
                     result = admin_tools.dispatch(name, args, ctx)
                     # An admin tool (set_policy) may have just changed this channel's
                     # policy; re-resolve so the rest of THIS turn's tool calls see the

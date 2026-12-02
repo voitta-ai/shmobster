@@ -400,7 +400,10 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # displayed -- overwriting it with a refusal both loses the command text and
     # takes the buttons away from the trusted user who could still act on it,
     # while the request itself stays in the queue, surfaced and unreachable.
-    if not admin_tools.is_trusted(ctx["user_id"]):
+    # A skill proposal changes the deployment, so its buttons need deployment-wide
+    # trust; a parked command's need trust in this channel (#519).
+    if not (admin_tools.is_operator(ctx["user_id"]) if action.get("action_id") in admin_tools._QUEUES
+            else admin_tools.is_trusted(ctx["user_id"], channel)):
         admin_tools.refuse_click(action["value"], ctx, action.get("action_id"))
         return
     req_id = action["value"]
@@ -408,7 +411,8 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # land on two Bolt threads, and the loser -- whose pop finds nothing --
     # would otherwise overwrite the winner's output with "no pending request"
     # for a command that did run. Hiding the buttons does not prevent that.
-    req = queue.acquire(req_id, channel)
+    req = (queue.acquire(req_id, channel, by=ctx["user_id"]) if queue is approvals
+           else queue.acquire(req_id, channel))
     if req is None:
         # Two reasons acquire can fail, and they deserve different answers. If
         # another delivery of this press has it in flight, that thread will
@@ -478,7 +482,15 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         # what it was handed, never look it up again by id -- the id path
         # would find nothing (we hold it) and report "no pending request"
         # for a command that is about to run.
-        result = redact.scrub(run(req_id, req, ctx))
+        # A raise here must still reach the resume below (#520 review): the
+        # request is consumed, and another card's outcome may be deferred
+        # behind this one, waiting on it.
+        try:
+            result = redact.scrub(run(req_id, req, ctx))
+        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+            logging.exception("approval runner failed for %s", req_id)
+            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                      "whether it took effect is unknown. Do not retry it automatically.")
     finally:
         queue.release(req_id)
     if result.startswith(learning.RETRY) and queue is proposals:
@@ -494,7 +506,14 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
     except Exception:
         logging.exception("could not update approval message")
-        client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+        # Not allowed to raise (#520 review): the request is consumed and its
+        # hold released, so the resume below is the only thing left to carry
+        # the thread on -- including another card's outcome deferred behind
+        # this one.
+        try:
+            client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+        except Exception:
+            logging.exception("could not post the approval result either")
     # The receipt becomes a verdict: :eyes: meant "heard you", and it has to
     # stop meaning that once the answer is on the card. Denial is not failure,
     # so it gets its own mark rather than the one that reads as an error.
@@ -690,7 +709,7 @@ def _turn(event, say, client, logger):
     # own post so a mirror never carries it. Only in a trusted user's turn: an
     # operator notice belongs to an operator, not a client channel, a stranger's
     # DM or a Signal group. Until then it waits in the state file.
-    if admin_tools.is_trusted(asker):
+    if admin_tools.is_operator(asker):
         try:
             for notice in llm.claim_dead_notices():
                 say(thread_ts=thread_ts, **_reply_payload(notice))

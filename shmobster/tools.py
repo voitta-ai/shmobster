@@ -295,7 +295,7 @@ def _trusted_tags(channel=None):
     message (#256). Built here from config rather than imported from
     admin_tools, which imports this module -- one helper is not worth a cycle."""
     retval = (" ".join(identity.mention(u, channel)
-                       for u in identity.same_medium(config.TRUSTED_USERS, channel))
+                       for u in identity.same_medium(config.trusted_in(channel), channel))
               or "the trusted users")
     return retval
 
@@ -325,7 +325,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     # The grant layer has no user; github_write_free "trusted" needs to know
     # whether the person asking is one (#505).
     granted, why = (False, reason) if refused else grant.check(
-        command, {**policy, "_asker_trusted": bool(user_id) and user_id in config.TRUSTED_USERS},
+        command, {**policy, "_asker_trusted": config.is_trusted(user_id, channel)},
         channel, thread_ts)
     if granted:
         logging.info(
@@ -385,7 +385,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         f"your own tools to people. "
         + ("The person who asked is a trusted user and can approve it "
            "themselves; do not tag them again.\n"
-           if user_id and user_id in config.TRUSTED_USERS else
+           if config.is_trusted(user_id, channel) else
            f"Tag {_trusted_tags(channel)} on this line, and only there.\n")
         + "Nobody should need a follow-up question to act. Do not retry the "
         "command. End your turn now: once it is approved and runs, you are "
@@ -670,7 +670,7 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
     key = approvals.canonical(request_id)
     replaced = approvals.canonical(replaced_by) if replaced_by else ""
     why = f"withdrawn by the agent, replaced by [{replaced}]" if replaced else "withdrawn by the agent"
-    trusted = bool(user_id) and user_id in config.TRUSTED_USERS
+    trusted = config.is_trusted(user_id, channel)
     if not trusted and not user_id:
         retval = "no user in this turn, so there is nobody a withdrawal could be for."
         return retval

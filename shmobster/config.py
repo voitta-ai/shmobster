@@ -362,6 +362,28 @@ TRAJECTORY_DAYS = _learning.get("trajectory_days", 14)
 # Trusted users (Slack user IDs) who may change my restrictions via chat (#36).
 TRUSTED_USERS = set(_cfg.get("trusted_users", []))
 
+# Users trusted in one conversation only (#519): {channel id: [user id, ...]}.
+# File-only like trusted_users, and kept out of the channel policies on
+# purpose -- set_policy writes those, and trust granted from chat is the
+# escalation the file-only rule exists to prevent. A channel-trusted user may
+# approve and deny that conversation's cards and use its trust-gated tools;
+# the deployment-wide powers (set_policy, skills, operator voice and notices)
+# stay with TRUSTED_USERS.
+CHANNEL_TRUSTED_USERS = {c: set(us) for c, us in _cfg.get("channel_trusted_users", {}).items()}
+
+
+def trusted_in(channel):
+    """Everyone trusted in `channel`: the deployment-wide list plus that
+    conversation's own. No channel means the global list only (fail closed)."""
+    retval = (TRUSTED_USERS | CHANNEL_TRUSTED_USERS.get(channel, set())) if channel else set(TRUSTED_USERS)
+    return retval
+
+
+def is_trusted(user_id, channel):
+    """Whether `user_id` is trusted in `channel`, globally or there only."""
+    retval = bool(user_id) and user_id in trusted_in(channel)
+    return retval
+
 
 def reload_policies():
     """Re-read the policy source into the module globals so a set_channel_policy

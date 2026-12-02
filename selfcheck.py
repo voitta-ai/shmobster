@@ -374,6 +374,10 @@ try:
     # correctly holds its thread, so the setup has to match the real order.
     approvals.acquire(_req_id, "C_AUD")
     approvals.finish(_req_id)
+    approvals.release(_req_id)
+    # Released before the resume, as every surface's finally does: a request
+    # still resolving holds the thread's resume (#520 review).
+    approvals.release(_req_id)
     handler.resume(_req_id, True, "rm -rf build", "(exit 0, no output)",
                    channel="C_AUD", thread_ts="1.0", user_id="UOPERATOR",
                    requester=_requester)
@@ -4021,6 +4025,7 @@ assert "REDACTED" in str(_posted["blocks"]), _posted["blocks"]
 # inherited the id -- which is why the absent branch exists at all.
 approvals.acquire(_r215g, "C_215K")
 approvals.finish(_r215g)
+approvals.release(_r215g)
 _posted.clear()
 admin_tools.refuse_click(_r215g, {"user_id": "U_STRANGER_215h", "channel": "C_215K",
                                   "surface": SlackSurface(_FakePost())}, "approve_command")
@@ -4893,9 +4898,11 @@ _b59 = approvals.add("echo b", _ch59, "mutating", thread_ts="1.1")
 assert approvals.pending_in(_ch59, "1.1") == 2, "the unsurfaced card must count"
 approvals.acquire(_a59, _ch59)
 approvals.finish(_a59)
+approvals.release(_a59)
 assert not approvals.begin_resume(_ch59, "1.1"), "must not resume while B waits"
 approvals.acquire(_b59, _ch59)
 approvals.finish(_b59)
+approvals.release(_b59)
 assert approvals.begin_resume(_ch59, "1.1"), "resumes on the last resolution"
 approvals.end_resume(_ch59, "1.1")
 
@@ -4923,9 +4930,11 @@ assert approvals.pending_in(_ch59, "1.1") == 2
 assert approvals.pending_in(_ch59, "2.2") == 1, "it blocks the other thread too"
 approvals.acquire(_e59, _ch59)
 approvals.finish(_e59)
+approvals.release(_e59)
 assert not approvals.begin_resume(_ch59, "1.1"), "held by the unattributed card"
 approvals.acquire(_n59, _ch59)
 approvals.finish(_n59)
+approvals.release(_n59)
 assert approvals.begin_resume(_ch59, "1.1")
 approvals.end_resume(_ch59, "1.1")
 # ...and it does not leak across channels

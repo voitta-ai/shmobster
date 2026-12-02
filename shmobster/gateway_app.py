@@ -484,7 +484,7 @@ def read_history(channel, user_id, args):
     `hours`, rendered as the turn's own history is. Trusted users only: the
     gateway's record goes back before someone joined a group, and a newcomer
     does not get to read what was said before they were there."""
-    if not admin_tools.is_trusted(user_id):
+    if not admin_tools.is_trusted(user_id, channel):
         return "not allowed: only a trusted user's request may read the history"
     cid = _CONVERSATIONS.get(channel)
     if not cid:
@@ -1418,7 +1418,7 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
             who = (_name(channel, sender.get("id")) if channel else identity.handle(user))
             who += (" (another agent, on its own account)"
                     if channel and (_member(channel, sender.get("id")) or {}).get("agent") else "")
-            who += " (trusted)" if admin_tools.is_trusted(user) else ""
+            who += " (trusted)" if admin_tools.is_trusted(user, channel) else ""
         if text:
             entries.append(f"[{who}] {text}")
         sent_files = sent_files or any(p.get("type") == "file" and not p.get("transcript")
@@ -1501,7 +1501,7 @@ def _approval(data):
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
     m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user)) or _tool(data):
+    if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
         return None
     retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium))
     return retval
@@ -1571,7 +1571,7 @@ def _turn(data):
 def _resolve_text(approved, req_id, channel, user, surface):
     """`approve <id>` / `deny <id>` from a trusted user: what a click is on Slack."""
     req_id = approvals.canonical(req_id)
-    req = approvals.acquire(req_id, channel)
+    req = approvals.acquire(req_id, channel, by=user)
     if req is None:
         if approvals.status(req_id, channel)[0] != "held":   # held: another surface reports it
             send(channel, f"[{req_id}] is not pending here: it was already acted on, it is from "
@@ -1580,7 +1580,15 @@ def _resolve_text(approved, req_id, channel, user, surface):
     ctx = {"user_id": user, "channel": channel, "thread_ts": _THREAD, "surface": surface}
     try:
         run = admin_tools.run_approved if approved else admin_tools.run_denied
-        result = redact.scrub(run(req_id, req, ctx))
+        # A raise here must still reach the resume below (#520 review): the
+        # request is consumed, and another card's outcome may be deferred
+        # behind this one, waiting on it.
+        try:
+            result = redact.scrub(run(req_id, req, ctx))
+        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+            logging.exception("approval runner failed for %s", req_id)
+            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                      "whether it took effect is unknown. Do not retry it automatically.")
     finally:
         approvals.release(req_id)
     send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]))

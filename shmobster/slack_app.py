@@ -526,7 +526,11 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     why = slack_privacy.closed(client, channel)
     if why is not None:
         logging.warning("slack: withheld the output of [%s] from %s: %s", req_id, channel, "; ".join(why))
-        result = f"[{req_id}] resolved; its output is withheld because this channel is no longer private."
+        # A proposal put back for a retry would otherwise sit pending with its
+        # card gone and nothing to render it again; it is dropped instead.
+        if queue is proposals:
+            proposals.pop(req_id, channel)
+        result = f"[{req_id}] not shown: this channel is no longer private."
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": result}}]
     try:
         client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
@@ -535,9 +539,10 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         # Not allowed to raise (#520 review): the request is consumed and its
         # hold released, so the resume below is the only thing left to carry
         # the thread on -- including another card's outcome deferred behind
-        # this one.
+        # this one. A new post, so privacy is read again first (#525 review).
         try:
-            client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+            if why is None and slack_privacy.closed(client, channel) is None:
+                client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
         except Exception:
             logging.exception("could not post the approval result either")
     # The receipt becomes a verdict: :eyes: meant "heard you", and it has to
@@ -762,7 +767,9 @@ def _turn(event, say, client, logger):
     # own post so a mirror never carries it. Only in a trusted user's turn: an
     # operator notice belongs to an operator, not a client channel, a stranger's
     # DM or a Signal group. Until then it waits in the state file.
-    if admin_tools.is_operator(asker):
+    # Read again (#525 review): claiming marks the notices told, so they must
+    # not be claimed into a channel that opened while the cards were posted.
+    if admin_tools.is_operator(asker) and slack_privacy.closed(client, channel) is None:
         try:
             for notice in llm.claim_dead_notices():
                 say(thread_ts=thread_ts, **_reply_payload(notice))

@@ -418,6 +418,25 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # displayed -- overwriting it with a refusal both loses the command text and
     # takes the buttons away from the trusted user who could still act on it,
     # while the request itself stays in the queue, surfaced and unreachable.
+    # A card from before the channel opened is withdrawn for good, unrun, as a
+    # Signal card withheld from an opened group is (#525 review): nothing runs,
+    # and nothing is posted -- the card is rewritten without the command, and
+    # that is all. Checked before trust, so even a refusal says nothing there.
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        req_id = action["value"]
+        logging.warning("slack: withdrew [%s] on a click in %s: %s", req_id, channel, "; ".join(why))
+        if queue is approvals:
+            approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
+        else:
+            queue.pop(req_id, channel)
+        try:
+            note = f"[{req_id}] withdrawn: this channel is no longer private."
+            client.chat_update(channel=channel, ts=message_ts, text=note,
+                               blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": note}}])
+        except Exception:  # noqa: BLE001 -- the request is gone either way
+            logging.exception("could not retire the card for %s", req_id)
+        return
     # A skill proposal changes the deployment, so its buttons need deployment-wide
     # trust; a parked command's need trust in this channel (#519).
     if not (admin_tools.is_operator(ctx["user_id"]) if action.get("action_id") in admin_tools._QUEUES
@@ -520,9 +539,9 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         blocks.insert(0, {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {result[len(learning.RETRY):].strip()[:2800]}"}})
     else:
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"```{result[:2900]}```"}}]
-    # The command ran -- that was the approver's call -- but its output is not
-    # written into a channel that has opened since the card went up (#525
-    # review). The resume below stops on the same check.
+    # A channel that opened while the command ran (a click in one already open
+    # withdrew the card above): the run stands, but its output is not written
+    # there (#525 review). The resume below stops on the same check.
     why = slack_privacy.closed(client, channel)
     if why is not None:
         logging.warning("slack: withheld the output of [%s] from %s: %s", req_id, channel, "; ".join(why))

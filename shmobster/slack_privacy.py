@@ -46,14 +46,19 @@ def _read(client, channel):
     return (reasons or None), True
 
 
-def closed(client, channel):
-    """None when `channel` may be served, else the reasons it may not."""
+def closed(client, channel, fresh=False):
+    """None when `channel` may be served, else the reasons it may not.
+
+    `fresh` reads Slack whatever the cache holds: admitting a turn and
+    delivering its result do (#525 review), as Signal's `_guard` reads members
+    fresh, so a channel opened a moment ago is not served on a minute-old
+    "private". The cache is for the paths that fan out (announce, mirror)."""
     if not channel or str(channel).startswith("D") or channel in config.ALLOW_OPEN_CHANNELS:
         return None
     now = time.time()
     with _LOCK:
         hit = _CACHE.get(channel)
-    if hit and now - hit[0] < (_TTL if hit[2] else _FAIL_TTL):
+    if not fresh and hit and now - hit[0] < (_TTL if hit[2] else _FAIL_TTL):
         return hit[1]
     why, ok = _read(client, channel)
     with _LOCK:

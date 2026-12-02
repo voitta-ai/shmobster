@@ -97,6 +97,9 @@ class SlackSurface(Surface):
         return retval
 
     def post(self, channel, thread_ts, text, blocks=None):
+        from . import slack_privacy  # deferred: surface is imported early and widely
+        if slack_privacy.closed(self.client, channel, fresh=True) is not None:
+            return False   # nothing into a channel that is no longer private (#525 review)
         try:
             self.client.chat_postMessage(channel=channel, text=text, blocks=blocks,
                                          thread_ts=thread_ts or None)

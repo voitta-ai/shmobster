@@ -337,8 +337,26 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
         _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
+def _deliverable(client, channel, thread_ts):
+    """Whether a turn's result may still be posted here (#525 review). A channel
+    opened while the turn ran gets nothing: its parked requests are withdrawn
+    unrun and its skill proposals dropped, since nobody can be shown their
+    cards, and a request no human can see holds the thread's resume forever."""
+    why = slack_privacy.closed(client, channel, fresh=True)
+    if why is None:
+        return True
+    logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
+    for req_id, _req in approvals.claim_unsurfaced(channel, thread_ts):
+        approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
+    for key, _prop in proposals.claim_unsurfaced(channel, thread_ts):
+        proposals.pop(key, channel)
+    return False
+
+
 def _post_pending(client, channel, thread_ts):
     """Render any newly parked commands as button messages in this thread."""
+    if not _deliverable(client, channel, thread_ts):
+        return
     for req_id, req in approvals.claim_unsurfaced(channel, thread_ts):
         try:
             # Also for one that fits but cannot be shown copy-safe on the card
@@ -569,6 +587,9 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             requester=req.get("requester"),
             attachments=parts, attachment_notes=notes,
         )
+        if not _deliverable(client, channel, thread_ts):   # opened while the turn ran
+            _mark_turn_end(client, channel, thread_ts, failed=True)
+            return
         if reply is None:
             # Two different silences used to look alike here, and only one of
             # them is worth breaking (#266). The log line said "still parked,
@@ -656,7 +677,7 @@ def _turn(event, say, client, logger):
     # Private conversations only (#524), checked before anything is read or
     # acked: a public or Slack Connect channel gets one line an hour saying
     # why, and nothing else -- no reaction, no thread read, no turn.
-    why = slack_privacy.closed(client, channel)
+    why = slack_privacy.closed(client, channel, fresh=True)
     if why is not None:
         logging.warning("slack: not serving %s: %s", channel, "; ".join(why))
         if slack_privacy.refusal_due(channel):
@@ -709,6 +730,12 @@ def _turn(event, say, client, logger):
         # redact.install_logging(), the traceback included (#72).
         logger.exception("handler failed: channel=%s thread=%s", channel, thread_ts)
         reply = handler.failure_line(exc)
+    # Read again before delivering (#525 review): a turn can run for minutes,
+    # and a channel opened meanwhile gets neither the answer nor its cards, as a
+    # Signal group opened mid-turn gets nothing from `gateway_app.send`.
+    if not _deliverable(client, channel, thread_ts):
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        return
     try:
         if reply is not None:    # None: past the spending cap, and told so this hour (#496)
             say(thread_ts=thread_ts, **_reply_payload(reply))

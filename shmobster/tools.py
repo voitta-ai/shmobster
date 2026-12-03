@@ -301,6 +301,21 @@ def _trusted_tags(channel=None):
 
 
 def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
+    # Before the classifier and the card (#522): no approval can make these
+    # run, so a card would only spend a human's yes on a kernel refusal.
+    impossible = policy_mod.operator_only(command)
+    if impossible:
+        logging.info("run_shell: operator-only (%s): %s",
+                     repr(redact.scrub(impossible)), repr(redact.scrub(command)))
+        retval = (
+            f"BLOCKED, no card, nothing ran: {impossible}\n"
+            "Do not retry it, move its target or probe with other commands: the "
+            "refusal does not depend on the path. Tell the person who asked that "
+            "an operator has to run that git command -- only that one, with the "
+            "directory it runs in, not the rest of what you sent. Once it exists "
+            "you can work inside it."
+        )
+        return retval
     decision, reason = yolt_gate.classify(command, cwd=policy_mod.cwd_for(policy))
     # Every command goes through the grant layer, which vouches for it by its
     # own rules or parks it. The classifier's verdict is kept for the refusals

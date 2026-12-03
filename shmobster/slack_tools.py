@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity
+from . import config, identity, slack_privacy
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -178,6 +178,9 @@ def _marker():
 
 
 def _post(client, channel_id, text, thread_ts=None):
+    why = slack_privacy.closed(client, channel_id)
+    if why is not None:   # nothing goes into an open channel (#524)
+        return f"not posted: {channel_id} is not served ({'; '.join(why)})"
     r = client.chat_postMessage(
         channel=channel_id, text=f"{_marker()} {text}", thread_ts=thread_ts or None
     )

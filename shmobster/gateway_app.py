@@ -1000,8 +1000,9 @@ identity.set_namer("signal", _name)
 
 def _closed(channel):
     """None when this conversation may be served, else the reasons it may not.
-    DMs pass; a group must be closed."""
-    if _group(channel) is None:
+    DMs pass; a group must be closed, unless the operator listed it in
+    `allow_open_channels` (#524), which also skips the check itself."""
+    if _group(channel) is None or channel in config.ALLOW_OPEN_CHANNELS:
         return None
     info = members(channel)
     if info is None:

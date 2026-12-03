@@ -371,6 +371,14 @@ TRUSTED_USERS = set(_cfg.get("trusted_users", []))
 # stay with TRUSTED_USERS.
 CHANNEL_TRUSTED_USERS = {c: set(us) for c, us in _cfg.get("channel_trusted_users", {}).items()}
 
+# Open conversations the operator has chosen to serve anyway (#524): Slack
+# channel ids and gateway ids (`signal:<label>`). Absent means none -- a public
+# or Slack Connect channel, or an open Signal group, is refused, and so is one
+# whose privacy cannot be read. Per conversation, so opening a new channel never
+# rides on an old decision; file-only like trusted_users and deliberately not a
+# policy key, so neither set_policy nor the agent can add one.
+ALLOW_OPEN_CHANNELS = frozenset(_cfg.get("allow_open_channels", []))
+
 
 def trusted_in(channel):
     """Everyone trusted in `channel`: the deployment-wide list plus that

@@ -87,19 +87,35 @@ live clone to that commit and restart. A master-only deploy also skips the
 upgrade announcement, which is keyed on `__version__` (#77), so channels never
 hear what changed.
 
-## Signal groups: shmobster serves only closed groups
+## Open conversations are refused unless the operator lists them
 
-This is decided, not a setting, and not open to argument in a PR. shmobster is
-built for private channels; on Slack the maintainer keeps a channel private, and
-the agent answers whoever is in it. A Signal group is only as private as its
-settings: an open group link lets anyone holding it walk in, and "every member
-can add members" lets the group grow without its admins. So shmobster refuses
-to serve a group the gateway reports as open (a group link on, or members other
-than admins able to add members), refuses when it cannot find out, and says why
-in the group at most once an hour (`gateway_app._guard`). Do not add a flag,
-policy key or per-group exception that serves an open group, and do not weaken
-the rule to "warn". The fix for a refused group is in Signal: turn the link off
-and set Add members to Only admins. Every post to a group goes through
-`gateway_app.send`, which withholds it while the group is not closed; an
-approval card withheld that way is withdrawn for good, and nothing resumes a
-task because of it.
+Decided by the maintainer (2026-12-02, #524, replacing the earlier "Signal
+closed groups only, never a setting" rule), and not open to argument in a PR.
+Channel permission is shmobster's first gate: it is built for private
+conversations, and the agent answers whoever is in one. So on both platforms
+it refuses a conversation anyone can walk into, refuses when it cannot find
+out, and says why there at most once an hour:
+
+- **Slack** (`slack_privacy.closed`): a public channel, or a Slack Connect one
+  (externally shared, or a share pending -- the other organization's admins add
+  its members). DMs pass.
+- **Signal** (`gateway_app._closed`): a group the gateway reports as open -- a
+  group link on, or members other than admins able to add members.
+
+The one exception is `allow_open_channels` in the config file: a list of
+conversation ids (Slack channel id, `signal:<label>`) the operator has chosen to
+serve while open. It is per conversation, never a global switch; file-only like
+`trusted_users`, never a channel policy key, so neither `set_policy` nor the
+agent can add to it; and absent means none. The example config must not contain
+it, not even commented out -- an operator who wants it reads the README. Do not
+add any other route to serving an open conversation, and do not weaken the
+default to "warn".
+
+Everything that posts goes through the check: on Signal, `gateway_app.send`
+withholds a post while the group is not closed, an approval card withheld that
+way is withdrawn for good, and nothing resumes a task because of it; on Slack,
+the turn, the resume after an approval, the upgrade announcement, the mirror
+from the gateway and the agent's own post tool each check first. The fix for a
+refused conversation is in the platform: make the Slack channel private and
+unshared, or in Signal turn the group link off and set Add members to Only
+admins.

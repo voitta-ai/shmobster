@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -337,8 +337,26 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
         _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
+def _deliverable(client, channel, thread_ts):
+    """Whether a turn's result may still be posted here (#525 review). A channel
+    opened while the turn ran gets nothing: its parked requests are withdrawn
+    unrun and its skill proposals dropped, since nobody can be shown their
+    cards, and a request no human can see holds the thread's resume forever."""
+    why = slack_privacy.closed(client, channel)
+    if why is None:
+        return True
+    logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
+    for req_id, _req in approvals.claim_unsurfaced(channel, thread_ts):
+        approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
+    for key, _prop in proposals.claim_unsurfaced(channel, thread_ts):
+        proposals.pop(key, channel)
+    return False
+
+
 def _post_pending(client, channel, thread_ts):
     """Render any newly parked commands as button messages in this thread."""
+    if not _deliverable(client, channel, thread_ts):
+        return
     for req_id, req in approvals.claim_unsurfaced(channel, thread_ts):
         try:
             # Also for one that fits but cannot be shown copy-safe on the card
@@ -400,6 +418,31 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # displayed -- overwriting it with a refusal both loses the command text and
     # takes the buttons away from the trusted user who could still act on it,
     # while the request itself stays in the queue, surfaced and unreachable.
+    # A card from before the channel opened is withdrawn for good, unrun, as a
+    # Signal card withheld from an opened group is (#525 review): nothing runs,
+    # and nothing is posted -- the card is rewritten without the command, and
+    # that is all. Checked before trust, so even a refusal says nothing there.
+    why = slack_privacy.closed(client, channel)
+    if why == [slack_privacy.UNREADABLE]:
+        # Not known to be open, only unread -- a timeout or a rate limit. The
+        # click does nothing and the card keeps its buttons for another press;
+        # withdrawing here would destroy a valid request on a blip (#525 review).
+        logging.warning("slack: ignored a click on [%s] in %s: privacy unreadable", action["value"], channel)
+        return
+    if why is not None:
+        req_id = action["value"]
+        logging.warning("slack: withdrew [%s] on a click in %s: %s", req_id, channel, "; ".join(why))
+        if queue is approvals:
+            approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
+        else:
+            queue.pop(req_id, channel)
+        try:
+            note = f"[{req_id}] withdrawn: this channel is no longer private."
+            client.chat_update(channel=channel, ts=message_ts, text=note,
+                               blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": note}}])
+        except Exception:  # noqa: BLE001 -- the request is gone either way
+            logging.exception("could not retire the card for %s", req_id)
+        return
     # A skill proposal changes the deployment, so its buttons need deployment-wide
     # trust; a parked command's need trust in this channel (#519).
     if not (admin_tools.is_operator(ctx["user_id"]) if action.get("action_id") in admin_tools._QUEUES
@@ -502,6 +545,18 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         blocks.insert(0, {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {result[len(learning.RETRY):].strip()[:2800]}"}})
     else:
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"```{result[:2900]}```"}}]
+    # A channel that opened while the command ran (a click in one already open
+    # withdrew the card above): the run stands, but its output is not written
+    # there (#525 review). The resume below stops on the same check.
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        logging.warning("slack: withheld the output of [%s] from %s: %s", req_id, channel, "; ".join(why))
+        # A proposal put back for a retry would otherwise sit pending with its
+        # card gone and nothing to render it again; it is dropped instead.
+        if queue is proposals:
+            proposals.pop(req_id, channel)
+        result = f"[{req_id}] not shown: this channel is no longer private."
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": result}}]
     try:
         client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
     except Exception:
@@ -509,9 +564,10 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         # Not allowed to raise (#520 review): the request is consumed and its
         # hold released, so the resume below is the only thing left to carry
         # the thread on -- including another card's outcome deferred behind
-        # this one.
+        # this one. A new post, so privacy is read again first (#525 review).
         try:
-            client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+            if why is None and slack_privacy.closed(client, channel) is None:
+                client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
         except Exception:
             logging.exception("could not post the approval result either")
     # The receipt becomes a verdict: :eyes: meant "heard you", and it has to
@@ -536,6 +592,14 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
     its output is on the card, so a failure in here costs the continuation and
     nothing else; it must never look like the approval failed."""
     try:
+        # The card came from a turn in a private channel; if the channel has
+        # been opened since, the task stops here (#524). The command already
+        # ran -- that was the approver's call -- but no new turn starts.
+        why = slack_privacy.closed(client, channel)
+        if why is not None:
+            logging.warning("slack: not resuming in %s: %s", channel, "; ".join(why))
+            _mark_turn_end(client, channel, thread_ts, failed=True)
+            return
         context = _thread_context(client, channel, thread_ts, None)
         # The starting mention's files, read again (#362): only that one
         # message's, and only on a resume, never the whole thread's.
@@ -561,6 +625,9 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             requester=req.get("requester"),
             attachments=parts, attachment_notes=notes,
         )
+        if not _deliverable(client, channel, thread_ts):   # opened while the turn ran
+            _mark_turn_end(client, channel, thread_ts, failed=True)
+            return
         if reply is None:
             # Two different silences used to look alike here, and only one of
             # them is worth breaking (#266). The log line said "still parked,
@@ -645,6 +712,16 @@ def _turn(event, say, client, logger):
     mention gets -- attachments, thread context, the parked-request cards --
     which is exactly what a second copy of this would drift into."""
     channel = event.get("channel")
+    # Private conversations only (#524), checked before anything is read or
+    # acked: a public or Slack Connect channel gets one line an hour saying
+    # why, and nothing else -- no reaction, no thread read, no turn.
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        logging.warning("slack: not serving %s: %s", channel, "; ".join(why))
+        if slack_privacy.refusal_due(channel):
+            say(thread_ts=event.get("thread_ts") or event.get("ts"),
+                **_reply_payload(slack_privacy.refusal_text(why)))
+        return
     # Ack immediately with a reaction so we don't look silent while churning.
     # Best-effort: needs reactions:write; if not granted, this no-ops.
     try:
@@ -691,6 +768,12 @@ def _turn(event, say, client, logger):
         # redact.install_logging(), the traceback included (#72).
         logger.exception("handler failed: channel=%s thread=%s", channel, thread_ts)
         reply = handler.failure_line(exc)
+    # Read again before delivering (#525 review): a turn can run for minutes,
+    # and a channel opened meanwhile gets neither the answer nor its cards, as a
+    # Signal group opened mid-turn gets nothing from `gateway_app.send`.
+    if not _deliverable(client, channel, thread_ts):
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        return
     try:
         if reply is not None:    # None: past the spending cap, and told so this hour (#496)
             say(thread_ts=thread_ts, **_reply_payload(reply))
@@ -709,7 +792,9 @@ def _turn(event, say, client, logger):
     # own post so a mirror never carries it. Only in a trusted user's turn: an
     # operator notice belongs to an operator, not a client channel, a stranger's
     # DM or a Signal group. Until then it waits in the state file.
-    if admin_tools.is_operator(asker):
+    # Read again (#525 review): claiming marks the notices told, so they must
+    # not be claimed into a channel that opened while the cards were posted.
+    if admin_tools.is_operator(asker) and slack_privacy.closed(client, channel) is None:
         try:
             for notice in llm.claim_dead_notices():
                 say(thread_ts=thread_ts, **_reply_payload(notice))
@@ -726,7 +811,8 @@ def on_mention(event, say, client, logger):
     if _seen(event.get("ts")):
         return  # Slack can deliver an event more than once -- handle it once.
     # Respond wherever invited (#36): no channel allowlist gate. Capability is
-    # scoped by per-channel policy, not by which channels we respond in.
+    # scoped by per-channel policy, not by which channels we respond in --
+    # but only in a private one (#524), which `_turn` checks first.
     _turn(event, say, client, logger)
 
 
@@ -872,6 +958,11 @@ def main():
     def _post(text):
         delivered = 0
         for channel in sorted((_members | _listed_dms) if _members is not None else config.CHANNELS):
+            why = slack_privacy.closed(app.client, channel)
+            if why is not None:   # not served, so not announced to either (#524)
+                logging.warning("slack: not serving %s: %s", config.CHANNEL_NAMES.get(channel, channel),
+                                "; ".join(why))
+                continue
             try:
                 app.client.chat_postMessage(channel=channel, **_reply_payload(text))   # Markdown (#397)
                 delivered += 1
@@ -983,8 +1074,16 @@ def main():
     if learning.enabled():
         logging.info("learning: proposals go to %s (%s)", config.LEARNING_REPO, config.LEARNING_PATH)
     # The second door (#336): messages the gateway addresses to this agent.
-    gateway_app.start(slack_post=lambda channel, text: app.client.chat_postMessage(
-        channel=channel, **_reply_payload(text)))
+    # A mirror into an open Slack channel is withheld, as the gateway withholds
+    # a post into an open Signal group (#524).
+    def _mirror_post(channel, text):
+        why = slack_privacy.closed(app.client, channel)
+        if why is not None:
+            logging.warning("slack: not mirroring into %s: %s", channel, "; ".join(why))
+            return None
+        return app.client.chat_postMessage(channel=channel, **_reply_payload(text))
+
+    gateway_app.start(slack_post=_mirror_post)
     socket_mode = SocketModeHandler(app, config.SLACK_APP_TOKEN)
     # Deaf-but-alive is the failure mode KeepAlive cannot see (#66), so we watch
     # the connection ourselves and exit when it stops hearing Slack.

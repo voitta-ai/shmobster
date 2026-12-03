@@ -12,9 +12,12 @@ operator's repos and ~/.gitconfig are untouched, and the entries win over
 the global and system config. Four entries:
 
 - url.https://github.com/.insteadOf = git@github.com:  and  ssh://git@github.com/
-  Every remote that names github over ssh is used over https. This also
-  overrides the opposite rewrite an operator commonly carries in
-  ~/.gitconfig (url.ssh://git@github.com/.insteadOf https://github.com/).
+  Every remote that names github over ssh is used over https. It does NOT
+  undo the opposite rewrite an operator commonly carries in ~/.gitconfig
+  (url.ssh://git@github.com/.insteadOf https://github.com/): git applies one
+  rewrite, and for an https remote that one sends it to ssh. So a remote
+  shmobster writes names the ssh form, which only these entries match
+  (clone_repo, #526).
 - credential.helper = ""  then  !gh auth git-credential
   The empty value resets the helper list; without it git also runs any
   helper configured system-wide -- Homebrew ships credential.helper

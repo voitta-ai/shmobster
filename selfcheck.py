@@ -1542,6 +1542,24 @@ _gout = tools.execute(
     "printenv GIT_CONFIG_COUNT; git config --get-all url.https://github.com/.insteadof; "
     "git config --get-all credential.helper | tail -1", {"cwd": _sb_tree})
 assert _gout.splitlines() == ["4", "git@github.com:", "ssh://git@github.com/", "!gh auth git-credential"], _gout
+# An operator ~/.gitconfig that sends https to ssh (#526): git rewrites once,
+# so an https origin goes to ssh, which the sandbox denies; the ssh form that
+# clone_repo now records goes to https. Checked with that global config.
+_gglob = os.path.join(tempfile.mkdtemp(), "gitconfig")
+with open(_gglob, "w") as _f:
+    _f.write('[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n')
+_grepo = os.path.join(tempfile.mkdtemp(), "r")
+subprocess.run(["git", "init", "-q", _grepo], check=True)
+def _origin_as_channel(url):
+    subprocess.run(["git", "-C", _grepo, "remote", "remove", "origin"], capture_output=True)
+    subprocess.run(["git", "-C", _grepo, "remote", "add", "origin", url], check=True)
+    out = subprocess.run(["git", "-C", _grepo, "remote", "get-url", "origin"], capture_output=True,
+                         text=True, check=True, env={**os.environ, **_genv, "GIT_CONFIG_GLOBAL": _gglob})
+    return out.stdout.strip()
+assert _origin_as_channel("https://github.com/o/r.git").startswith("ssh://"), "the trap this guards"
+assert _origin_as_channel("git@github.com:o/r.git") == "https://github.com/o/r.git"
+with open(os.path.join("shmobster", "tools.py")) as _f:
+    assert 'f"git@github.com:{repo}.git", work]' in _f.read(), "clone_repo records the ssh form"
 # the preflight is the same probe the startup log runs; on a host with git and
 # gh it has nothing to say (CI has git; a missing gh is reported, not raised)
 _pf = gitcfg.preflight()
@@ -2787,6 +2805,51 @@ try:
     for _c in ("rm -rf build", "gh pr merge 3", "git branch -D topic"):
         _ok, _why = grant.check(_c, dict(_un, unattended=False))
         assert not _ok, (_c, _ok, _why)
+    # An attended channel fetches from its configured remote without a card
+    # (#526): it is a read, and in a github_write_free channel the push beside
+    # it was already free. The same remote, rewritten by insteadOf onto a host
+    # the channel was not given, cards -- git connects to the rewritten URL.
+    # (The longer prefix outranks any operator ~/.gitconfig rule for github.com.)
+    _at = dict(_un, unattended=False)
+    for _c in ("git fetch", "git fetch origin", "git fetch --prune origin",
+               "git fetch -q origin master", "git fetch origin --tags",
+               f"cd {_un_repo} && git fetch origin && git log --oneline origin/master -5",
+               "git fetch origin --recurse-submodules=no"):
+        _ok, _why = grant.check(_c, _at)
+        assert _ok and "git fetch: remote origin on github.com" in _why, (_c, _ok, _why)
+    for _c, _frag in (
+            ("git fetch --all", "--all"),
+            ("git fetch -m origin up", "-m"),
+            ("git fetch --prune-tags origin", "--prune-tags"),
+            ("git fetch -P origin", "-P"),
+            ("git fetch -u origin master:master", "-u"),
+            ("git fetch origin master:master", "refspec with a destination"),
+            ("git fetch origin +master:topic", "refspec with a destination"),
+            ("git fetch --set-upstream origin master", "--set-upstream"),
+            ("git fetch --recurse-submodules origin", "--recurse-submodules"),
+            ("git fetch --upload-pack=/tmp/x origin", "--upload-pack"),
+            ("git fetch https://elsewhere.test/o/r", "a URL"),
+            ("git fetch nosuch", "'nosuch' does not resolve"),
+            ("git fetch $REMOTE", "not a literal"),
+            ("git fetch origin > out", None),
+            ("touch f && git fetch origin", "after a write"),
+    ):
+        _ok, _why = grant.check(_c, _at)
+        assert not _ok and (_frag is None or _frag in _why), (_c, _ok, _why)
+    _ok, _why = grant.check("git fetch origin", dict(_at, allow_domains=["api.github.com"]))
+    assert not _ok and "github.com" in _why and "allow_domains" in _why, (_ok, _why)
+    subprocess.run(["git", "-C", _un_repo, "config", "url.https://elsewhere.test/o/.insteadOf",
+                    "https://github.com/o/"], check=True)
+    _ok, _why = grant.check("git fetch origin", _at)
+    assert not _ok and "elsewhere.test" in _why, ("insteadOf", _ok, _why)
+    subprocess.run(["git", "-C", _un_repo, "config", "--unset", "url.https://elsewhere.test/o/.insteadOf"], check=True)
+    with open(os.path.join(_un_repo, ".gitmodules"), "w") as _f:
+        _f.write("")
+    _ok, _why = grant.check("git fetch origin", _at)
+    assert not _ok and "submodules" in _why, ("submodules", _ok, _why)
+    _ok, _why = grant.check("git fetch --no-recurse-submodules origin", _at)
+    assert _ok, ("no-recurse", _ok, _why)
+    os.remove(os.path.join(_un_repo, ".gitmodules"))
     # apply_patch is NOT an FS_VERB: an attended channel still cards it, because a
     # patch can delete a file and FS_VERBS excludes rm for that reason.
     _ok, _why = grant.check(_patch_cmd, dict(_un, unattended=False))

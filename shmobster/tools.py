@@ -243,10 +243,16 @@ def clone_repo(repo, policy):
     # No hook templates, no submodules, no file:// transport; the -c values
     # also land in the new repository's own config, where the sandbox freezes
     # them.
+    # Named in the ssh form, and recorded as origin that way (#526): gitcfg
+    # rewrites it to https for this clone and for every later command in the
+    # sandbox. An https origin is what an operator's own ~/.gitconfig rewrites
+    # to ssh (`url.ssh://git@github.com/.insteadOf https://github.com/`), and
+    # git applies one rewrite, so gitcfg's never fired: the channel's fetch and
+    # push went over ssh, which the sandbox denies, and exited 128.
     argv = ["git", "clone", "--template=", "--no-recurse-submodules",
             "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never",
             "-c", "core.symlinks=false",
-            f"https://github.com/{repo}.git", work]
+            f"git@github.com:{repo}.git", work]
     logging.info("clone_repo: %s -> %s", repo, dest)
     try:
         try:

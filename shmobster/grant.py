@@ -99,6 +99,14 @@ _GIT_NET_RISKY = frozenset((
     "--template", "--reference", "--separate-git-dir",
 ))
 _GIT_NET_SUBS_LOCAL = frozenset(("clone", "fetch", "pull", "push", "ls-remote", "submodule"))
+# `git fetch` forms that do more than read (#526): delete local tags, let a
+# fetch move the checked-out branch, write upstream config, or reach remotes
+# other than the one named. Short forms: -P, -u, -m.
+_FETCH_CARDED_LONG = frozenset((
+    "--prune-tags", "--update-head-ok", "--set-upstream", "--all", "--multiple",
+))
+_FETCH_CARDED_LETTERS = frozenset("Pum")
+_FETCH_GRANT = "git fetch: remote "
 
 # Filesystem writes the sandbox confines to the tree.
 FS_VERBS = frozenset(("cp", "mv", "mkdir", "touch", "tee", "ln", "chmod", "sed"))
@@ -1899,8 +1907,11 @@ class _Walker:
             self.reasons.append(retval[1])
             # A vercel grant reads .vercel/project.json now; a write elsewhere
             # in the same command runs before vercel does and can rewrite it
-            # in between (#327). Reads and `cd` cannot.
-            if verb not in ("vercel", "cd") and not retval[1].endswith(("read-only", "listing")):
+            # in between (#327). Reads and `cd` cannot, and neither can a
+            # granted fetch (#526): it adds objects and remote-tracking refs,
+            # never the config or hooks a later git would load.
+            if (verb not in ("vercel", "cd") and not retval[1].endswith(("read-only", "listing"))
+                    and not retval[1].startswith(_FETCH_GRANT)):
                 self.other_effect = True
         return retval
 
@@ -2250,12 +2261,72 @@ class _Walker:
             retval = (False, why) if why else (True, f"git {sub}: read-only")
         elif sub == "push" and self._github_write_free():
             retval = self._free_push(rest, directory)
+        elif sub == "fetch" and not self.writes_file and not writes_flag:
+            retval = self._fetch(rest, directory)
         elif sub is None:                 # `git -C <dir>` alone: nothing to vouch for
             retval = (False, "git: no subcommand")
         else:
             retval = (False, f"git {sub}: not a local write")
         return retval
 
+
+    def _fetch(self, rest, directory):
+        """(ok, reason) for `git fetch` in an attended channel (#526).
+
+        A fetch from a remote the repository already names is a read: it adds
+        objects and remote-tracking refs inside `.git`, and changes no branch,
+        tag or file anyone works in. It used to card in every channel but an
+        unattended one, while a `github_write_free` channel pushed without
+        one -- writing to GitHub was free and reading from it was not.
+
+        So it is granted when it stays a read and goes where the channel may
+        go: one configured remote, its URL after `insteadOf` rewriting (where
+        git will actually connect), on a host in `allow_domains`. A form that
+        does more than read is carded: a refspec with a destination (it moves
+        a local branch), `--prune-tags` (deletes local tags),
+        `--update-head-ok`, `--set-upstream` (writes config), `--all` /
+        `--multiple` (other remotes), submodule recursion (their remotes are
+        not read here), and the options that pick a program or destination
+        themselves."""
+        if None in rest or self._git_globbed:
+            return (False, "git fetch: an argument is not a literal")
+        if _URL_IN_TEXT.search(getattr(self, "_seg_text", "")):
+            return (False, "git fetch: a URL rather than a configured remote")
+        positional = []
+        for r in rest:
+            head = r.split("=", 1)[0]
+            if head in _GIT_NET_RISKY:
+                return (False, f"git fetch: option {head}")
+            if head in _FETCH_CARDED_LONG or (head.startswith("--recurse-submodules")
+                                              and r != "--recurse-submodules=no"):
+                return (False, f"git fetch: {head} does more than read")
+            if r.startswith("-") and not r.startswith("--") and set(r[1:]) & _FETCH_CARDED_LETTERS:
+                return (False, f"git fetch: {r} does more than read")
+            if not r.startswith("-"):
+                positional.append(r)
+        if any(":" in p for p in positional[1:]):
+            return (False, "git fetch: a refspec with a destination moves a local ref")
+        if directory is None:
+            return (False, "git fetch: directory not statically known")
+        top = sandbox._git_root(directory)
+        if (top and os.path.exists(os.path.join(top, ".gitmodules"))
+                and "--no-recurse-submodules" not in rest and "--recurse-submodules=no" not in rest):
+            return (False, "git fetch: the repository has submodules, whose remotes are not read here")
+        name = positional[0] if positional else "origin"
+        url = self.probe.remote_url(directory, name)
+        if not url:
+            return (False, f"git fetch: remote {name!r} does not resolve to a URL here")
+        rules = policy_mod._url_rules(directory, self.policy)
+        if rules is None:
+            return (False, "git fetch: cannot read this repository's URL rewriting")
+        url = policy_mod._rewrite(url, rules, push=False)
+        host = policy_mod.host_of_url(url)
+        if not host:
+            return (False, f"git fetch: remote {name!r} has no host this layer can read")
+        if not policy_mod.host_allowed(host, self.policy):
+            return (False, f"fetch to '{host}' is not in this channel's allow_domains")
+        retval = (True, f"{_FETCH_GRANT}{name} on {host}")
+        return retval
 
     def _unattended_git(self, sub, rest, directory):
         """(ok, reason) for a git subcommand in an unattended channel (#253).

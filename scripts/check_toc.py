@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Check README.md's table of contents against its headings (#532).
+
+Two checks:
+- the "Every section" list under `## Contents` is exactly the README's H2 and
+  H3 headings, in order and at the right depth (Contents itself excluded);
+- every in-page link `](#anchor)` anywhere in the README names a heading,
+  under GitHub's slug rules.
+
+`--print` writes the list the headings call for, to paste in after a heading
+changes. Exits 1 on any mismatch."""
+import re
+import sys
+from pathlib import Path
+
+README = Path(__file__).resolve().parent.parent / "README.md"
+# A fence per CommonMark: at most three spaces in, and a backtick fence's info
+# string holds no backtick (so "```x```" in an indented block is not one).
+_FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+_TOC_ITEM = re.compile(r"^(\s*)- \[(.*)\]\(#([^)]*)\)\s*$")
+_LINK = re.compile(r"\]\(#([^)\s]*)\)")
+
+
+def slug(text):
+    """GitHub's heading anchor: lowercase, keep letters, digits, `-`, `_` and
+    spaces, each space one `-` (no collapsing)."""
+    text = re.sub(r"`", "", text).strip().lower()
+    text = "".join(c for c in text if c.isalnum() or c in "-_ ")
+    return text.replace(" ", "-")
+
+
+def headings(lines):
+    """[(level, text, anchor)] outside fenced code, with GitHub's -1, -2 for
+    repeated slugs."""
+    seen = {}
+    out = []
+    fenced = False
+    for line in lines:
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        m = _HEADING.match(line)
+        if not m:
+            continue
+        base = slug(m.group(2))
+        n = seen.get(base, 0)
+        seen[base] = n + 1
+        out.append((len(m.group(1)), m.group(2), base if n == 0 else f"{base}-{n}"))
+    return out
+
+
+def toc_items(lines):
+    """[(level, text, anchor)] of the bulleted list under `## Contents`."""
+    out = []
+    inside = False
+    for line in lines:
+        if line.startswith("## "):
+            inside = line.strip() == "## Contents"
+            continue
+        if not inside:
+            continue
+        m = _TOC_ITEM.match(line)
+        if m:
+            out.append((2 + len(m.group(1)) // 2, m.group(2), m.group(3)))
+    return out
+
+
+def expected(heads):
+    return [(lvl, text.replace("`", ""), anchor) for lvl, text, anchor in heads
+            if lvl in (2, 3) and text != "Contents"]
+
+
+def main():
+    lines = README.read_text().splitlines()
+    heads = headings(lines)
+    want = expected(heads)
+    if "--print" in sys.argv:
+        for lvl, text, anchor in want:
+            print(f"{'  ' * (lvl - 2)}- [{text}](#{anchor})")
+        return 0
+    errors = []
+    got = toc_items(lines)
+    for i in range(max(len(want), len(got))):
+        w = want[i] if i < len(want) else None
+        g = got[i] if i < len(got) else None
+        if w != g:
+            errors.append(f"toc entry {i + 1}: expected {w}, found {g}")
+            break                      # one shift makes every later line differ
+    anchors = {a for _, _, a in heads}
+    fenced = False
+    for n, line in enumerate(lines, 1):
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        for a in _LINK.findall(line):
+            if a not in anchors:
+                errors.append(f"README.md:{n}: #{a} names no heading")
+    for e in errors:
+        print(e)
+    if not errors:
+        print(f"ok: {len(got)} toc entries, every in-page link resolves")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

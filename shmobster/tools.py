@@ -367,6 +367,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     headline = "REFUSED by the classifier" if refused else "NOT RUN -- pending approval"
     retval = (
         f"{headline} [{req_id}] ({why}): {command}\n"
+        + approvals.reason_line(why)
         + ("Say plainly that the classifier refused this one outright rather than "
            "merely asking, and why. A trusted user can still override it, but do "
            "not present that as routine.\n" if refused else "")
@@ -386,7 +387,8 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         f"Tag {_asker_tag(user_id, channel)} on this line.\n"
         f"2. `for the approver:` what a trusted user needs to say yes "
         f"without reading the thread back -- the exact command, what it "
-        f"will change, why it parked ({why}), and what to send: "
+        f"will change, why it parked (the recorded reason above, quoted exactly), "
+        f"and what to send: "
         f"`approve {req_id}` or `deny {req_id}` (or the card's button). Never name "
         f"your own tools to people. "
         + ("The person who asked is a trusted user and can approve it "
@@ -444,6 +446,34 @@ def child_env(policy):
     return retval
 
 
+_STDERR_TAIL = 1500
+
+
+def _failure_output(stdout, stderr):
+    """A failed command's output with its stderr kept, labelled, and cut from
+    the end (#528). Output used to be stdout then stderr, cut from the front at
+    _MAX_OUTPUT -- so a command that printed a page and then died lost the one
+    part that said why, and the agent filled the gap with a guess (an exit 128
+    explained as a permission the repo lacked). The error is usually the last
+    thing a command writes, so the tail is what is kept.
+
+    stderr is scrubbed before it is cut, as clone_repo does: cutting first can
+    split a credential so the redactor recognizes neither half."""
+    err = redact.scrub(stderr.strip())
+    if len(err) > _STDERR_TAIL:
+        err = err[-_STDERR_TAIL:]
+        err_label = f"stderr (last {_STDERR_TAIL} chars):"
+    else:
+        err_label = "stderr:"
+    room = max(0, _MAX_OUTPUT - len(err))
+    std = stdout.strip()
+    if len(std) > room:
+        std = std[:room] + "\n...[truncated]"
+    parts = ([std] if std else []) + ([f"{err_label}\n{err}"] if err else [])
+    retval = "\n".join(parts)
+    return retval
+
+
 def execute(command, policy):
     """Run a command that has already cleared the YOLT gate or been approved.
     The channel policy is still enforced here -- approval is permission, policy
@@ -480,10 +510,13 @@ def execute(command, policy):
             env=env,
         )
         logging.info("run_shell: exit %s: %s", proc.returncode, safe_cmd)
-        out = (proc.stdout or "") + (proc.stderr or "")
-        if len(out) > _MAX_OUTPUT:
-            out = out[:_MAX_OUTPUT] + "\n...[truncated]"
-        out = out.strip()
+        if proc.returncode == 0:
+            out = (proc.stdout or "") + (proc.stderr or "")
+            if len(out) > _MAX_OUTPUT:
+                out = out[:_MAX_OUTPUT] + "\n...[truncated]"
+            out = out.strip()
+        else:
+            out = _failure_output(proc.stdout or "", proc.stderr or "")
         # The status reaches the model, not only the log (#233). It used to be
         # named only when there was no output at all, so a command that failed
         # AND printed something was indistinguishable from one that worked:

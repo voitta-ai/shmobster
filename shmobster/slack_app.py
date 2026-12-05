@@ -634,28 +634,19 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             # or already resuming" -- to a file, which is the one reader that
             # does not need to know, while the thread showed a command running
             # and then nothing, which reads as a task that died.
-            pending = approvals.pending_ids(channel, thread_ts)
+            details = approvals.pending_details(channel, thread_ts)
             waiting = approvals.pending_in(channel, thread_ts)
             if waiting:
                 # Read after the fact, so it can be off by one if a click lands
                 # in between. It is a sentence telling a human which cards to
                 # clear, not a control decision -- begin_resume makes that one,
-                # under a lock. The ids are named (#350): a count could not show
-                # that the one left is a request the agent already replaced.
-                _plural = "s" if waiting > 1 else ""
-                # A request with no thread, or whose card is not up, is counted,
-                # never named (#350 review).
-                _named = ", ".join([f"[{k}]" for k in pending]
-                                   + ([f"{waiting - len(pending)} whose card is not shown here"]
-                                      if waiting > len(pending) else []))
+                # under a lock. The cards are named (#350) and restated (#528):
+                # a bare id sent the approver of a harmless read on to approve
+                # a day-old card without seeing what it did.
                 try:
                     client.chat_postMessage(
                         channel=channel, thread_ts=thread_ts,
-                        text=(f":hourglass: [{req_id}] is resolved, and this task is "
-                              f"waiting on {waiting} more request{_plural} in this "
-                              f"thread: {_named}. It continues on its own once the last "
-                              f"one is approved or denied -- no need to re-mention me. "
-                              f"If one of them is stale, ask me to withdraw it."),
+                        text=slack_blocks.waiting_note(req_id, details, waiting),
                     )
                 except Exception:
                     logging.exception("could not report the remaining parked count")

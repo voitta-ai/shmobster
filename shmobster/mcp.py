@@ -190,12 +190,15 @@ def _park(entry, merged, label, channel, thread_ts, user_id):
     command = f"MCP {label}({_json.dumps(merged, sort_keys=True)})"
     payload = {"kind": "mcp", "server": entry["server"], "tool": entry["tool"],
                "url": entry["url"], "timeout": entry["timeout"], "arguments": merged}
-    req_id = approvals.add(command, channel,
-                           f"MCP {label}: a mutating tool parks for approval",
+    # One string for the card and the model (#528): they used to differ, and
+    # the model can only quote the card's words if it is given them.
+    why = f"MCP {label}: a mutating tool parks for approval"
+    req_id = approvals.add(command, channel, why,
                            requester=user_id, thread_ts=thread_ts, payload=payload)
     retval = (
-        f"NOT RUN -- pending approval [{req_id}] (MCP {label} is a mutating tool): {command}\n"
-        "Your reply has two readers. Serve both, in this order:\n"
+        f"NOT RUN -- pending approval [{req_id}] ({why}): {command}\n"
+        + approvals.reason_line(why)
+        + "Your reply has two readers. Serve both, in this order:\n"
         "1. `tl;dr:` one line for the person who asked -- what you were trying "
         "to do and that it is now waiting on an approval.\n"
         "2. `for the approver:` the server and tool, what it will change, and "

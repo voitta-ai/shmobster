@@ -17,6 +17,9 @@ README = Path(__file__).resolve().parent.parent / "README.md"
 # A fence per CommonMark: at most three spaces in, and a backtick fence's info
 # string holds no backtick (so "```x```" in an indented block is not one).
 _FENCE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+# A fence closes only on the same character, at least as many, and nothing
+# after but whitespace; a shorter run inside a longer fence is content.
+_CLOSE = " {0,3}%s{%d,}\\s*$"
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TOC_ITEM = re.compile(r"^(\s*)- \[(.*)\]\(#([^)]*)\)\s*$")
 _LINK = re.compile(r"\]\(#([^)\s]*)\)")
@@ -30,18 +33,28 @@ def slug(text):
     return text.replace(" ", "-")
 
 
+def prose(lines):
+    """(line number, line) for each line outside fenced code."""
+    close = None
+    for n, line in enumerate(lines, 1):
+        if close is not None:
+            if close.match(line):
+                close = None
+            continue
+        m = _FENCE.match(line)
+        if m:
+            run = m.group(1)
+            close = re.compile(_CLOSE % (re.escape(run[0]), len(run)))
+            continue
+        yield n, line
+
+
 def headings(lines):
     """[(level, text, anchor)] outside fenced code, with GitHub's -1, -2 for
     repeated slugs."""
     seen = {}
     out = []
-    fenced = False
-    for line in lines:
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
+    for _, line in prose(lines):
         m = _HEADING.match(line)
         if not m:
             continue
@@ -90,13 +103,7 @@ def main():
             errors.append(f"toc entry {i + 1}: expected {w}, found {g}")
             break                      # one shift makes every later line differ
     anchors = {a for _, _, a in heads}
-    fenced = False
-    for n, line in enumerate(lines, 1):
-        if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if fenced:
-            continue
+    for n, line in prose(lines):
         for a in _LINK.findall(line):
             if a not in anchors:
                 errors.append(f"README.md:{n}: #{a} names no heading")

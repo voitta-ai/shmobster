@@ -457,8 +457,9 @@ def _failure_output(stdout, stderr):
     explained as a permission the repo lacked). The error is usually the last
     thing a command writes, so the tail is what is kept.
 
-    stderr is scrubbed before it is cut, as clone_repo does: cutting first can
-    split a credential so the redactor recognizes neither half."""
+    Both streams are scrubbed before they are cut, as clone_repo does: cutting
+    first can split a credential so the redactor recognizes neither half, and
+    stdout's cut point moves with the length of the stderr kept."""
     err = redact.scrub(stderr.strip())
     if len(err) > _STDERR_TAIL:
         err = err[-_STDERR_TAIL:]
@@ -466,7 +467,7 @@ def _failure_output(stdout, stderr):
     else:
         err_label = "stderr:"
     room = max(0, _MAX_OUTPUT - len(err))
-    std = stdout.strip()
+    std = redact.scrub(stdout.strip())
     if len(std) > room:
         std = std[:room] + "\n...[truncated]"
     parts = ([std] if std else []) + ([f"{err_label}\n{err}"] if err else [])

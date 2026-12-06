@@ -1643,15 +1643,27 @@ def _post_waiting(channel, req_id, details, waiting):
     its own (#528). A bare id sent the approver of a harmless read on to
     approve a day-old card that turned off SSH host-key checking, without
     seeing it. A request whose card is not shown here is counted, never named
-    or restated (#350 review)."""
+    or restated (#350 review).
+
+    Bounded (#534 review): this runs on the approval worker pool, every send
+    can wait out the gateway's timeout, and the queue holds 50 -- so at most
+    _WAITING_RESTATED cards are restated, the rest are named by id, and the
+    batch stops at the first send that does not go out."""
     hidden = waiting - len(details)
-    also = f", {hidden} of them with no card shown here" if hidden > 0 else ""
-    send(channel, f"[{req_id}] is resolved, and this task is waiting on {waiting} more "
-                  f"request{'s' if waiting > 1 else ''} here{also}. It continues on its own "
-                  "once the last one is answered. If one of them is stale, ask me "
-                  "to withdraw it.")
-    for k, req, seconds in details:
-        send(channel, None, raw=_waiting_card(k, req, approvals.parked_for(seconds)))
+    shown, rest = details[:_WAITING_RESTATED], details[_WAITING_RESTATED:]
+    also = (f", {hidden} of them with no card shown here" if hidden > 0 else "") + (
+        f"; not restated below: {', '.join(f'[{k}]' for k, _r, _s in rest)}" if rest else "")
+    if send(channel, f"[{req_id}] is resolved, and this task is waiting on {waiting} more "
+                     f"request{'s' if waiting > 1 else ''} here{also}. It continues on its own "
+                     "once the last one is answered. If one of them is stale, ask me "
+                     "to withdraw it.") != "ok":
+        return
+    for k, req, seconds in shown:
+        if send(channel, None, raw=_waiting_card(k, req, approvals.parked_for(seconds))) != "ok":
+            return
+
+
+_WAITING_RESTATED = 5
 
 
 def _how_to_answer(channel, req_id):

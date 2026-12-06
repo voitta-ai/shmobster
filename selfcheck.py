@@ -5456,7 +5456,7 @@ assert "full command (" in _note528 and len(_note528) < 6000, "cut the way the c
 assert "1 whose card is not shown here" in _note528
 # Signal: a header, then each remaining card in a message of its own
 _gwsent528 = []
-_gw528.send = lambda channel, markdown, **kw: _gwsent528.append((markdown, kw.get("raw")))
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append((markdown, kw.get("raw"))) or "ok"
 _gw528._post_waiting("C_528", "done-1", _det528, approvals.pending_in("C_528", "t528"))
 assert len(_gwsent528) == 3, _gwsent528
 assert "waiting on 3 more requests" in _gwsent528[0][0] and "1 of them with no card" in _gwsent528[0][0]
@@ -5466,8 +5466,32 @@ assert "StrictHostKeyChecking=no" in _c1
 assert f"[{_w2}]" in _c2 and "REFUSED by the classifier" in _c2 and "are not shown here" in _c2, _c2[:300]
 from shmobster import gateway_text as _gwt528  # noqa: E402
 assert all(_gwt528.size(m[1][0]) <= _gwt528.LIMIT for m in _gwsent528[1:]), "a card is never split"
+# Bounded (#534 review): it runs on the approval workers, so the batch stops
+# at the first send that does not go out, and past five cards the rest are
+# only named
+_gwsent528.clear()
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append(markdown) or "retry"
+_gw528._post_waiting("C_528", "done-1", _det528, 3)
+assert len(_gwsent528) == 1, "a gateway that is not taking posts gets one, not one per card"
+_gwsent528.clear()
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append((markdown, kw.get("raw"))) or "ok"
+_many528 = [(f"id{i}", {"command": "echo", "reason": "r"}, 5) for i in range(8)]
+_gw528._post_waiting("C_528", "done-1", _many528, 8)
+assert len(_gwsent528) == 1 + _gw528._WAITING_RESTATED, len(_gwsent528)
+assert "[id7]" in _gwsent528[0][0] and "[id0]" not in _gwsent528[0][0], _gwsent528[0][0]
 for _k in (_w1, _w2, _w3):
     approvals.pop(_k, "C_528")
+# stdout is scrubbed before it is cut (#534 review): the cut point moves with
+# the stderr kept, and a credential split there is recognized by neither half
+_scrub528 = redact.scrub
+redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]")
+try:
+    _err528 = "e" * 100
+    _room528 = tools._MAX_OUTPUT - len(_err528)
+    _so528 = tools._failure_output("a" * (_room528 - 5) + "SEKRETVALUE528", _err528)
+    assert "SEKRE" not in _so528, _so528[-200:]
+finally:
+    redact.scrub = _scrub528
 (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
 
 print(f"selfcheck OK -- shmobster {_b}")

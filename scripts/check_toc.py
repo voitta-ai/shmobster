@@ -36,16 +36,24 @@ def slug(text):
 def prose(lines):
     """(line number, line) for each line outside fenced code."""
     close = None
-    opened = 0
+    opened = indent = 0
     for n, line in enumerate(lines, 1):
         if close is not None:
             if close.match(line):
                 close = None
-            continue
+                continue
+            if not (line.strip() and len(line) - len(line.lstrip(" ")) < indent):
+                continue
+            # Less indented than its opener: the list item holding the fence
+            # has ended, and the fence with it, so this line is prose again.
+            # (A top-level fence indented 1-3 spaces would misread here, and
+            # the result is a loud failure, not a silent pass.)
+            close = None
         m = _FENCE.match(line)
         if m:
             run = m.group(1)
             close = re.compile(_CLOSE % (re.escape(run[0]), len(run)))
+            indent = len(line) - len(line.lstrip(" "))
             opened = n
             continue
         yield n, line

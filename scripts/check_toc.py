@@ -69,7 +69,7 @@ def toc_items(lines):
     """[(level, text, anchor)] of the bulleted list under `## Contents`."""
     out = []
     inside = False
-    for line in lines:
+    for _, line in prose(lines):
         if line.startswith("## "):
             inside = line.strip() == "## Contents"
             continue

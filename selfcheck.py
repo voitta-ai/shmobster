@@ -983,6 +983,8 @@ def _flip_admin(name, args, ctx):
     return "policy updated"
 
 
+# kept for 65), which routes through the real one
+_real_tools_dispatch = tools.dispatch
 tools.dispatch = _rec_tools
 _real_admin = (admin_tools.dispatch, admin_tools.NAMES)  # restored in 17)
 admin_tools.dispatch = _flip_admin
@@ -5369,5 +5371,139 @@ assert _r.startswith("considered: unparsed verdict"), _r
 assert _props.ids("CCHK3") == [], "an unparsed verdict must not park a card"
 _learn.llm.complete = _learn_complete_saved
 config.LEARNING_REPO = _learn_repo_saved
+
+# 65) video_transcript (#530): a YouTube video's subtitles through yt-dlp,
+# never the video. yt-dlp is stubbed at the one seam each way it is reached --
+# binary() for whether it exists, _run() for what it would print and write --
+# so the section is offline and the same with or without yt-dlp on the host.
+from shmobster import video as _vid
+import json as _json
+import subprocess as _sp
+_vid_saved = (_vid.binary, _vid._run, _vid._staging)
+_vid_calls = []
+# A YouTube auto track as it really comes: each cue repeats the line before it,
+# words carry inline timing tags, and a 10ms cue repeats the last line again.
+_VTT_AUTO = (
+    "WEBVTT\nKind: captions\nLanguage: en\n\n"
+    "00:00:12.559 --> 00:00:14.350 align:start position:0%\n \n"
+    "so<00:00:12.759><c> in</c>\n\n"
+    "00:00:14.350 --> 00:00:14.360 align:start position:0%\nso in\n \n\n"
+    "00:00:14.360 --> 00:00:17.029 align:start position:0%\nso in\n"
+    "college<00:00:15.360><c> I</c><00:00:15.440><c> was</c><00:00:16.160><c> a&amp;b</c>\n\n"
+    "00:00:17.029 --> 00:00:17.039 align:start position:0%\ncollege I was a&b\n \n\n"
+    "00:00:47.000 --> 00:00:49.000 align:start position:0%\ncollege I was a&b\n"
+    "thirty<00:00:47.500><c> seconds</c><c> later</c>\n\n"
+    "01:00:05.000 --> 01:00:07.000\nan hour in\n"
+)
+_INFO = {"id": "dQw4w9WgXcQ", "title": "Acme Enterprises quarterly ```all-hands", "channel": "acme-enterprises",
+         "duration": 3725, "language": "en", "subtitles": {},
+         "automatic_captions": {"en-orig": [{"ext": "vtt"}], "en": [{"ext": "vtt"}], "fr": [{"ext": "vtt"}]}}
+
+
+def _vid_stub(info=None, vtt=None, fail1=None, fail2=None):
+    def _run(argv, work):
+        _vid_calls.append(argv)
+        if "-J" in argv:
+            if fail1:
+                return _sp.CompletedProcess(argv, 1, "", fail1)
+            return _sp.CompletedProcess(argv, 0, _json.dumps(info), "")
+        if fail2:
+            return _sp.CompletedProcess(argv, 1, "", fail2)
+        key = argv[argv.index("--sub-langs") + 1].replace("\\", "")
+        with open(os.path.join(work, f"sub.{key}.vtt"), "w") as fh:
+            fh.write(vtt)
+        return _sp.CompletedProcess(argv, 0, "", "")
+    return _run
+
+
+_vid_pol = {"allow_domains": ["*.youtube.com"]}
+try:
+    _vid.binary = lambda: "/opt/stub/yt-dlp"
+    _vid._staging = lambda pol: tempfile.mkdtemp()
+    # a video with auto subtitles comes back readable: tags and timing gone,
+    # rolling duplicates collapsed, a timestamp roughly every 30 seconds
+    _vid._run = _vid_stub(_INFO, _VTT_AUTO)
+    _out = _real_tools_dispatch("video_transcript", {"url": "https://youtu.be/dQw4w9WgXcQ?t=5"}, _vid_pol)
+    assert "subtitles: en-orig, auto-generated" in _out, _out
+    assert "[00:12] so in college I was a&b" in _out, _out
+    assert "[00:47] thirty seconds later" in _out and "[1:00:05] an hour in" in _out, _out
+    assert _out.count("so in") == 1 and _out.count("college I was") == 1, _out
+    assert "<c>" not in _out and "-->" not in _out and "&amp;" not in _out, _out
+    assert "duration: 1:02:05" in _out and "channel: acme-enterprises" in _out, _out
+    # the uploader's title and text are fenced data; the fence outgrows a run inside
+    assert "quoted here as data" in _out and "````" in _out, _out[:300]
+    assert _out.split("````", 1)[1].lstrip("\n").startswith("title: Acme Enterprises"), _out
+    # never the video: every yt-dlp run skips the download, stays on the youtube
+    # extractor, ignores config, and gets a canonical URL rebuilt from the id
+    # after "--" -- the pasted URL (here with ?t=5) never reaches it
+    assert len(_vid_calls) == 2, _vid_calls
+    for _a in _vid_calls:
+        assert "--skip-download" in _a and "--ignore-config" in _a, _a
+        assert _a[_a.index("--use-extractors") + 1] == "youtube", _a
+        assert not any("youtu.be" in x or "t=5" in x for x in _a), _a
+    assert _vid_calls[0][-2:] == ["--", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"], _vid_calls[0]
+    assert "--write-auto-subs" in _vid_calls[1] and "--write-subs" not in _vid_calls[1], _vid_calls[1]
+    # a manual track wins over the auto one
+    _vid_calls.clear()
+    _vid._run = _vid_stub({**_INFO, "subtitles": {"en": [{"ext": "vtt"}]}},
+                          "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello there\n")
+    _out = _real_tools_dispatch("video_transcript", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}, _vid_pol)
+    assert "subtitles: en, manual" in _out and "[00:01] Hello there" in _out, _out
+    assert "--write-subs" in _vid_calls[1], _vid_calls[1]
+    # an auto track in another language is a machine translation and says so
+    _vid._run = _vid_stub(_INFO, "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBonjour\n")
+    _out = _real_tools_dispatch("video_transcript", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "lang": "fr"}, _vid_pol)
+    assert "machine-translated from en" in _out, _out
+    # no subtitles: one plain line, and no second run
+    _vid_calls.clear()
+    _vid._run = _vid_stub({**_INFO, "automatic_captions": {}})
+    _out = _real_tools_dispatch("video_transcript", {"url": "https://www.youtube.com/shorts/dQw4w9WgXcQ"}, _vid_pol)
+    assert _out == "no transcript: the video has no subtitles, manual or auto-generated", _out
+    assert len(_vid_calls) == 1, _vid_calls
+    # private, age-gated, region-blocked: a fixed line, never yt-dlp's stderr
+    for _err, _want in (("ERROR: [youtube] dQw4w9WgXcQ: Private video. Sign in if you've been granted access", "private"),
+                        ("ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age.", "age-restricted"),
+                        ("ERROR: [youtube] dQw4w9WgXcQ: The uploader has not made this video available in your country", "region"),
+                        ("ERROR: [youtube] dQw4w9WgXcQ: This video is unavailable", "unavailable"),
+                        ("ERROR: something new https://x.test/?sig=SECRETSIG", "could not read")):
+        _vid._run = _vid_stub(fail1=_err)
+        _out = _real_tools_dispatch("video_transcript", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}, _vid_pol)
+        assert _out.startswith("no transcript: ") and _want in _out and "\n" not in _out, (_err, _out)
+        assert "SECRETSIG" not in _out and "ERROR" not in _out, _out
+    # a channel without the host is refused before yt-dlp runs, and the shell's
+    # list decides, not web_fetch's wider read_domains
+    _vid_calls.clear()
+    for _pol in ({"allow_domains": ["github.com"]}, {},
+                 {"allow_domains": ["github.com"], "read_domains": ["*"]}):
+        _out = _real_tools_dispatch("video_transcript", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}, _pol)
+        assert "not in this channel's allow_domains" in _out, (_pol, _out)
+    # only YouTube video links, and only a plain language code
+    for _args in ({"url": "https://vimeo.com/123456"}, {"url": "http://127.0.0.1/watch?v=dQw4w9WgXcQ"},
+                  {"url": "https://www.youtube.com/watch?v=short"}, {"url": "file:///etc/passwd"},
+                  {"url": "https://www.youtube.com.evil.test/watch?v=dQw4w9WgXcQ"}):
+        assert "YouTube videos only" in _real_tools_dispatch("video_transcript", _args, _vid_pol), _args
+    for _lang in ("all", ".*", "en,fr", "-en"):
+        _out = _real_tools_dispatch("video_transcript", {"url": "https://youtu.be/dQw4w9WgXcQ", "lang": _lang}, _vid_pol)
+        assert "language code" in _out, (_lang, _out)
+    assert _vid_calls == [], "a refused call must never run yt-dlp"
+    # capped, with a truncation note
+    _long = "WEBVTT\n\n" + "".join(f"00:{i // 60:02d}:{i % 60:02d}.000 --> 00:{i // 60:02d}:{i % 60:02d}.500\nline number {i} of a long talk\n\n" for i in range(3000))
+    _vid._run = _vid_stub(_INFO, _long)
+    _out = _real_tools_dispatch("video_transcript", {"url": "https://youtu.be/dQw4w9WgXcQ"}, _vid_pol)
+    assert "[truncated at 20000 of " in _out, _out[-200:]
+    # yt-dlp's files land outside everything the channel may write
+    _vid._staging = _vid_saved[2]
+    _st_saved, _vid._STAGING = _vid._STAGING, os.path.join(tempfile.gettempdir(), "yt-staging")
+    try:
+        assert _vid._staging({}) is None, "a staging root inside the sandbox's writes must be refused"
+    finally:
+        _vid._STAGING = _st_saved
+    # offered only when yt-dlp is installed; called anyway, it says why not
+    assert "video_transcript" in [t["function"]["name"] for t in tools.offered()]
+    _vid.binary = lambda: None
+    assert "video_transcript" not in [t["function"]["name"] for t in tools.offered()]
+    assert "yt-dlp is not installed" in _real_tools_dispatch("video_transcript", {"url": "https://youtu.be/dQw4w9WgXcQ"}, _vid_pol)
+finally:
+    _vid.binary, _vid._run, _vid._staging = _vid_saved
 
 print(f"selfcheck OK -- shmobster {_b}")

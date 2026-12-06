@@ -242,7 +242,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     spend.begin(channel, policy)
     flagging = False
     surface_tools = set()
-    tool_schemas = list(tools.TOOLS)
+    tool_schemas = tools.offered()
     if surface is not None:
         # The slack tools read and post through a Slack client, so only a Slack
         # surface gets them; approving, policy and learning work on any (#336).

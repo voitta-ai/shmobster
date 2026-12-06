@@ -2105,6 +2105,26 @@ model. It is not a browser -- a page this mangles is one to open in a browser,
 and saying so beats pretending. Firecrawl or similar can sit behind the same
 tool later if extraction quality ever demands it; the gates would not change.
 
+## Reading a video's subtitles (#530)
+
+`video_transcript` returns a YouTube video's subtitles as text: title, channel,
+duration, whether the track is the uploader's or auto-generated, then the text
+with the rolling duplicates of auto captions removed and a timestamp about
+every 30 seconds, capped at 20,000 characters. It uses `yt-dlp --skip-download`,
+so no video or audio is fetched and nothing is paid for. A video with no
+subtitles, or one that is private, age-restricted or region-blocked, comes back
+as one plain line.
+
+- **Optional.** It is offered only when `yt-dlp` is on the service's PATH
+  (`brew install yt-dlp`); without it the tool is not offered at all. The
+  check runs each turn, so no restart is needed after installing it.
+- **Gated by `allow_domains`**, the shell's list, on `www.youtube.com` (or a
+  glob that covers it), not by `read_domains`: yt-dlp has none of `web_fetch`'s
+  guards.
+- **Only a YouTube video id reaches yt-dlp.** The canonical watch URL is rebuilt
+  from it, yt-dlp runs on its YouTube extractor only, with no config, cache,
+  cookies or credentials, and what comes back is fenced as the uploader's text.
+
 ## What it costs (#190)
 
 Every model call records what it cost, on the rung that actually answered, into

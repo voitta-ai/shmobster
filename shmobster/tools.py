@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 
-from . import approvals, config, cost as cost_mod, gitcfg, grant, identity, mcp, policy as policy_mod, redact, sandbox, skills, trajectory, web, yolt_gate
+from . import approvals, config, cost as cost_mod, gitcfg, grant, identity, mcp, policy as policy_mod, redact, sandbox, skills, trajectory, video, web, yolt_gate
 
 RUN_SHELL = {
     "type": "function",
@@ -156,7 +156,42 @@ CLONE_REPO = {
     },
 }
 
+VIDEO_TRANSCRIPT = {
+    "type": "function",
+    "function": {
+        "name": "video_transcript",
+        "description": (
+            "Read a YouTube video's subtitles as text -- use it when someone pastes "
+            "a YouTube link and wants to know what the video says, instead of "
+            "guessing from the title or calling web_fetch, which sees only the "
+            "page's scripts. Returns the title, channel, duration, whether the "
+            "subtitles are the uploader's or auto-generated, and the text with a "
+            "timestamp about every 30 seconds; or one line saying why there is no "
+            "transcript (none exists, private, age-restricted, region-blocked), "
+            "which you report as is rather than filling in."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "The youtube.com or youtu.be video link."},
+                "lang": {"type": "string", "description": (
+                    "Optional language code such as en, de or pt-BR. Omit it to get "
+                    "the video's own language.")},
+            },
+            "required": ["url"],
+        },
+    },
+}
+
 TOOLS = [RUN_SHELL, DESCRIBE, REPORT_COST, WEB_FETCH, WITHDRAW, CLONE_REPO]
+
+
+def offered():
+    """The tools a turn is offered: TOOLS, plus video_transcript when yt-dlp
+    is installed (#530). Asked per turn, so a host that gains or loses yt-dlp
+    is right on its next turn; a tool that can only fail is not offered."""
+    retval = TOOLS + ([VIDEO_TRANSCRIPT] if video.binary() else [])
+    return retval
 
 _CLONE_TIMEOUT = 300
 # Outside every channel tree: clones land here first (clone_repo).
@@ -637,6 +672,8 @@ def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None):
         retval = web.tool(args.get("url", ""), policy)
     elif name == "clone_repo":
         retval = clone_repo(args.get("repo", ""), policy)
+    elif name == "video_transcript":
+        retval = video.tool(args.get("url", ""), policy, args.get("lang"))
     elif name == "report_cost":
         retval = report_cost(channel, thread_ts)
     elif name == "describe_capabilities":

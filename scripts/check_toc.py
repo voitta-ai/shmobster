@@ -36,6 +36,7 @@ def slug(text):
 def prose(lines):
     """(line number, line) for each line outside fenced code."""
     close = None
+    opened = 0
     for n, line in enumerate(lines, 1):
         if close is not None:
             if close.match(line):
@@ -45,8 +46,14 @@ def prose(lines):
         if m:
             run = m.group(1)
             close = re.compile(_CLOSE % (re.escape(run[0]), len(run)))
+            opened = n
             continue
         yield n, line
+    if close is not None:
+        # Unclosed, this scan skipped everything after it. GitHub may not
+        # have (a fence in a list item ends with the item), so whatever was
+        # skipped went unchecked: fail rather than pass on what was not read.
+        raise ValueError(f"README.md:{opened}: fence never closes; nothing after it was checked")
 
 
 def headings(lines):
@@ -88,7 +95,11 @@ def expected(heads):
 
 def main():
     lines = README.read_text().splitlines()
-    heads = headings(lines)
+    try:
+        heads = headings(lines)
+    except ValueError as exc:
+        print(exc)
+        return 1
     want = expected(heads)
     if "--print" in sys.argv:
         for lvl, text, anchor in want:

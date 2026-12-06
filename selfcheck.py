@@ -5490,6 +5490,11 @@ try:
     _room528 = tools._MAX_OUTPUT - len(_err528)
     _so528 = tools._failure_output("a" * (_room528 - 5) + "SEKRETVALUE528", _err528)
     assert "SEKRE" not in _so528, _so528[-200:]
+    # ...and a credential split across the two streams is caught in the join
+    _x528 = tools._failure_output("out SEKRET", "VALUE528 fatal: no")
+    assert "SEKRET" not in _x528 and "VALUE528" not in _x528 and "fatal: no" in _x528, _x528
+    _xl528 = tools._failure_output("a" * 9000 + "SEKRET", "VALUE528" + "b" * 50 + " fatal: end")
+    assert "SEKRET" not in _xl528 and _xl528.endswith("fatal: end") and len(_xl528) < 4100, _xl528[-100:]
 finally:
     redact.scrub = _scrub528
 (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528

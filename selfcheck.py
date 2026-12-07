@@ -5434,6 +5434,11 @@ assert slack_blocks.receipt("y" * 5000) == "y" * 2900, "success output is cut as
 _rl528 = slack_blocks.receipt("APPROVED by <@U> and ran: echo " + "c" * 3000 + "\n"
                               + trajectory.FAILED_PREFIX + "7)\n" + "o" * 2000 + "\nstderr:\nboom")
 assert len(_rl528) <= 2900 and _rl528.startswith(trajectory.FAILED_PREFIX + "7)") and _rl528.endswith("boom"), _rl528[:80]
+# ...and when it straddles either edge of the cut, at every offset near both
+for _pad in list(range(1640, 1720)) + list(range(3080, 3140)):
+    _rs528 = slack_blocks.receipt("APPROVED: " + "c" * _pad + "\n" + trajectory.FAILED_PREFIX + "7)\n"
+                                  + "o" * (4300 - _pad))
+    assert len(_rs528) <= 2900 and trajectory.FAILED_PREFIX + "7)" in _rs528, (_pad, len(_rs528))
 assert "slack_blocks.receipt(result)" in open("shmobster/slack_app.py").read()
 assert "result[:2900]" not in open("shmobster/slack_app.py").read()
 # ...and the resumed turn is pointed at the exit code and stderr

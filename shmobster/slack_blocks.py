@@ -266,13 +266,18 @@ def receipt(result):
     # The status line can sit in the middle of the cut, behind a long command
     # (#534 review): carry it to the top, since it is the line the resumed
     # turn is told to cite.
+    # Whole or not at all: a line straddling either edge of the cut counts as
+    # cut. Decided against the head shortened for it, so carrying it cannot
+    # itself push a line that would have fitted out of the head.
     at = result.find(trajectory.FAILED_PREFIX)
     status = result[at:].split("\n", 1)[0] + "\n"
     head_room = _RECEIPT_MAX - _RECEIPT_TAIL - len(marker)
-    if head_room <= at < len(result) - _RECEIPT_TAIL:
-        head_room -= len(status)
-    else:
+    in_head = at + len(status) - 1 <= head_room - len(status)
+    in_tail = at >= len(result) - _RECEIPT_TAIL
+    if in_head or in_tail:
         status = ""
+    else:
+        head_room -= len(status)
     retval = (status + result[:head_room] + marker + result[-_RECEIPT_TAIL:])
     return retval
 

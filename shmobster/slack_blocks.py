@@ -263,8 +263,17 @@ def receipt(result):
         retval = result[:_RECEIPT_MAX]
         return retval
     marker = "\n...[truncated]...\n"
-    retval = (result[:_RECEIPT_MAX - _RECEIPT_TAIL - len(marker)] + marker
-              + result[-_RECEIPT_TAIL:])
+    # The status line can sit in the middle of the cut, behind a long command
+    # (#534 review): carry it to the top, since it is the line the resumed
+    # turn is told to cite.
+    at = result.find(trajectory.FAILED_PREFIX)
+    status = result[at:].split("\n", 1)[0] + "\n"
+    head_room = _RECEIPT_MAX - _RECEIPT_TAIL - len(marker)
+    if head_room <= at < len(result) - _RECEIPT_TAIL:
+        head_room -= len(status)
+    else:
+        status = ""
+    retval = (status + result[:head_room] + marker + result[-_RECEIPT_TAIL:])
     return retval
 
 

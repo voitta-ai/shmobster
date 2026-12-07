@@ -5430,6 +5430,10 @@ assert tools.execute("sh -c 'echo ok; echo warn >&2'", _p54) == "ok\nwarn"
 _rc528 = slack_blocks.receipt(_fout528)
 assert len(_rc528) <= 2900 and "fatal: could not read from remote repository acme" in _rc528, _rc528[-300:]
 assert slack_blocks.receipt("y" * 5000) == "y" * 2900, "success output is cut as before"
+# ...including its exit status when a long command pushes it into the cut
+_rl528 = slack_blocks.receipt("APPROVED by <@U> and ran: echo " + "c" * 3000 + "\n"
+                              + trajectory.FAILED_PREFIX + "7)\n" + "o" * 2000 + "\nstderr:\nboom")
+assert len(_rl528) <= 2900 and _rl528.startswith(trajectory.FAILED_PREFIX + "7)") and _rl528.endswith("boom"), _rl528[:80]
 assert "slack_blocks.receipt(result)" in open("shmobster/slack_app.py").read()
 assert "result[:2900]" not in open("shmobster/slack_app.py").read()
 # ...and the resumed turn is pointed at the exit code and stderr
@@ -5501,6 +5505,11 @@ try:
     # ...and a credential split across the two streams is caught in the join
     _x528 = tools._failure_output("out SEKRET", "VALUE528 fatal: no")
     assert "SEKRET" not in _x528 and "VALUE528" not in _x528 and "fatal: no" in _x528, _x528
+    # ...and a value ending in whitespace is scrubbed before any trim
+    redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]").replace("TAILSECRET528 ", "[ws]")
+    _ws528 = tools._failure_output("out TAILSECRET528 ", "fatal: no")
+    assert "TAILSECRET" not in _ws528, _ws528
+    redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]")
     _xl528 = tools._failure_output("a" * 9000 + "SEKRET", "VALUE528" + "b" * 50 + " fatal: end")
     assert "SEKRET" not in _xl528 and _xl528.endswith("fatal: end") and len(_xl528) < 4100, _xl528[-100:]
 finally:

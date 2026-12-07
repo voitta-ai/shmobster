@@ -465,23 +465,27 @@ def _failure_output(stdout, stderr):
     head ends stdout and whose tail starts stderr is recognized only in the
     join, which is how the output used to be scrubbed; split and labelled, it
     would pass as two fragments. When the join scrubs differently from the
-    parts, the output stays joined, with its head and its tail kept."""
+    parts, the output stays joined, with its head and its tail kept.
+
+    Each stream is scrubbed once, and trimmed only after (#534 review):
+    stripping first would cut a configured value that ends in whitespace."""
     joined = redact.scrub(stdout + stderr)
-    if joined != redact.scrub(stdout) + redact.scrub(stderr):
+    std_scrubbed, err_scrubbed = redact.scrub(stdout), redact.scrub(stderr)
+    if joined != std_scrubbed + err_scrubbed:
         joined = joined.strip()
         if len(joined) > _MAX_OUTPUT:
             joined = (joined[:_MAX_OUTPUT - _STDERR_TAIL] + "\n...[truncated]...\n"
                       + joined[-_STDERR_TAIL:])
         retval = joined
         return retval
-    err = redact.scrub(stderr.strip())
+    err = err_scrubbed.strip()
     if len(err) > _STDERR_TAIL:
         err = err[-_STDERR_TAIL:]
         err_label = f"stderr (last {_STDERR_TAIL} chars):"
     else:
         err_label = "stderr:"
     room = max(0, _MAX_OUTPUT - len(err))
-    std = redact.scrub(stdout.strip())
+    std = std_scrubbed.strip()
     if len(std) > room:
         std = std[:room] + "\n...[truncated]"
     parts = ([std] if std else []) + ([f"{err_label}\n{err}"] if err else [])

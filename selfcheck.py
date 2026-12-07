@@ -5424,6 +5424,14 @@ assert _tail528.startswith(trajectory.FAILED_PREFIX + "3)"), _tail528[:80]
 assert "stderr (last" in _tail528 and _tail528.rstrip().endswith("final-error-line"), _tail528[-200:]
 # success output is untouched
 assert tools.execute("sh -c 'echo ok; echo warn >&2'", _p54) == "ok\nwarn"
+# ...and the Slack receipt that replaces the card keeps a failure's tail: with
+# other cards still parked, the resumed turn reads an earlier outcome only
+# from the thread (#534 review)
+_rc528 = slack_blocks.receipt(_fout528)
+assert len(_rc528) <= 2900 and "fatal: could not read from remote repository acme" in _rc528, _rc528[-300:]
+assert slack_blocks.receipt("y" * 5000) == "y" * 2900, "success output is cut as before"
+assert "slack_blocks.receipt(result)" in open("shmobster/slack_app.py").read()
+assert "result[:2900]" not in open("shmobster/slack_app.py").read()
 # ...and the resumed turn is pointed at the exit code and stderr
 handler.handle = lambda text, **kw: text
 _rtext528 = handler.resume("k", True, "git fetch acme", _fout528, user_id="U_TRUSTED")

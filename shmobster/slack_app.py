@@ -544,7 +544,7 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         blocks = slack_blocks.proposal(req_id, prop, admin_tools._trusted_tags()) if prop else []
         blocks.insert(0, {"type": "section", "text": {"type": "mrkdwn", "text": f":warning: {result[len(learning.RETRY):].strip()[:2800]}"}})
     else:
-        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"```{result[:2900]}```"}}]
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": f"```{slack_blocks.receipt(result)}```"}}]
     # A channel that opened while the command ran (a click in one already open
     # withdrew the card above): the run stands, but its output is not written
     # there (#525 review). The resume below stops on the same check.
@@ -558,7 +558,7 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         result = f"[{req_id}] not shown: this channel is no longer private."
         blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": result}}]
     try:
-        client.chat_update(channel=channel, ts=message_ts, text=result[:2900], blocks=blocks)
+        client.chat_update(channel=channel, ts=message_ts, text=slack_blocks.receipt(result), blocks=blocks)
     except Exception:
         logging.exception("could not update approval message")
         # Not allowed to raise (#520 review): the request is consumed and its
@@ -567,7 +567,7 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         # this one. A new post, so privacy is read again first (#525 review).
         try:
             if why is None and slack_privacy.closed(client, channel) is None:
-                client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=result[:2900])
+                client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=slack_blocks.receipt(result))
         except Exception:
             logging.exception("could not post the approval result either")
     # The receipt becomes a verdict: :eyes: meant "heard you", and it has to

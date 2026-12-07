@@ -6,7 +6,7 @@ offline -- and rendering an approval card is exactly the kind of thing that
 needs a regression test, since it is one of the surfaces a credential can reach
 (#72). Separate from `approvals` because that module is deliberately
 ingest-agnostic: it owns the queue, each ingest renders its own surface."""
-from . import approvals, redact
+from . import approvals, redact, trajectory
 
 # Slack refuses a section whose text runs past 3000 characters
 # (`invalid_blocks`), and a parked command can be far longer than that. Past
@@ -245,6 +245,26 @@ def waiting_note(req_id, details, waiting):
         + cards + extra
         + ["It continues on its own once the last one is approved or denied -- "
            "no need to re-mention me. If one of them is stale, ask me to withdraw it."])
+    return retval
+
+
+_RECEIPT_MAX = 2900
+_RECEIPT_TAIL = 1200
+
+
+def receipt(result):
+    """An approved command's result as the card it replaces shows it, inside
+    Slack's 3000-character section limit. A failure keeps its end as well as
+    its head (#534 review): its stderr tail comes last, and when other cards
+    in the thread are still parked, this receipt is the only place the
+    resumed turn reads an earlier card's outcome -- it reads the thread. A
+    head cut there dropped the line that said why, and the agent guessed."""
+    if len(result) <= _RECEIPT_MAX or not trajectory.failed(result):
+        retval = result[:_RECEIPT_MAX]
+        return retval
+    marker = "\n...[truncated]...\n"
+    retval = (result[:_RECEIPT_MAX - _RECEIPT_TAIL - len(marker)] + marker
+              + result[-_RECEIPT_TAIL:])
     return retval
 
 

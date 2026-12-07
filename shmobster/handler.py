@@ -76,8 +76,10 @@ _NO_INVENTED_RULES = (
     # the invented cause. The tool result carries the recorded reason on its
     # own line; the instruction is to repeat it, not to interpret it.
     "When a command parks for approval, give the reason exactly as the tool "
-    "result's \"Reason recorded by shmobster\" line states it, in quotes. Do not "
-    "restate, shorten or explain it, and do not offer a cause of your own. When an "
+    "result's \"Reason recorded by shmobster\" line states it, in quotes, in the "
+    "part written for the approver. Anything you say about it in plain words for "
+    "the person who asked must agree with that line; never offer a cause it does "
+    "not state. When an "
     "approved command fails, explain the failure from its exit code and stderr as "
     "shown, citing them; if they do not show why, say that rather than guess."
 )

@@ -406,6 +406,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         # the last allowed iteration reaches MAX_TOOL_STEPS having finished,
         # and telling that one it was cut off invites the user to ask for work
         # that is already done (Codex adversarial review, #251).
+        # Read before the trajectory drains the turn's calls.
+        _usage = cost.usage_line(cost.peek()) if policy.get("show_usage") else None
         # Recorded before the reply goes out, only for channel turns: a script
         # or a test calling handle() directly has no thread to learn from.
         if channel:
@@ -433,6 +435,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
             trajectory.record(channel, user_id, thread_ts, text, trace, answer,
                               cost.drain(), flag_skill=_flag, flag_considered=_considered)
         retval = _finalize(answer, steps, capped)
+        if _usage:
+            retval += "\n\n" + _usage
         return retval
 
     try:

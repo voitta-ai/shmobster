@@ -8,7 +8,7 @@ import json
 import logging
 import re
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -282,6 +282,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # tool_schemas() also populates mcp's per-turn resolution map that dispatch
     # reads, so this must run before the tool loop.
     tool_schemas += mcp.tool_schemas(channel, policy)
+    # Claude sessions on the host (#542): a Slack thread only, since a reply
+    # comes back as a turn the Slack ingest runs there.
+    if policy.get("claude_sessions") and surface is not None and surface.client is not None:
+        tool_schemas += peers.TOOLS
     system = _system_prompt()
     if skill_menu:
         system += "\n\n" + skill_menu
@@ -464,6 +468,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # new scope instead of the stale dict from turn start (#58).
                     policy = policy_mod.resolve(channel, user_id)
                     spend.begin(channel, policy)
+                elif name in peers.NAMES and policy.get("claude_sessions"):
+                    result = peers.dispatch(name, args, {
+                        "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
+                        "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster"})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

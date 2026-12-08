@@ -1478,6 +1478,17 @@ and a fetch off `allow_domains` is a card like any other. So a channel-trusted
 user can release anything that channel's credentials reach. Give a channel
 with delegates only credentials scoped to that channel.
 
+Give a channel with delegates **a working folder no person works in**: a clone
+of its own, not the checkout you or your own coding sessions use (#540). An
+approved command runs in the channel's `cwd`, and a `git checkout <ref> --
+<paths>` approved there to "read" a branch overwrites and stages files in that
+folder, ready for the next commit made from it by anyone. The agent is told to
+read other refs with `git show`, `git diff` or `clone_repo`, and a card for a
+git command that changes files (`checkout`, `switch`, `restore`, `reset`,
+`clean`, `stash`, `merge`, `rebase`, `pull`, `cherry-pick`, `revert`, `am`,
+`apply`, `rm`, `mv`) says so in a line of its own, whatever the model wrote
+about it. Neither replaces a separate folder.
+
 The `trusted_users` gate protects **config changes and approvals**, not general
 use.
 

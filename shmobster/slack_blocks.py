@@ -6,7 +6,7 @@ offline -- and rendering an approval card is exactly the kind of thing that
 needs a regression test, since it is one of the surfaces a credential can reach
 (#72). Separate from `approvals` because that module is deliberately
 ingest-agnostic: it owns the queue, each ingest renders its own surface."""
-from . import approvals, redact, trajectory
+from . import approvals, policy, redact, trajectory
 
 # Slack refuses a section whose text runs past 3000 characters
 # (`invalid_blocks`), and a parked command can be far longer than that. Past
@@ -155,6 +155,7 @@ def approval(req_id, req):
     button and a human typing the id -- must resolve to nothing after a restart
     rather than to whichever request inherited its number."""
     reason = escape(redact.scrub(req["reason"]))
+    warning = policy.tree_warning(req["command"])
     retval = [
         {
             "type": "section",
@@ -175,6 +176,7 @@ def approval(req_id, req):
                      f"are sure [{req_id}] ({reason})\n"
                      if req.get("refused") else
                      f":lock: *Needs approval* [{req_id}] ({reason})\n")
+                    + (f":warning: *{escape(warning)}*\n" if warning else "")
                 ) + _command(req),
             },
         },

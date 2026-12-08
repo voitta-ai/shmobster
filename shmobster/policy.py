@@ -580,6 +580,55 @@ def _shell_tokens(command):
     return retval
 
 
+# git subcommands that change files in the working tree, or what is staged
+# there (#540). Not a gate: a card that carries one of these says so in plain
+# words, whatever the model wrote about the command.
+_TREE_CHANGING_GIT = frozenset({
+    "checkout", "switch", "restore", "reset", "clean", "stash", "merge", "rebase",
+    "pull", "cherry-pick", "revert", "am", "apply", "rm", "mv",
+})
+_STASH_READS = frozenset({"list", "show"})
+_GIT_OPTS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+
+
+def changes_tree(command):
+    """The git subcommands in `command` that rewrite files in the folder it
+    runs in, in order, e.g. ['checkout']. Empty when there are none. A command
+    that will not lex is matched on its text, so the warning errs toward being
+    shown."""
+    segs = _gh_segment_tokens(command, "git")
+    if segs is None:
+        found = re.findall(r"(?<![\w.-])git\b[^;&|]*?\b(" + "|".join(
+            re.escape(s) for s in sorted(_TREE_CHANGING_GIT)) + r")\b", command)
+        return list(dict.fromkeys(found))
+    retval = []
+    for seg in segs:
+        i = next(k for k, t in enumerate(seg) if os.path.basename(t) == "git") + 1
+        while i < len(seg) and seg[i].startswith("-"):
+            i += 2 if seg[i] in _GIT_OPTS_WITH_VALUE else 1
+        if i >= len(seg):
+            continue
+        sub = seg[i]
+        if sub == "stash" and i + 1 < len(seg) and seg[i + 1] in _STASH_READS:
+            continue
+        if sub in _TREE_CHANGING_GIT and sub not in retval:
+            retval.append(sub)
+    return retval
+
+
+def tree_warning(command):
+    """One plain sentence for an approval card when `command` changes files in
+    the folder it runs in, else None (#540). Written for an approver who does
+    not use git, and independent of the model's own description."""
+    subs = changes_tree(command)
+    if not subs:
+        return None
+    retval = ("This command CHANGES FILES in the folder it runs in (git "
+              + ", ".join(subs) + "): files there are overwritten or staged, and "
+              "anyone working in that folder sees the change. It is not a read.")
+    return retval
+
+
 def _mentions(command, name):
     """True when `name` appears as a word anywhere in the raw text, glued to a
     separator or not. Over-reports on purpose (`grep gh f` counts): it only

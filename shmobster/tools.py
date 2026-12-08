@@ -40,7 +40,10 @@ RUN_SHELL = {
             "request id and runs only after a trusted user approves it "
             "(approve_command) -- relay that id to the user instead of retrying; "
             "commands outside this channel's scope are blocked. Prefer read-only "
-            "inspection."
+            "inspection. To read another branch or ref, use `git show <ref>:<path>`, "
+            "`git diff`, `git log`, or clone_repo -- never `git checkout`, `git "
+            "switch`, `git restore` or `git reset` in the channel's folder: a person "
+            "may be working in it, and those overwrite and stage their files."
         ),
         "parameters": {
             "type": "object",

@@ -594,6 +594,16 @@ def capabilities(policy, channel=None):
     lines.append(f"- working directory: {policy_mod.cwd_for(policy)}")
     lines.append("- git and gh: " + _listed(
         policy.get("github_repos"), "no repo restriction"))
+    # Which GitHub writes run without a card (#546). A model reading only the
+    # read scope above told its asker an issue would need approval in a
+    # channel that lets it through.
+    if "github_write" in policy:
+        _free = policy.get("github_write_free") if policy.get("github_write") else None
+        lines.append("- GitHub writes: " + _listed(policy.get("github_write"), "none") + (
+            "; without a card: `git push` and gh " + ", ".join(sorted(grant.FREE_GH_NOUNS))
+            + (" (for trusted users only)" if _free == "trusted" else "")
+            + "; other gh commands, aliases and extensions still park"
+            if _free in ("all", "trusted") else "; every write parks for approval"))
     lines.append("- AWS: " + (f"profile {policy['aws_profile']}" if policy.get("aws_profile")
                               else "no profile; no AWS credentials unless a command brings its own"))
     # "Parks" spelled out for the listed case too: an agent reading only the

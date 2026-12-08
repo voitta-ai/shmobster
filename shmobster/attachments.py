@@ -99,17 +99,29 @@ def _fetch(url):
 # rung (codex_llm) is known to drop them, so it swaps each SENT wording for its
 # NOT SHOWN twin.
 IMAGE_SENT = " -- sent to you as an image, below]"
-IMAGE_NOT_SHOWN = (" -- NOT shown to you: the model answering now is text-only; do not "
-                   "describe or guess at it]")
+# The NOT SHOWN pair says why (#547). "The model answering now is
+# text-only" left the cause open, and asked to explain, the agent invented one:
+# that only a notice had arrived and the file had not, which was filed as a
+# delivery bug. The file had arrived and been saved; a fallback that cannot read
+# images was answering because the image-reading model was out of the chain.
+IMAGE_NOT_SHOWN = (" -- NOT shown to you on this answer: the model that reads images is "
+                   "unavailable right now, so a text-only fallback is answering. The file "
+                   "itself did arrive; this is not a missing or "
+                   "failed attachment. Do not describe or guess at it]")
 IMAGES_SENT = ("## Attached images\nThe images attached to this message were sent to "
                "you as image input. If you can see them, describe what you see. If "
                "you cannot, say so plainly and do not guess at their content. An "
                "earlier answer in this conversation saying you could not read images "
                "was written before image attachments reached the model; it is no "
                "evidence either way, so judge from what you were given now.")
-IMAGES_NOT_SHOWN = ("## Attached images\nThe images attached to this message were NOT "
-                    "shown to you: the model answering now is text-only. Say you cannot "
-                    "see them this time, and do not describe or guess at their content.")
+IMAGES_NOT_SHOWN = ("## Attached images\nThe images attached to this message arrived, but "
+                    "they were NOT shown to "
+                    "you: the model that reads images is unavailable right now, and a "
+                    "text-only fallback is answering this one. Say exactly that -- you "
+                    "cannot see them on this answer because the image-reading model is "
+                    "unavailable, and they can be asked about again later. Do not "
+                    "describe or guess at their content, and do not say they failed to "
+                    "arrive or that only a notice came: neither is true.")
 
 # How the thread history names a file an earlier message carried (#456). History
 # is text, so the file is not sent again. The old label, "attachments I could not

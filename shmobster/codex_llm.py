@@ -191,7 +191,7 @@ def _text_of(content):
             if isinstance(item, dict) and item.get("type") == "text":
                 parts.append(item.get("text") or "")
             elif isinstance(item, dict) and item.get("type") == "image_url":
-                parts.append("[image omitted: codex fallback is text-only]")
+                parts.append("[image omitted: this fallback is text-only; the image itself arrived]")
         retval = "\n".join(p for p in parts if p)
     else:
         retval = str(content)

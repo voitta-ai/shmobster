@@ -257,6 +257,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     spend.begin(channel, policy)
     flagging = False
     surface_tools = set()
+    # Whether this turn's message already went out as an image and its caption
+    # (#471): then a blank answer posts nothing, rather than a second message
+    # that only confirms the first.
+    sent_image = []
     tool_schemas = list(tools.TOOLS)
     if surface is not None:
         # The slack tools read and post through a Slack client, so only a Slack
@@ -438,6 +442,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     logging.exception("post-answer skill check failed")
             trajectory.record(channel, user_id, thread_ts, text, trace, answer,
                               cost.drain(), flag_skill=_flag, flag_considered=_considered)
+        if sent_image and not (answer or "").strip() and not capped:
+            retval = ""
+            return retval
         retval = _finalize(answer, steps, capped)
         if _usage:
             retval += "\n\n" + _usage
@@ -477,6 +484,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     result = learning.dispatch(name, args, ctx)
                 elif name in surface_tools:
                     result = surface.call_tool(name, args, channel, user_id)
+                    if name == "send_image" and isinstance(result, str) and result.startswith("sent "):
+                        sent_image.append(True)
                 elif name in skills.NAMES:
                     result = skills.dispatch(name, args, channel)
                 elif name in mcp.names(channel, policy):

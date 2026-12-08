@@ -574,8 +574,11 @@ SEND_IMAGE = {
     "function": {
         "name": "send_image",
         "description": (
-            "Send an image file you made into this conversation, with an optional "
-            "caption. PNG, JPEG, GIF or WebP only, recognised by content, up to the "
+            "Send an image file you made into this conversation. The image and its "
+            "caption are one message: put what you want to say about the image in "
+            "`caption`, not in a reply after it, and do not follow a successful send "
+            "with a message confirming it. PNG, JPEG, GIF or WebP only, recognised by "
+            "content, up to the "
             "same size as an attached image, and the file must be inside your "
             "working directory. It goes out re-encoded as a PNG, without metadata. "
             "Returns whether it was sent; on 'could not send', "
@@ -586,7 +589,7 @@ SEND_IMAGE = {
             "properties": {
                 "path": {"type": "string",
                          "description": "The image file, absolute or relative to your working directory."},
-                "caption": {"type": "string", "description": "Optional text sent with the image."},
+                "caption": {"type": "string", "description": "Your line about the image, sent with it as one message."},
             },
             "required": ["path"],
         },
@@ -793,7 +796,10 @@ def send_image(channel, path, caption=""):
         return f"could not send: {why.get(outcome, outcome)}"
     kept, why = _keep_sent(channel, blob, path, part.get("attachment_id"))
     retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation; "
-              + (f"a copy of what was sent is at {kept}" if kept else f"no copy was kept: {why}"))
+              + (f"a copy of what was sent is at {kept}" if kept else f"no copy was kept: {why}")
+              + ". The image and its caption are your message. End the turn with an empty "
+              "answer unless you have more to say than the caption did; never a reply that "
+              "only confirms the send.")
     return retval
 
 
@@ -1564,9 +1570,11 @@ def _turn(data):
     if reply is None:    # past the spending cap, and told so this hour (#496)
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
-    send(channel, reply, reply_to=data["message_id"], key=key)
+    if reply:             # "": the answer went out as an image and its caption (#471)
+        send(channel, reply, reply_to=data["message_id"], key=key)
     _post_pending(channel, surface)
-    mirror_out(channel, identity.handle(user), text, reply)
+    if reply:
+        mirror_out(channel, identity.handle(user), text, reply)
 
 
 def _resolve_text(approved, req_id, channel, user, surface):
@@ -1616,7 +1624,8 @@ def _resume(channel, req_id, req, approved, result, user, surface):
             if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
                 _post_waiting(channel, req_id, details, waiting)
             return
-        send(channel, reply)
+        if reply:         # "": the answer went out as an image and its caption (#471)
+            send(channel, reply)
         _post_pending(channel, surface)
     except Exception:
         logging.exception("gateway: could not resume after [%s]", req_id)

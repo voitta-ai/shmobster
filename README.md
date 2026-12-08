@@ -865,6 +865,14 @@ machine's channel layout is versioned separately from the token/key config:
     with their repos and tree, because a channel that never parks anything
     looks exactly like a quiet one.
 
+  - `show_usage` -- `true` ends every answer in this channel with one line
+    naming the model(s) that answered and what the turn spent, e.g.
+    `model: claude-opus-5-5 | spend: $0.0421`. Calls with no price (a
+    subscription rung, a model missing from LiteLLM's cost map) are counted
+    separately rather than as $0. The figure covers the turn that produced the
+    message; a task resumed after an approval reports each turn on its own.
+    Off by default.
+
   - `skill_check` -- `true` runs the post-answer skill check (#232) in this
     channel. `flag_skill` is a tool the model may call *while composing*, so the
     judgment about a turn's conclusion is asked for before the conclusion exists;

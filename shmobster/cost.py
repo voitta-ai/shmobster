@@ -155,6 +155,29 @@ def total(calls):
     return retval
 
 
+def usage_line(calls):
+    """The per-response footer a channel opts into with `show_usage`: which
+    models answered and what the turn spent. None when the turn made no model
+    call. Unpriced calls are counted out loud, as `summarize` does, so a
+    subscription rung never reads as free."""
+    models = []
+    for c in calls or []:
+        m = c.get("model") if isinstance(c, dict) else None
+        if m and m not in models:
+            models.append(m)
+    cost, priced, unpriced = total(calls)
+    if not priced and not unpriced:
+        return None
+    if not priced:
+        spend = "unpriced"
+    else:
+        spend = f"${cost:.4f}"
+        if unpriced:
+            spend += f" + {unpriced} unpriced call(s)"
+    retval = f"model: {', '.join(models) or 'unknown'} | spend: {spend}"
+    return retval
+
+
 def summarize(calls):
     """A one-line human summary of a list of call records."""
     cost, priced, unpriced = total(calls)

@@ -1688,10 +1688,16 @@ def _post_pending(channel, surface):
         # A refusal and a question must not look alike (#172)
         head = (f"\u26d4 REFUSED by the classifier -- approve only if you are sure [{req_id}]{reason}"
                 if req.get("refused") else f"\U0001F512 Needs approval [{req_id}]{reason}")
+        # Plain words when it changes files (#540), on the short card too.
+        warning = policy.tree_warning(req["command"])
+        if warning:
+            head += "\n\u26a0\ufe0f " + warning
         card = _verbatim(head, cmd, _how_to_answer(channel, req_id))
         if gateway_text.size(card[0]) > gateway_text.LIMIT:      # a reason long enough to push it over:
             short = (f"\u26d4 REFUSED by the classifier -- approve only if you are sure [{req_id}]"
                      if req.get("refused") else f"\U0001F512 Needs approval [{req_id}]")
+            if warning:
+                short += "\n\u26a0\ufe0f " + warning
             card = _verbatim(short, cmd, _how_to_answer(channel, req_id))   # one message
         if gateway_text.size(card[0]) > gateway_text.LIMIT:      # a card is never split (#386 review)
             _card_failed(channel, req_id, surface, rejected=True)

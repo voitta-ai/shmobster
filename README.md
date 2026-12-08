@@ -865,6 +865,34 @@ machine's channel layout is versioned separately from the token/key config:
     with their repos and tree, because a channel that never parks anything
     looks exactly like a quiet one.
 
+  - `claude_sessions` -- `true` lets this channel talk to the Claude Code
+    sessions running on the deployment host (#542). **A deliberate sandbox
+    escape**: the receiving session acts with the operator's own permissions,
+    outside shmobster's sandbox, so give it only to a channel whose people you
+    would hand your terminal. Policy-file only; Slack channels only.
+
+    A trusted user lists the host's sessions with each one's grant
+    (`list_claude_sessions`) and grants or revokes a session by name
+    (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the
+    state file, so they survive a restart, and are keyed by session name: keep
+    names stable (for example `<workspace>:<tab>`), and know that a session can
+    rename itself. Once granted, anyone in the channel can have the agent
+    `message_claude_session`. The session's reply arrives later in the same
+    thread as a new turn with no asker, so it can never satisfy a trusted-user
+    check; five reply turns in a row without a human message in between stop
+    the exchange.
+
+    It speaks Claude Code's session messaging socket directly (the
+    `~/.claude/sessions/` registry, `peerProtocol` 1). Neither is a published
+    API, so a Claude Code upgrade can change them; sessions with another
+    protocol version are not listed. Replies come back to a socket shmobster
+    binds at `~/.shmobster/peers/peers.sock`, which no session lists, and only
+    from a session this process wrote to in the last hour. Every channel's
+    sandbox, this one included, is denied connections to that socket and to
+    Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
+    a grant nor forge a reply. In flight conversations do not survive a
+    restart: a reply that arrives after one is dropped and logged.
+
   - `show_usage` -- `true` ends every answer in this channel with one line
     naming the model(s) that answered and what the turn spent, e.g.
     `model: claude-opus-5-5 | spend: $0.0421`. Calls with no price (a

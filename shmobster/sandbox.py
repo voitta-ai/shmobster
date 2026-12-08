@@ -371,6 +371,19 @@ def profile(pol):
         + " ".join(f"(literal {_quote(p)})" for p in _locks)
         + ")"
     )
+    # Claude Code sessions' messaging sockets, and the one shmobster binds for
+    # their replies (#542), in every channel whatever its policy. Channel
+    # commands run as the operator's own user, which is all either socket
+    # checks: without this, `run_shell` could message a session no grant
+    # covers, or forge a session's reply. Verified on Darwin 25: a connect
+    # under this rule fails with "Operation not permitted".
+    from . import peers  # deferred, like state above
+    _socks = dict.fromkeys(_real(d) for d in peers.CLAUDE_SOCK_DIRS + (os.path.dirname(peers.SOCK_PATH),))
+    lines.append(
+        "(deny network-outbound "
+        + " ".join(f"(remote unix-socket (subpath {_quote(p)}))" for p in _socks)
+        + ")"
+    )
     if per_user:
         lines.append('(deny mach-lookup (global-name "com.apple.SecurityServer") '
                      '(global-name "com.apple.securityd.xpc"))')

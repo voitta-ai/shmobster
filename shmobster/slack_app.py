@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -666,6 +666,29 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
         _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
+def _peer_reply(channel, thread_ts, name, body):
+    """A Claude session answered a message this thread sent it (#542): run it
+    as a turn there and post the answer, as a resume does. The turn has no
+    asker, so nothing in the reply satisfies a trusted-user check."""
+    client = app.client
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
+        return
+    context = _thread_context(client, channel, thread_ts, None)
+    try:
+        reply = handler.handle(peers.reply_turn_text(name, body), thread_context=context,
+                               channel=channel, thread_ts=thread_ts, user_id=None,
+                               surface=SlackSurface(client))
+    except Exception as exc:  # noqa: BLE001 -- one clear line, as _turn does
+        logging.exception("handler failed on a session reply: channel=%s thread=%s", channel, thread_ts)
+        reply = handler.failure_line(exc)
+    if reply is None or not _deliverable(client, channel, thread_ts):
+        return
+    client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
+    _post_pending(client, channel, thread_ts)
+
+
 @app.action("approve_command")
 def on_approve(ack, body, client, action):
     _resolve(ack, body, client, action, admin_tools.run_approved)
@@ -1075,6 +1098,12 @@ def main():
         return app.client.chat_postMessage(channel=channel, **_reply_payload(text))
 
     gateway_app.start(slack_post=_mirror_post)
+    # Replies from Claude sessions (#542), only when some channel may send.
+    _peer_channels = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("claude_sessions"))
+    if _peer_channels:
+        peers.start(_peer_reply)
+        logging.warning("Claude sessions on this host can be messaged from %s, with a trusted "
+                        "user's grant per session; they run outside the sandbox", _peer_channels)
     socket_mode = SocketModeHandler(app, config.SLACK_APP_TOKEN)
     # Deaf-but-alive is the failure mode KeepAlive cannot see (#66), so we watch
     # the connection ourselves and exit when it stops hearing Slack.

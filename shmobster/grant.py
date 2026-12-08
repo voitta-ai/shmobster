@@ -171,7 +171,7 @@ _UNATTENDED_GIT_SUBS = frozenset((
 # repository's (branch protection, rulesets), not shmobster's (#507).
 # Built-in gh nouns only (#507 review): an alias or an extension can run
 # anything under an innocent name, so a noun not listed here keeps its card.
-_FREE_GH_NOUNS = frozenset(("pr", "issue", "label", "release", "api", "repo", "run",
+FREE_GH_NOUNS = frozenset(("pr", "issue", "label", "release", "api", "repo", "run",
                             "workflow", "secret", "variable", "ruleset", "cache"))
 # Actions under those nouns whose second repository policy does not bind:
 # an issue transfer's destination, a fork landing in the operator's account.
@@ -1158,9 +1158,66 @@ def _literal_word(node, src):
     elif (node.type == "string"
           and all(c.type in ('"', "string_content") for c in node.children)):
         retval = _dq_unescape(text[1:-1])
+    elif node.type == "ansi_c_string" and text.startswith("$'") and text.endswith("'"):
+        retval = _ansi_c_unescape(text[2:-1])
     elif node.type == "concatenation" and _contiguous(node):
         parts = [_literal_word(c, src) for c in node.children]
         retval = "".join(parts) if all(p is not None for p in parts) else None
+    return retval
+
+
+_ANSI_C_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+                  "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_ANSI_C_NUMERIC = (("x", "0123456789abcdefABCDEF", 2, 16), ("u", "0123456789abcdefABCDEF", 4, 16),
+                   ("U", "0123456789abcdefABCDEF", 8, 16))
+
+
+def _ansi_c_unescape(body):
+    """The word bash makes of `$'...'` (#546), or None when it takes a rule
+    this does not model. Models wrote issue and PR bodies this way, and
+    reading it as "not a literal" sent every such `gh issue create` to a card
+    in channels that let GitHub writes through. Nothing in it expands, so it
+    is as static as a single-quoted string once its escapes are decoded.
+    Refused: `\\c` (a control character built from the next one) and any
+    escape that yields NUL, where bash ends the word early."""
+    out, i = [], 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\" or i + 1 >= len(body):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = body[i + 1]
+        if nxt in _ANSI_C_SIMPLE:
+            out.append(_ANSI_C_SIMPLE[nxt])
+            i += 2
+            continue
+        if nxt == "c":
+            return None
+        if nxt in "01234567":
+            j = i + 1
+            while j < len(body) and j < i + 4 and body[j] in "01234567":
+                j += 1
+            code = int(body[i + 1:j], 8) & 0xFF
+        else:
+            spec = next((sp for sp in _ANSI_C_NUMERIC if sp[0] == nxt), None)
+            if spec is None:
+                out.append(ch + nxt)        # bash keeps an unknown escape as written
+                i += 2
+                continue
+            j = i + 2
+            while j < len(body) and j < i + 2 + spec[2] and body[j] in spec[1]:
+                j += 1
+            if j == i + 2:
+                out.append(ch + nxt)        # `\\x` with no digits stays as written
+                i += 2
+                continue
+            code = int(body[i + 2:j], spec[3])
+        if code == 0 or code > 0x10FFFF:
+            return None
+        out.append(chr(code))
+        i = j
+    retval = "".join(out)
     return retval
 
 
@@ -2408,7 +2465,7 @@ class _Walker:
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             else:
                 retval = (True, f"gh {words[0]}: unattended channel")
-        elif (words and words[0] in _FREE_GH_NOUNS and self._github_write_free()
+        elif (words and words[0] in FREE_GH_NOUNS and self._github_write_free()
               and tuple(words[:2]) not in _NOT_FREE_GH_ACTIONS):
             # `github_write_free`: GitHub writes inside `github_write` need no
             # card. execute() still checks every target against that list;

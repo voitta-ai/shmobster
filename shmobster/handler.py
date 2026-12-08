@@ -69,7 +69,19 @@ _NO_INVENTED_RULES = (
     "for a refusal when pressed; if the first reason was wrong, say it was wrong.\n"
     "When something you expected is missing -- a file, a folder, a message -- say "
     "what is missing and where you looked. Do not guess why (\"wiped\", \"deleted\", "
-    "\"expired\") unless you saw it happen."
+    "\"expired\") unless you saw it happen.\n"
+    # #528: the agent explained a card in its own words, and the words were
+    # wrong -- a fetch carded at the grant layer became "a missing push", an
+    # exit 128 became "a permission the repo lacks" -- and the humans acted on
+    # the invented cause. The tool result carries the recorded reason on its
+    # own line; the instruction is to repeat it, not to interpret it.
+    "When a command parks for approval, give the reason exactly as the tool "
+    "result's \"Reason recorded by shmobster\" line states it, in quotes, in the "
+    "part written for the approver. Anything you say about it in plain words for "
+    "the person who asked must agree with that line; never offer a cause it does "
+    "not state. When an "
+    "approved command fails, explain the failure from its exit code and stderr as "
+    "shown, citing them; if they do not show why, say that rather than guess."
 )
 
 
@@ -190,8 +202,11 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     if not approved:
         body = "it did not run."
     else:
+        # The exit code and stderr are in the output (#528); point at them, so
+        # the explanation is read off the failure rather than guessed at.
         outcome = ("it ran and FAILED -- treat its output as a failure report, not "
-                   "as findings" if trajectory.failed(result)
+                   "as findings, and explain the failure from the exit code and "
+                   "stderr it shows" if trajectory.failed(result)
                    else "it ran and succeeded")
         body = f"{outcome}. Its output was:\n<output>\n{redact.scrub(result)}\n</output>"
     text = _RESUME_TEMPLATE.format(

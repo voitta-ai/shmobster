@@ -6,7 +6,7 @@ offline -- and rendering an approval card is exactly the kind of thing that
 needs a regression test, since it is one of the surfaces a credential can reach
 (#72). Separate from `approvals` because that module is deliberately
 ingest-agnostic: it owns the queue, each ingest renders its own surface."""
-from . import redact
+from . import approvals, redact, trajectory
 
 # Slack refuses a section whose text runs past 3000 characters
 # (`invalid_blocks`), and a parked command can be far longer than that. Past
@@ -199,6 +199,86 @@ def approval(req_id, req):
             ],
         },
     ]
+    return retval
+
+
+def waiting_card(req_id, req, age):
+    """One remaining card, restated in the note that says a task is still
+    waiting on it (#528): what it runs, cut the way its card cuts it, why it
+    was carded, and how long it has been parked -- so approving it does not
+    depend on scrolling back to a card posted a day earlier. A refusal still
+    reads as one (#172). Escaped and scrubbed like the card (#72, #376)."""
+    reason = escape(redact.scrub(req.get("reason") or ""))
+    kind = ":no_entry: *refused by the classifier*" if req.get("refused") else ":lock: needs approval"
+    retval = (redact.scrub(f"• [{req_id}] {kind}, parked {age}\n"
+                           f"reason: {reason}\n")
+              + _command(req))
+    return retval
+
+
+# Under Slack's 40000-character message text, with room for the lines around
+# the cards. Past it the rest are named by id, as every card was before #528.
+_WAITING_BUDGET = 36000
+
+
+def waiting_note(req_id, details, waiting):
+    """The note a resolved card leaves when the task is still waiting on others
+    (#266). `details` is approvals.pending_details(): the cards a human can see,
+    each restated (#528). `waiting` is pending_in()'s count, which also counts
+    requests whose card is not shown here -- those are counted, never named
+    (#350 review)."""
+    plural = "s" if waiting > 1 else ""
+    cards, used, unnamed = [], 0, []
+    for k, req, seconds in details:
+        card = waiting_card(k, req, approvals.parked_for(seconds))
+        if used + len(card) > _WAITING_BUDGET:
+            unnamed.append(f"[{k}]")
+            continue
+        cards.append(card)
+        used += len(card)
+    hidden = waiting - len(details)
+    extra = ([f"also {', '.join(unnamed)} (not restated: too long for one message)"] if unnamed else []) \
+        + ([f"and {hidden} whose card is not shown here"] if hidden > 0 else [])
+    retval = "\n".join(
+        [f":hourglass: [{req_id}] is resolved, and this task is waiting on {waiting} more "
+         f"request{plural} in this thread:"]
+        + cards + extra
+        + ["It continues on its own once the last one is approved or denied -- "
+           "no need to re-mention me. If one of them is stale, ask me to withdraw it."])
+    return retval
+
+
+_RECEIPT_MAX = 2900
+_RECEIPT_TAIL = 1200
+
+
+def receipt(result):
+    """An approved command's result as the card it replaces shows it, inside
+    Slack's 3000-character section limit. A failure keeps its end as well as
+    its head (#534 review): its stderr tail comes last, and when other cards
+    in the thread are still parked, this receipt is the only place the
+    resumed turn reads an earlier card's outcome -- it reads the thread. A
+    head cut there dropped the line that said why, and the agent guessed."""
+    if len(result) <= _RECEIPT_MAX or not trajectory.failed(result):
+        retval = result[:_RECEIPT_MAX]
+        return retval
+    marker = "\n...[truncated]...\n"
+    # The status line can sit in the middle of the cut, behind a long command
+    # (#534 review): carry it to the top, since it is the line the resumed
+    # turn is told to cite.
+    # Whole or not at all: a line straddling either edge of the cut counts as
+    # cut. Decided against the head shortened for it, so carrying it cannot
+    # itself push a line that would have fitted out of the head.
+    at = result.find(trajectory.FAILED_PREFIX)
+    status = result[at:].split("\n", 1)[0] + "\n"
+    head_room = _RECEIPT_MAX - _RECEIPT_TAIL - len(marker)
+    in_head = at + len(status) - 1 <= head_room - len(status)
+    in_tail = at >= len(result) - _RECEIPT_TAIL
+    if in_head or in_tail:
+        status = ""
+    else:
+        head_room -= len(status)
+    retval = (status + result[:head_room] + marker + result[-_RECEIPT_TAIL:])
     return retval
 
 

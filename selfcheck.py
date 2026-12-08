@@ -5021,7 +5021,10 @@ for _k in approvals.ids(_ch59):
 # which reads as a task that died.
 _app59 = open("shmobster/slack_app.py").read()
 assert "approvals.pending_in(channel, thread_ts)" in _app59
-assert "waiting on" in _app59 and "no need to re-mention me" in _app59
+# The note itself is rendered in slack_blocks since #528, where it can be run
+assert "slack_blocks.waiting_note(" in _app59
+_blocks59 = open("shmobster/slack_blocks.py").read()
+assert "waiting on" in _blocks59 and "no need to re-mention me" in _blocks59
 assert "already resuming this thread" in _app59, "the other silence stays silent"
 
 # 60) two of #264's four grant gaps, both measured in a live unattended channel
@@ -5369,5 +5372,153 @@ assert _r.startswith("considered: unparsed verdict"), _r
 assert _props.ids("CCHK3") == [], "an unparsed verdict must not park a card"
 _learn.llm.complete = _learn_complete_saved
 config.LEARNING_REPO = _learn_repo_saved
+
+# 528) The reason a command parked reaches the model verbatim, a failed approved
+# command's result keeps its stderr tail, and the "still waiting on" note
+# restates each remaining card. The agent paraphrased card reasons into
+# invented ones -- a fetch refused for its remote host explained as a missing
+# push, an exit 128 as a permission the repo lacked -- and the humans acted on
+# the invention; and a day-old card was approved 22 seconds after a note that
+# named it by id alone.
+from shmobster import gateway_app as _gw528, mcp as _mcp528  # noqa: E402
+
+_why528 = "git fetch: remote host git.acme-enterprises.test is not on this channel's egress list"
+_saved528 = (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send)
+yolt_gate.classify = lambda cmd, cwd=None: ("unsafe", "a classifier verdict that is not the reason")
+grant.check = lambda command, pol, channel=None, thread_ts=None: (False, _why528)
+_park528 = tools.run_shell("git fetch acme", {}, "C_528", thread_ts="t528")
+_id528 = _park528.split("[", 1)[1].split("]", 1)[0]
+# the reason is on its own labelled line, exactly the string the card shows
+assert approvals.peek(_id528, "C_528")["reason"] == _why528
+assert approvals.reason_line(_why528) in _park528, _park528
+assert approvals.REASON_LABEL + approvals.peek(_id528, "C_528")["reason"] + "\n" in _park528
+assert _park528.startswith("NOT RUN"), "disposition still reads the head"
+assert trajectory.disposition("run_shell", _park528) == "parked"
+# ...and the system prompt says to quote that line, not restate it
+assert "Reason recorded by shmobster" in handler._NO_INVENTED_RULES
+assert approvals.REASON_LABEL.startswith("Reason recorded by shmobster")
+assert "stderr" in handler._NO_INVENTED_RULES
+approvals.pop(_id528, "C_528")
+# an MCP mutate tells the model the same words its card shows
+_mm528 = _mcp528._park({"server": "rag", "tool": "wipe", "url": "http://x.test", "timeout": 5},
+                       {}, "rag.wipe", "C_528", "t528", "U")
+_mid528 = _mm528.split("[", 1)[1].split("]", 1)[0]
+assert approvals.reason_line(approvals.peek(_mid528, "C_528")["reason"]) in _mm528, _mm528
+approvals.pop(_mid528, "C_528")
+
+# A failed approved command: exit code and stderr tail, even when stdout alone
+# fills the output cap -- the head cut used to drop stderr entirely
+policy.resolve = lambda ch, user_id=None: dict(_p54)
+_fail528 = approvals.add("sh -c 'yes stdout-line | head -c 9000; echo fatal: could not read from remote repository acme >&2; exit 128'",
+                         "C_528", "mutating", thread_ts="t528")
+_freq528 = approvals.acquire(_fail528, "C_528")
+_fout528 = admin_tools.run_approved(_fail528, _freq528, {"user_id": "U_TRUSTED", "channel": "C_528"})
+approvals.release(_fail528)
+assert trajectory.FAILED_PREFIX + "128)" in _fout528, _fout528[:300]
+assert "stderr:\nfatal: could not read from remote repository acme" in _fout528, _fout528[-300:]
+assert trajectory.disposition("approve_command", _fout528) == "approved-failed"
+assert len(_fout528) < 9000, "stdout is still capped"
+# a long stderr keeps its END, where the error is
+_tail528 = tools.execute("sh -c 'yes noise | head -c 5000 >&2; echo final-error-line >&2; exit 3'", _p54)
+assert _tail528.startswith(trajectory.FAILED_PREFIX + "3)"), _tail528[:80]
+assert "stderr (last" in _tail528 and _tail528.rstrip().endswith("final-error-line"), _tail528[-200:]
+# success output is untouched
+assert tools.execute("sh -c 'echo ok; echo warn >&2'", _p54) == "ok\nwarn"
+# ...and the Slack receipt that replaces the card keeps a failure's tail: with
+# other cards still parked, the resumed turn reads an earlier outcome only
+# from the thread (#534 review)
+_rc528 = slack_blocks.receipt(_fout528)
+assert len(_rc528) <= 2900 and "fatal: could not read from remote repository acme" in _rc528, _rc528[-300:]
+assert slack_blocks.receipt("y" * 5000) == "y" * 2900, "success output is cut as before"
+# ...including its exit status when a long command pushes it into the cut
+_rl528 = slack_blocks.receipt("APPROVED by <@U> and ran: echo " + "c" * 3000 + "\n"
+                              + trajectory.FAILED_PREFIX + "7)\n" + "o" * 2000 + "\nstderr:\nboom")
+assert len(_rl528) <= 2900 and _rl528.startswith(trajectory.FAILED_PREFIX + "7)") and _rl528.endswith("boom"), _rl528[:80]
+# ...and when it straddles either edge of the cut, at every offset near both
+for _pad in list(range(1640, 1720)) + list(range(3080, 3140)):
+    _rs528 = slack_blocks.receipt("APPROVED: " + "c" * _pad + "\n" + trajectory.FAILED_PREFIX + "7)\n"
+                                  + "o" * (4300 - _pad))
+    assert len(_rs528) <= 2900 and trajectory.FAILED_PREFIX + "7)" in _rs528, (_pad, len(_rs528))
+assert "slack_blocks.receipt(result)" in open("shmobster/slack_app.py").read()
+assert "result[:2900]" not in open("shmobster/slack_app.py").read()
+# ...and the resumed turn is pointed at the exit code and stderr
+handler.handle = lambda text, **kw: text
+_rtext528 = handler.resume("k", True, "git fetch acme", _fout528, user_id="U_TRUSTED")
+assert "exit code and" in _rtext528 and "fatal: could not read from remote" in _rtext528, _rtext528[-400:]
+
+# The waiting note restates each remaining card: command cut like its card,
+# its reason, how long it has been parked, and whether it was refused
+_t0528 = 1_000_000.0
+approvals._wall = lambda: _t0528
+_long528 = "echo " + "x" * 5000 + " <!here>"
+_w1 = approvals.add("ssh -o StrictHostKeyChecking=no git@git.acme-enterprises.test", "C_528",
+                    "ssh: turns off host-key checking <!here>", thread_ts="t528")
+_w2 = approvals.add(_long528, "C_528", "mutating", refused=True, thread_ts="t528")
+_w3 = approvals.add("echo unsurfaced", "C_528", "mutating", thread_ts="t528")
+assert [k for k, _r in approvals.claim_unsurfaced("C_528", "t528")] == [_w1, _w2, _w3]
+approvals.unsurface(_w3)      # its card is not up: counted, never restated
+approvals._wall = lambda: _t0528 + 90000 + 120
+_det528 = approvals.pending_details("C_528", "t528")
+assert [k for k, _r, _a in _det528] == [_w1, _w2] == approvals.pending_ids("C_528", "t528")
+assert approvals.parked_for(_det528[0][2]) == "1d 1h"
+assert approvals.parked_for(59) == "59s" and approvals.parked_for(3720) == "1h 2m"
+_note528 = slack_blocks.waiting_note("done-1", _det528, approvals.pending_in("C_528", "t528"))
+assert "waiting on 3 more requests" in _note528, _note528[:200]
+assert f"[{_w1}]" in _note528 and f"[{_w2}]" in _note528 and f"[{_w3}]" not in _note528
+assert "parked 1d 1h" in _note528 and "StrictHostKeyChecking=no" in _note528
+assert "reason: ssh: turns off host-key checking" in _note528
+assert "refused by the classifier" in _note528, "a refusal still reads as one (#172)"
+assert "<!here>" not in _note528, "escaped like the card (#376)"
+assert "full command (" in _note528 and len(_note528) < 6000, "cut the way the card cuts it"
+assert "1 whose card is not shown here" in _note528
+# Signal: a header, then each remaining card in a message of its own
+_gwsent528 = []
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append((markdown, kw.get("raw"))) or "ok"
+_gw528._post_waiting("C_528", "done-1", _det528, approvals.pending_in("C_528", "t528"))
+assert len(_gwsent528) == 3, _gwsent528
+assert "waiting on 3 more requests" in _gwsent528[0][0] and "1 of them with no card" in _gwsent528[0][0]
+_c1, _c2 = _gwsent528[1][1][0], _gwsent528[2][1][0]
+assert f"[{_w1}]" in _c1 and "parked 1d 1h" in _c1 and "turns off host-key checking" in _c1, _c1
+assert "StrictHostKeyChecking=no" in _c1
+assert f"[{_w2}]" in _c2 and "REFUSED by the classifier" in _c2 and "are not shown here" in _c2, _c2[:300]
+from shmobster import gateway_text as _gwt528  # noqa: E402
+assert all(_gwt528.size(m[1][0]) <= _gwt528.LIMIT for m in _gwsent528[1:]), "a card is never split"
+# Bounded (#534 review): it runs on the approval workers, so the batch stops
+# at the first send that does not go out, and past five cards the rest are
+# only named
+_gwsent528.clear()
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append(markdown) or "retry"
+_gw528._post_waiting("C_528", "done-1", _det528, 3)
+assert len(_gwsent528) == 1, "a gateway that is not taking posts gets one, not one per card"
+_gwsent528.clear()
+_gw528.send = lambda channel, markdown, **kw: _gwsent528.append((markdown, kw.get("raw"))) or "ok"
+_many528 = [(f"id{i}", {"command": "echo", "reason": "r"}, 5) for i in range(8)]
+_gw528._post_waiting("C_528", "done-1", _many528, 8)
+assert len(_gwsent528) == 1 + _gw528._WAITING_RESTATED, len(_gwsent528)
+assert "[id7]" in _gwsent528[0][0] and "[id0]" not in _gwsent528[0][0], _gwsent528[0][0]
+for _k in (_w1, _w2, _w3):
+    approvals.pop(_k, "C_528")
+# stdout is scrubbed before it is cut (#534 review): the cut point moves with
+# the stderr kept, and a credential split there is recognized by neither half
+_scrub528 = redact.scrub
+redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]")
+try:
+    _err528 = "e" * 100
+    _room528 = tools._MAX_OUTPUT - len(_err528)
+    _so528 = tools._failure_output("a" * (_room528 - 5) + "SEKRETVALUE528", _err528)
+    assert "SEKRE" not in _so528, _so528[-200:]
+    # ...and a credential split across the two streams is caught in the join
+    _x528 = tools._failure_output("out SEKRET", "VALUE528 fatal: no")
+    assert "SEKRET" not in _x528 and "VALUE528" not in _x528 and "fatal: no" in _x528, _x528
+    # ...and a value ending in whitespace is scrubbed before any trim
+    redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]").replace("TAILSECRET528 ", "[ws]")
+    _ws528 = tools._failure_output("out TAILSECRET528 ", "fatal: no")
+    assert "TAILSECRET" not in _ws528, _ws528
+    redact.scrub = lambda t: _scrub528(t).replace("SEKRETVALUE528", "[redacted]")
+    _xl528 = tools._failure_output("a" * 9000 + "SEKRET", "VALUE528" + "b" * 50 + " fatal: end")
+    assert "SEKRET" not in _xl528 and _xl528.endswith("fatal: end") and len(_xl528) < 4100, _xl528[-100:]
+finally:
+    redact.scrub = _scrub528
+(yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
 
 print(f"selfcheck OK -- shmobster {_b}")

@@ -90,6 +90,44 @@ _CARD_RETRY_MAX = 600
 _CARD_MIN_TRIES = 3
 _CARD_GIVE_UP = 900
 _clock = time.monotonic
+# When a request parked, for the age a human reads (#528). Wall time, not
+# _clock: the monotonic clock on macOS stops while the host sleeps, and a card
+# parked overnight on a laptop would read as minutes old -- which is the one
+# misreading this age exists to prevent.
+_wall = time.time
+
+REASON_LABEL = "Reason recorded by shmobster (quote it exactly; do not restate it): "
+
+
+def reason_line(why):
+    """The reason a request parked, as the model reads it in the tool result
+    (#528). It used to sit only in parentheses in the headline, and the agent
+    paraphrased it -- and, with nothing anchoring it, sometimes invented one: a
+    fetch carded for a grant-layer reason was explained to the approvers as a
+    missing push, and they acted on the invented cause. On a labelled line of
+    its own, so the words the card shows are the words the agent repeats.
+    Here rather than in tools so every parking path (run_shell, an MCP mutate)
+    renders it the same way without an import cycle."""
+    retval = f"{REASON_LABEL}{why}\n"
+    return retval
+
+
+def parked_for(seconds):
+    """How long a request has been parked, the way a human reads it (#528):
+    the largest two units, so a day-old card cannot pass for a fresh one."""
+    seconds = max(0, int(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    if days:
+        retval = f"{days}d {hours}h"
+    elif hours:
+        retval = f"{hours}h {minutes}m"
+    elif minutes:
+        retval = f"{minutes}m"
+    else:
+        retval = f"{secs}s"
+    return retval
 
 
 def canonical(key):
@@ -165,6 +203,8 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
             # Credentials are NOT here: only the server name, so headers are
             # re-read from the live policy at execution.
             "payload": payload,
+            # For the age the "still waiting on" note restates (#528).
+            "parked_at": _wall(),
         }
         # Overflow never evicts a held request (#103). acquire() leaves it in
         # the queue until the approve path pops it, so an oldest-first eviction
@@ -381,8 +421,25 @@ def pending_ids(channel, thread_ts):
     posted, or failed and waiting out its backoff (unsurface() clears the
     flag): its id would be approvable by typing it, without the card that
     shows the command and why it parked."""
+    retval = [k for k, _req, _age in pending_details(channel, thread_ts)]
+    return retval
+
+
+def pending_details(channel, thread_ts):
+    """pending_ids() with what each card said: (id, a copy of the request,
+    seconds parked), oldest first, under exactly pending_ids()' filter (#528).
+
+    The note that names the remaining cards used to name them by id alone. A
+    card parked for a day was approved 22 seconds after that note, by someone
+    who had just approved a harmless read and had no reason to scroll a day
+    back to see what the remaining one did -- it turned off SSH host-key
+    checking. So the note restates each card, and it may restate only the
+    cards a human can see, for the same reasons pending_ids() names only
+    those."""
+    now = _wall()
     with _LOCK:
-        retval = [k for k, req in _PENDING.items()
+        retval = [(k, dict(req), now - req.get("parked_at", now))
+                  for k, req in _PENDING.items()
                   if req.get("channel") == channel
                   and req.get("thread_ts") is not None
                   and req.get("thread_ts") == thread_ts

@@ -1611,21 +1611,59 @@ def _resume(channel, req_id, req, approved, result, user, surface):
                                channel=channel, thread_ts=_THREAD,
                                user_id=user, surface=surface, requester=req.get("requester"))
         if reply is None:
-            pending = approvals.pending_ids(channel, _THREAD)
+            details = approvals.pending_details(channel, _THREAD)
             waiting = approvals.pending_in(channel, _THREAD)
             if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
-                named = [f"[{k}]" for k in pending] + (
-                    [f"{waiting - len(pending)} whose card is not shown here"] if waiting > len(pending) else [])
-                send(channel, f"[{req_id}] is resolved, and this task is waiting on {waiting} more "
-                              f"request{'s' if waiting > 1 else ''} here: "
-                              f"{', '.join(named)}. It continues on its own "
-                              "once the last one is answered. If one of them is stale, ask me "
-                              "to withdraw it.")
+                _post_waiting(channel, req_id, details, waiting)
             return
         send(channel, reply)
         _post_pending(channel, surface)
     except Exception:
         logging.exception("gateway: could not resume after [%s]", req_id)
+
+
+def _waiting_card(req_id, req, age):
+    """One remaining card as the waiting note restates it (#528): its command
+    cut exactly as its card cuts it, why it was carded, how long it has been
+    parked, and whether the classifier refused it (#172). One message, never
+    split (#386 review); a reason long enough to push it over is dropped, the
+    way _post_pending drops it, since the command is what must not be cut."""
+    cmd = _card_command(redact.scrub(req.get("command", "")))
+    kind = "⛔ REFUSED by the classifier" if req.get("refused") else "\U0001F512 needs approval"
+    reason = redact.scrub(req.get("reason") or "")
+    retval = _verbatim(f"[{req_id}] {kind}, parked {age}\nreason: {reason}", cmd)
+    if gateway_text.size(retval[0]) > gateway_text.LIMIT:
+        retval = _verbatim(f"[{req_id}] {kind}, parked {age}", cmd)
+    return retval
+
+
+def _post_waiting(channel, req_id, details, waiting):
+    """The note a resolved card leaves when the task still waits on others
+    (#266): a line saying so, then each remaining card restated in a message of
+    its own (#528). A bare id sent the approver of a harmless read on to
+    approve a day-old card that turned off SSH host-key checking, without
+    seeing it. A request whose card is not shown here is counted, never named
+    or restated (#350 review).
+
+    Bounded (#534 review): this runs on the approval worker pool, every send
+    can wait out the gateway's timeout, and the queue holds 50 -- so at most
+    _WAITING_RESTATED cards are restated, the rest are named by id, and the
+    batch stops at the first send that does not go out."""
+    hidden = waiting - len(details)
+    shown, rest = details[:_WAITING_RESTATED], details[_WAITING_RESTATED:]
+    also = (f", {hidden} of them with no card shown here" if hidden > 0 else "") + (
+        f"; not restated below: {', '.join(f'[{k}]' for k, _r, _s in rest)}" if rest else "")
+    if send(channel, f"[{req_id}] is resolved, and this task is waiting on {waiting} more "
+                     f"request{'s' if waiting > 1 else ''} here{also}. It continues on its own "
+                     "once the last one is answered. If one of them is stale, ask me "
+                     "to withdraw it.") != "ok":
+        return
+    for k, req, seconds in shown:
+        if send(channel, None, raw=_waiting_card(k, req, approvals.parked_for(seconds))) != "ok":
+            return
+
+
+_WAITING_RESTATED = 5
 
 
 def _how_to_answer(channel, req_id):

@@ -5318,6 +5318,10 @@ assert _pa is _wd._MISSING and _qs is _wd._MISSING, "missing attrs -> skip, not 
 # just a timer thread -- tested by seeing it write a fresh stamp.
 from shmobster import diag as _diag
 _diag.install_faulthandler()  # must not raise
+# Its own file (#552). The example config sets no heartbeat_path, so the default
+# is $TMPDIR/shmobster-heartbeat -- the very file a live agent on the same host
+# stamps every 15s -- and this section read that stamp and failed on its age.
+config.HEARTBEAT_PATH = os.path.join(tempfile.mkdtemp(prefix="selfcheck-hb-"), "heartbeat")
 _hb = _diag.heartbeat_path()
 assert isinstance(_hb, str) and _hb, "heartbeat path resolves"
 _diag.start_heartbeat(interval=1)

@@ -58,7 +58,7 @@ in this agent means auto-run with no card. All four are below the new floor.
 Check both ends before you start:
 
     grep '"version"' /path/to/voitta-yolt/.claude-plugin/plugin.json     # expect >= 2.0.1
-    python3 /path/to/voitta-yolt/hooks/grammar_classifier.py \
+    .venv/bin/python /path/to/voitta-yolt/hooks/grammar_classifier.py \
         --no-user-allow --cwd / 'rm -rf /tmp/probe'                      # expect "unsafe"
 
 The second is the real check, and startup runs it too (`yolt_gate.preflight`).

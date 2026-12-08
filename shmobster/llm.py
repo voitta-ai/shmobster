@@ -698,6 +698,20 @@ def _deployment(model_name, vendor):
         params["api_key"] = vendor["api_key"]
     if vendor.get("api_base"):
         params["api_base"] = vendor["api_base"]
+    # Prompt caching (#539), on the rungs whose provider honours it. Every tool
+    # step re-sends the system prompt and the whole transcript so far, so most
+    # of each prompt is the previous step's prompt again; without a marker
+    # Anthropic re-bills all of it at the full input rate. litellm adds the
+    # markers per request when this rung is the one dialled, so a fallback
+    # rung gets the same request as before. Two points: the system prompt
+    # (tool definitions sit before it in Anthropic's order, so they are in the
+    # cached prefix too) and the last message, which makes the next step's
+    # prefix a cache read. Nothing in the prompt's content or order changes.
+    if vendor["model"].startswith("anthropic/"):
+        params["cache_control_injection_points"] = [
+            {"location": "message", "role": "system"},
+            {"location": "message", "index": -1},
+        ]
     retval = {"model_name": model_name, "litellm_params": params}
     return retval
 

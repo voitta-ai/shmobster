@@ -3,8 +3,18 @@
 [![checks](https://github.com/voitta-ai/shmobster/actions/workflows/checks.yml/badge.svg?branch=master)](https://github.com/voitta-ai/shmobster/actions/workflows/checks.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/voitta-ai/shmobster/python-coverage-comment-action-data/endpoint.json)](https://github.com/voitta-ai/shmobster/tree/python-coverage-comment-action-data)
 
-A Slack agent you host yourself: one process per machine, answering in the
-channels it is invited to, running commands in a tree you scope per channel.
+A chat agent you host yourself: one process per machine, answering in the
+conversations it is admitted to, running commands in a tree you scope per
+channel.
+
+Transports are meant to sit behind
+[voitta-gateway](https://github.com/voitta-ai/voitta-gateway), one process
+that owns Signal and Slack (and the phone network) for its agents and gives
+them one API; new transports are added there, not here. Today shmobster still
+serves Slack directly, over its own Socket Mode connection, and a Slack app is
+required to boot; Signal reaches it through the gateway. Governance imposed
+from above across an organization is out of scope: that is a separate product,
+code name voitta-cschizo.
 
 **The punch line, before the backstory:**
 
@@ -44,7 +54,9 @@ python:      "3.12+"          # CI pins 3.12
 entrypoint:  .venv/bin/python -m shmobster.slack_app
 check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test surface
 service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
-ingest:      slack socket mode, app_mention + DM events
+ingest:
+  - slack socket mode, app_mention + DM events     # direct, required
+  - voitta-gateway, Signal groups and DMs          # optional: gateway.url; gateway >= 0.3.0
 files:
   config:       shmobster-config.json       # $SHMOBSTER_CONFIG       gitignored, chmod 600
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
@@ -91,14 +103,22 @@ license:     MIT
   - [Running multiple instances](#running-multiple-instances)
   - [Signal, through voitta-gateway (#336)](#signal-through-voitta-gateway-336)
 - [How it decides what to run](#how-it-decides-what-to-run)
+  - [A refusal is not a question (#172)](#a-refusal-is-not-a-question-172)
+  - [After an approval, the turn carries on (#169)](#after-an-approval-the-turn-carries-on-169)
+  - [Asking it what it can do (#9)](#asking-it-what-it-can-do-9)
   - [Trust model](#trust-model)
   - [Approving mutating commands (#48)](#approving-mutating-commands-48)
   - [Sandbox (#116)](#sandbox-116)
-  - [Credential redaction (#72)](#credential-redaction-72)
+- [Credential redaction (#72)](#credential-redaction-72)
 - [The model waterfall](#the-model-waterfall)
   - [Free-tier fallbacks](#free-tier-fallbacks)
+- [Reading a URL (#62)](#reading-a-url-62)
+- [What it costs (#190)](#what-it-costs-190)
+  - [A daily spending cap (#496)](#a-daily-spending-cap-496)
 - [Skills and learning](#skills-and-learning)
   - [Skills (#74)](#skills-74)
+  - [Per-channel memory (#140)](#per-channel-memory-140)
+  - [Channel voice (#482)](#channel-voice-482)
   - [Learning (#129)](#learning-129)
 - [How to improve it](#how-to-improve-it)
   - [The map](#the-map)
@@ -147,7 +167,7 @@ Two features force a bespoke build. Everything else is borrowed.
   vendor that reports no budget is parked instead of re-dialled on every turn
   (#80), and a 429 cools the deployment on the first failure rather than the
   fifth (#51).
-- **Multi-user Slack authz.** A channel is a room with other people in it, so
+- **Multi-user authz.** A channel is a room with other people in it, so
   what the agent may do has to be a function of *who asked* and *where* --
   `authz = f(user, channel)` -- not one global switch.
 
@@ -158,9 +178,11 @@ the design is the discipline of refusing to own anything else.
 
 ### Own / rent / delegate
 
-- **Own:** orchestration loop, Slack door + socket reliability, authz.
+- **Own:** orchestration loop, Slack door + socket reliability (Slack is still
+  served directly), authz.
 - **Rent:** LiteLLM (multi-vendor waterfall), voitta-yolt (exec classifier,
-  reused as a library).
+  reused as a library), voitta-gateway (Signal today, and where new transports
+  go).
 - **Delegate:** browser work to `claude -p` (has claude-in-chrome); do not
   waterfall browser tasks.
 - **Transplant:** the `.md` spine (SOUL/USER/CALIBRATION/RUNBOOKS/TOOLS/memory)
@@ -1169,7 +1191,8 @@ name; name each instance via `agent.label` (or let it auto-derive from the app).
 
 ### Signal, through voitta-gateway (#336)
 
-Signal reaches the agent through voitta-gateway. The gateway holds the one
+Signal reaches the agent through
+[voitta-gateway](https://github.com/voitta-ai/voitta-gateway). The gateway holds the one
 signal-cli process for the account, shared with other agents, and passes on
 only the messages addressed to this one.
 
@@ -2051,7 +2074,7 @@ dialled again until its window expires:
 
 Rate limits are the other half and LiteLLM does handle those: `allowed_fails=0`
 now cools a deployment on the *first* 429 rather than after a threshold (#51).
-A Slack agent's traffic is bursty and low-volume, so by the time a threshold is
+A chat agent's traffic is bursty and low-volume, so by the time a threshold is
 reached the burst is over and every failure in it was a wasted round-trip.
 
 Every other failure a fallback covers is logged by name, type and status only:
@@ -2482,6 +2505,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | File | Owns |
 |---|---|
 | `slack_app.py` | the Slack door: Bolt Socket Mode, events in, replies and cards out |
+| `gateway_app.py` | the voitta-gateway door (#336): Signal turns, text approvals, the closed-group guard |
 | `handler.py` | the turn -- an **ingest-agnostic** tool-calling loop that knows nothing about Slack |
 | `llm.py` | the vendor waterfall (a LiteLLM Router built from config) |
 | `codex_llm.py` | the codex-subscription rung, as an in-process `litellm.CustomLLM` |

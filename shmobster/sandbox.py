@@ -378,7 +378,7 @@ def profile(pol):
     # covers, or forge a session's reply. Verified on Darwin 25: a connect
     # under this rule fails with "Operation not permitted".
     from . import peers  # deferred, like state above
-    _socks = dict.fromkeys(_real(d) for d in peers.CLAUDE_SOCK_DIRS + (os.path.dirname(peers.SOCK_PATH),))
+    _socks = dict.fromkeys(_real(d) for d in peers.CLAUDE_SOCK_DIRS + (peers.SOCK_DIR,))
     lines.append(
         "(deny network-outbound "
         + " ".join(f"(remote unix-socket (subpath {_quote(p)}))" for p in _socks)

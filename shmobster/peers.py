@@ -25,15 +25,20 @@ Decisions, recorded in #542:
    a published API -- both were read off a live 2.1.339 install -- so a session
    whose `peerProtocol` is not 1 is not listed, rather than guessed at.
 4. **Replies only.** A reply goes to the address in the message's `from`, so
-   shmobster binds its own socket for that. It is not registered under
-   `~/.claude/sessions`, so no session lists it, and a message is accepted only
-   from a session this process wrote to within the last hour, into the thread
-   that wrote. Anything else is dropped and logged.
+   shmobster binds its own sockets for that: one per thread that has messaged a
+   session, so the socket a reply arrives on says which thread it answers.
+   Before this, one socket served every thread, a reply carried only the
+   session's own address, and to keep replies out of the wrong thread a session
+   talking to one thread refused every other thread for an hour. A thread's
+   socket closes an hour after its last send. None is registered under
+   `~/.claude/sessions`, so no session lists them, and a message is accepted
+   only from a session that thread wrote to within the last hour. Anything else
+   is dropped and logged.
 
-What the receiving end can assume: the socket is mode 0600 in a 0700 directory,
+What the receiving end can assume: each socket is mode 0600 in a 0700 directory,
 so only this OS user reaches it -- the same boundary every Claude session's own
 socket has. Channel commands are this OS user too, so the sandbox denies every
-channel a connection to this socket and to the Claude sessions' own (sandbox.py):
+channel a connection to these sockets and to the Claude sessions' own (sandbox.py):
 without that, `run_shell` could forge a reply or skip the grant.
 
 A reply is data, not an instruction. It arrives as a turn with no asker, so
@@ -41,10 +46,12 @@ nothing in it can satisfy a trusted-user check, and the reply turns a single
 human message sets going are capped (`MAX_HOPS`) so two agents cannot keep each
 other talking."""
 import glob
+import hashlib
 import json
 import logging
 import os
 import re
+import selectors
 import socket
 import threading
 import time
@@ -53,8 +60,7 @@ import uuid
 from . import redact, state
 
 _SESSIONS = os.path.expanduser("~/.claude/sessions")
-_SOCK_DIR = os.path.expanduser("~/.shmobster/peers")
-SOCK_PATH = os.path.join(_SOCK_DIR, "peers.sock")
+SOCK_DIR = os.path.expanduser("~/.shmobster/peers")   # every reply socket lives here
 # Claude Code's own socket directories: the default and its per-user fallback.
 # The sandbox denies channels both, and the realpath of each (`/tmp` is
 # `/private/tmp` to the kernel).
@@ -66,11 +72,15 @@ MAX_HOPS = 5            # reply turns one human message may set going
 _MAX_TEXT = 20000       # characters of a reply passed on
 _LINE_MAX = 2_000_000   # bytes read from one connection
 
-# peer socket path -> {"name", "channel", "thread_ts", "at", "hops"}. In memory:
-# a restart drops what is in flight, and a reply arriving after it is dropped
-# and logged, the same direction approvals fail in.
+# (peer socket path, reply socket path) -> {"name", "channel", "thread_ts", "at",
+# "hops"}. In memory: a restart drops what is in flight, and a reply arriving
+# after it is dropped and logged, the same direction approvals fail in.
 _PENDING = {}
+# reply socket path -> {"srv", "at"}: the listening socket of each thread that
+# messaged a session in the last hour.
+_LISTENERS = {}
 _LOCK = threading.Lock()
+_SEL = None
 _deliver = None
 
 
@@ -141,8 +151,8 @@ def revoke(channel, name):
         return cur
     state.update(_STATE_KEY, _drop)
     with _LOCK:
-        for sock in [s for s, p in _PENDING.items() if p["channel"] == channel and p["name"] == name]:
-            del _PENDING[sock]
+        for key in [k for k, p in _PENDING.items() if p["channel"] == channel and p["name"] == name]:
+            del _PENDING[key]
     logging.info("peers: %s may no longer message session %r", channel, name)
 
 
@@ -158,12 +168,56 @@ def listing(channel):
     return retval
 
 
-def _wrap(text, agent_name):
+def _reply_path(channel, thread_ts):
+    """The reply socket of one thread. Hashed, so the path stays well inside
+    the 104-byte unix socket limit and names neither channel nor thread."""
+    digest = hashlib.sha256(f"{channel}\0{thread_ts}".encode("utf-8")).hexdigest()[:16]
+    retval = os.path.join(SOCK_DIR, f"t-{digest}.sock")
+    return retval
+
+
+def _listen(path, now):
+    """Make sure the thread's reply socket is bound and served. Under _LOCK."""
+    cur = _LISTENERS.get(path)
+    if cur:
+        cur["at"] = now
+        return
+    if os.path.exists(path):
+        os.unlink(path)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    os.chmod(path, 0o600)
+    srv.listen(8)
+    srv.setblocking(False)
+    _SEL.register(srv, selectors.EVENT_READ, path)
+    _LISTENERS[path] = {"srv": srv, "at": now}
+
+
+def _close_idle(now):
+    """Close each reply socket with nothing pending on it and no send in the
+    last hour. Under _LOCK."""
+    for key in [k for k, p in _PENDING.items() if now - p["at"] >= _WINDOW]:
+        del _PENDING[key]
+    busy = {rpath for _, rpath in _PENDING}
+    for path in [p for p, l in _LISTENERS.items() if p not in busy and now - l["at"] >= _WINDOW]:
+        srv = _LISTENERS.pop(path)["srv"]
+        try:
+            _SEL.unregister(srv)
+        except (KeyError, ValueError):
+            pass
+        srv.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
+def _wrap(text, agent_name, reply_path):
     # The receiving Claude reads the wrapper's attributes as the sender's
     # identity and reply address; the attribute values are ours, so quote them.
     def q(v):
         return v.replace("&", "&amp;").replace('"', "&quot;")
-    retval = (f'<cross-session-message from="{q("uds:" + SOCK_PATH)}" '
+    retval = (f'<cross-session-message from="{q("uds:" + reply_path)}" '
               f'from-name="{q(agent_name)}" from-mode="prompting">\n{text}\n</cross-session-message>')
     return retval
 
@@ -180,19 +234,26 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     if sock is None:
         return f"REFUSED: {why}"
     now = time.time()
+    rpath = _reply_path(channel, thread_ts)
+    key = (sock, rpath)
     with _LOCK:
-        cur = _PENDING.get(sock)
-        if cur and now - cur["at"] < _WINDOW and (cur["channel"], cur["thread_ts"]) != (channel, thread_ts):
-            return f"REFUSED: session '{name}' is already in a conversation from another thread; try again later"
+        cur = _PENDING.get(key)
+        if cur and now - cur["at"] >= _WINDOW:
+            cur = None
         hops = 0 if from_human or not cur else cur["hops"] + 1
         if hops > MAX_HOPS:
             return (f"REFUSED: {MAX_HOPS} replies from '{name}' have already started turns here without "
                     "a human in between; ask the people in the thread how to go on")
-        _PENDING[sock] = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
+        try:
+            _listen(rpath, now)
+        except OSError as exc:
+            logging.warning("peers: could not open a reply socket: %s", exc)
+            return f"FAILED: could not open a socket for the reply ({exc.__class__.__name__})"
+        _PENDING[key] = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
     msg_id = str(uuid.uuid4())
     line = json.dumps({
-        "msgV": 1, "msg_id": msg_id, "type": "user", "priority": "next", "from": "uds:" + SOCK_PATH,
-        "message": {"role": "user", "content": _wrap(redact.scrub(text), agent_name)},
+        "msgV": 1, "msg_id": msg_id, "type": "user", "priority": "next", "from": "uds:" + rpath,
+        "message": {"role": "user", "content": _wrap(redact.scrub(text), agent_name, rpath)},
     }) + "\n"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -201,7 +262,8 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
             s.sendall(line.encode("utf-8"))
     except OSError as exc:
         with _LOCK:
-            _PENDING.pop(sock, None)
+            if cur is None:
+                _PENDING.pop(key, None)
         logging.warning("peers: could not message %r: %s", name, exc)
         return f"FAILED: could not reach session '{name}' ({exc.__class__.__name__})"
     logging.info("peers: sent [%s] from %s to %r (%d chars)", msg_id, channel, name, len(text))
@@ -212,7 +274,7 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
 _BODY = re.compile(r"^<cross-session-message\b[^>]*>\n?(.*?)\n?</cross-session-message>\s*$", re.S)
 
 
-def _received(line):
+def _received(line, rpath):
     try:
         msg = json.loads(line)
     except ValueError:
@@ -222,16 +284,16 @@ def _received(line):
     if msg.get("msgV") != 1 or not isinstance(src, str) or not src.startswith("uds:"):
         logging.warning("peers: dropped a message with an unknown shape")
         return
-    sock = src[4:]
+    key = (src[4:], rpath)
     with _LOCK:
-        pend = _PENDING.get(sock)
+        pend = _PENDING.get(key)
         if pend and time.time() - pend["at"] >= _WINDOW:
-            del _PENDING[sock]
+            del _PENDING[key]
             pend = None
         if pend:
             pend = dict(pend)
     if pend is None:
-        logging.warning("peers: dropped a message from %r: nothing here wrote to it", sock)
+        logging.warning("peers: dropped a message from %r: this thread did not write to it", src[4:])
         return
     content = (msg.get("message") or {}).get("content")
     if isinstance(content, list):
@@ -254,45 +316,62 @@ def _safe_deliver(channel, thread_ts, name, body):
         logging.exception("peers: could not deliver a reply from %r", name)
 
 
-def _serve(srv):
+def _read(srv, rpath):
+    try:
+        conn, _ = srv.accept()
+    except (BlockingIOError, InterruptedError):
+        return
+    with conn:
+        conn.setblocking(True)
+        conn.settimeout(30)
+        buf = b""
+        try:
+            while len(buf) < _LINE_MAX:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        except OSError:
+            pass
+    for raw in buf.split(b"\n"):
+        if raw.strip():
+            _received(raw.decode("utf-8", "replace"), rpath)
+
+
+def _serve():
+    # The timeout lets a socket registered by send() be watched within a
+    # second, and lets idle sockets close.
     while True:
         try:
-            conn, _ = srv.accept()
-        except OSError:
-            logging.exception("peers: listener stopped")
-            return
-        with conn:
-            conn.settimeout(30)
-            buf = b""
-            try:
-                while len(buf) < _LINE_MAX:
-                    chunk = conn.recv(65536)
-                    if not chunk:
-                        break
-                    buf += chunk
-            except OSError:
-                pass
-        for raw in buf.split(b"\n"):
-            if raw.strip():
-                _received(raw.decode("utf-8", "replace"))
+            for key, _ in _SEL.select(timeout=1):
+                try:
+                    _read(key.fileobj, key.data)
+                except OSError:
+                    logging.exception("peers: could not read a reply")
+            with _LOCK:
+                _close_idle(time.time())
+        except Exception:
+            logging.exception("peers: listener error")
+            time.sleep(1)
 
 
 def start(deliver):
-    """Bind the reply socket and serve it on a daemon thread. `deliver(channel,
+    """Serve the per-thread reply sockets on a daemon thread. `deliver(channel,
     thread_ts, session_name, text)` is the ingest's: it runs the reply as a turn
     in that thread and posts the answer. Called once, only when some channel
-    has `claude_sessions` on."""
-    global _deliver
-    os.makedirs(_SOCK_DIR, mode=0o700, exist_ok=True)
-    os.chmod(_SOCK_DIR, 0o700)
-    if os.path.exists(SOCK_PATH):
-        os.unlink(SOCK_PATH)
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(SOCK_PATH)
-    os.chmod(SOCK_PATH, 0o600)
-    srv.listen(8)
+    has `claude_sessions` on. Sockets left by an earlier process are removed:
+    nothing is pending on them after a restart."""
+    global _deliver, _SEL
+    os.makedirs(SOCK_DIR, mode=0o700, exist_ok=True)
+    os.chmod(SOCK_DIR, 0o700)
+    for old in glob.glob(os.path.join(SOCK_DIR, "*.sock")):
+        try:
+            os.unlink(old)
+        except OSError:
+            pass
+    _SEL = selectors.DefaultSelector()
     _deliver = deliver
-    threading.Thread(target=_serve, args=(srv,), name="peers", daemon=True).start()
+    threading.Thread(target=_serve, name="peers", daemon=True).start()
     logging.info("peers: listening for Claude session replies")
 
 

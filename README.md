@@ -908,16 +908,21 @@ machine's channel layout is versioned separately from the token/key config:
     `~/.claude/sessions/` registry, `peerProtocol` 1). Neither is a published
     API, so a Claude Code upgrade can change them; sessions with another
     protocol version are not listed. Replies come back to a socket shmobster
-    binds at `~/.shmobster/peers/peers.sock`, which no session lists, and only
-    from a session this process wrote to in the last hour. Every channel's
-    sandbox, this one included, is denied connections to that socket and to
+    binds for each thread under `~/.shmobster/peers/`, which no session lists,
+    so several threads can talk to one session at once and each reply lands in
+    the thread it answers. A reply is accepted only from a session that thread
+    wrote to in the last hour. Every channel's
+    sandbox, this one included, is denied connections to those sockets and to
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a
     restart: a reply that arrives after one is dropped and logged.
 
   - `show_usage` -- `true` ends every answer in this channel with one line
     naming the model(s) that answered and what the turn spent, e.g.
-    `model: claude-opus-5-5 | spend: $0.0421`. Calls with no price (a
+    `model: claude-opus-5-5 | spend: $0.0421`. A model reached through a
+    router names the rung too, e.g. `glm-5.2 via openrouter`: a rung counts as
+    a router when its row sets `api_base` or its model is `openrouter/...`.
+    Calls with no price (a
     subscription rung, a model missing from LiteLLM's cost map) are counted
     separately rather than as $0. The figure covers the turn that produced the
     message; a task resumed after an approval reports each turn on its own.

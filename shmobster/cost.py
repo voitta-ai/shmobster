@@ -160,9 +160,16 @@ def usage_line(calls):
     models answered and what the turn spent. None when the turn made no model
     call. Unpriced calls are counted out loud, as `summarize` does, so a
     subscription rung never reads as free."""
+    from . import config
+    # A model reached through a router names the router too: the same model is
+    # priced and behaves differently there, and the operator pays that bill.
+    routers = {v.get("name") for v in config.WATERFALL
+               if v.get("api_base") or str(v.get("model") or "").startswith("openrouter/")}
     models = []
     for c in calls or []:
         m = c.get("model") if isinstance(c, dict) else None
+        if m and c.get("vendor") in routers:
+            m = f"{m} via {c['vendor']}"
         if m and m not in models:
             models.append(m)
     cost, priced, unpriced = total(calls)

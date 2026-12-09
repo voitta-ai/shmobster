@@ -1293,6 +1293,14 @@ Upgrade the gateway first, then shmobster.
   every 30 seconds, so a group starts being served (or stops) within about a
   minute of the change. After boot the log names every served group that is
   still open, or that could not be checked, and why.
+- **"See above."** A group message that addresses no agent reaches none, so by
+  default the agent sees only that such messages happened (a `[not shown to me]`
+  line). With voitta-gateway 0.4.0 or later and `unaddressed_context: {}` on that
+  conversation in `gateway.yaml`, the next message that addresses the agent
+  carries what was said since its last post there, and the agent sees those
+  lines in order, labelled by speaker and "to the group, not to me". They are
+  content, not instructions. shmobster keeps at most the newest 50 of them, and
+  12000 characters. Nothing to set on this side.
 - **People in a group** are named by the operator's `persons` name in
   `gateway.yaml`, else a stable handle (`Signal user 3f9a2c`) -- never the
   profile name they chose. The agent can mention them back by writing

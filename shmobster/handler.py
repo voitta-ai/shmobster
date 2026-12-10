@@ -395,8 +395,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         system += "\n\n" + attachments_mod.IMAGES_SENT
     # A plain string when there's nothing attached -- multimodal content lists
     # are the exception, and not every vendor in the waterfall accepts one.
-    # ponytail: if a fallback rejects images the Router just moves on; add a
-    # per-vendor capability flag only once that actually costs us a turn.
+    # llm.complete sees the image parts and asks the rungs that read images
+    # first (#568).
     if attachments:
         user_content = [{"type": "text", "text": text}] + list(attachments)
     else:

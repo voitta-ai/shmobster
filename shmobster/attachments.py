@@ -310,6 +310,25 @@ def save_root(channel):
     return retval
 
 
+# Types saved to disk but never shown to the model: documents and media people
+# send to be committed or converted (an .xlsx to add to a repo). An allowlist,
+# not "anything": an executable, an archive or an unlabelled octet-stream has no
+# business landing in a checkout because someone attached it.
+_SAVED_PREFIXES = ("video/", "audio/", "application/vnd.openxmlformats-officedocument.",
+                   "application/vnd.ms-", "application/vnd.oasis.opendocument.")
+_SAVED_TYPES = frozenset((
+    "application/pdf", "application/msword", "application/rtf",
+    "application/json", "application/xml", "application/yaml", "application/x-yaml",
+    "application/csv"))
+
+
+def _saved_only(mime):
+    """Whether `mime` (lowercase, parameters allowed) is a type to save but not show."""
+    base = mime.split(";")[0].strip()
+    retval = base in _SAVED_TYPES or base.startswith(_SAVED_PREFIXES)
+    return retval
+
+
 def _unsaved(name, why):
     """The model's line for a file it can read but has no saved copy of. Its
     own wording, not the could-not-read list: the content did arrive."""
@@ -359,8 +378,14 @@ def to_parts(files, save_under=None, no_save=None, source=slack_source):
             notes.append(got)
             continue
         name, mime, sub, fetch = got
-        if not (mime.startswith("image/") or mime.startswith("text/")):
+        shown = mime.startswith("image/") or mime.startswith("text/")
+        if not shown and not _saved_only(mime):
             notes.append(f"{name}: unsupported type {mime or 'unknown'}")
+            continue
+        if not shown and (no_save or not save_under):
+            # Not shown, and no place to save it: nothing to fetch it for.
+            notes.append(f"{name} ({mime}) is only saved, never shown, and it could "
+                         f"not be saved: {no_save or 'no working directory'}")
             continue
         try:
             blob = fetch()
@@ -382,8 +407,15 @@ def to_parts(files, save_under=None, no_save=None, source=slack_source):
             else:
                 parts.append({"type": "text", "text": f"[attached image: {name}{IMAGE_SENT}"})
                 parts.append(_part(name, sniffed, blob))
-        else:
+        elif shown:
             parts.append(_part(name, mime, blob))
+        else:
+            # A type the model cannot read (a spreadsheet, a PDF): saved only,
+            # so the agent can commit or convert it without seeing its bytes.
+            parts.append({"type": "text", "text": (
+                f"[attached file {name} ({mime or 'unknown type'}) is not shown to you: "
+                f"its contents are neither text nor an image. It did arrive; the next "
+                f"line says where it is saved. Do not guess at what it holds.]")})
         if no_save:
             parts.append(_unsaved(name, no_save))
         elif save_under:

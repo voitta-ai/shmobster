@@ -126,9 +126,13 @@ old app down to it in **OAuth & Permissions** (remove the scopes, then
 ### Attachments (#68)
 
 Mention the agent with a file attached and it reads it: images go to the model
-as images, text files as text. Anything else comes back as a one-line note in
-the reply saying what was skipped and why -- the agent never silently answers as
-though the message were text-only.
+as images, text files as text. Video, audio, PDF, Microsoft Office,
+OpenDocument, RTF, JSON, XML, YAML and CSV files are not shown to the model, but
+are saved like the rest (below), so the agent can commit or convert them
+(`attachments._saved_only`). Anything else (an archive, an executable, an
+unlabelled binary), or a saved-only file with nowhere to save it, comes back as
+a one-line note in the reply saying what was skipped and why -- the agent never
+silently answers as though the message were text-only.
 
 Only files on the *mentioning* message are read. Attachments earlier in the
 thread are not, because every reply in that thread would re-download them.

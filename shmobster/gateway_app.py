@@ -53,7 +53,7 @@ from .surface import Surface
 # parameters it does not know (`unaddressed`, history paging) and answers as
 # if they were not asked, so the agent would degrade silently; below this, or
 # when the gateway does not say its version, nothing is served from it.
-GATEWAY_MIN = (0, 6, 1)   # Matrix (#566): threads, max_text_bytes; a grown DM is a group
+GATEWAY_MIN = (0, 6, 2)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
 # Whether the gateway last answered the version check with a supported version.
 # Only an answer changes it: an unreachable gateway fails posts on its own

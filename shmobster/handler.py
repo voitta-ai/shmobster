@@ -140,7 +140,7 @@ _RESUME_TEMPLATE = (
 
 def resume(req_id, approved, command, result, thread_context=None, channel=None,
            thread_ts=None, user_id=None, surface=None, requester=None,
-           attachments=None, attachment_notes=None):
+           attachments=None, attachment_notes=None, earlier_images=None):
     """Continue a turn that ended waiting on a parked command (#169).
 
     A button click used to run the command, rewrite the card with its output,
@@ -175,7 +175,7 @@ def resume(req_id, approved, command, result, thread_context=None, channel=None,
     try:
         retval = _resume_turn(req_id, approved, command, result, thread_context,
                               channel, thread_ts, user_id, surface, requester,
-                              attachments, attachment_notes, resolvers)
+                              attachments, attachment_notes, resolvers, earlier_images)
     finally:
         if channel is not None:
             approvals.end_resume(channel, thread_ts)
@@ -191,7 +191,7 @@ def _who(channel, user_id, surface):
 
 def _resume_turn(req_id, approved, command, result, thread_context, channel,
                  thread_ts, user_id, surface, requester=None,
-                 attachments=None, attachment_notes=None, resolvers=None):
+                 attachments=None, attachment_notes=None, resolvers=None, earlier_images=None):
     # Scrubbed here as well as upstream: a command line carries credentials
     # routinely, and this text becomes a turn, a trajectory record and whatever
     # the model quotes back (#72, and the same rule approvals follows).
@@ -230,7 +230,7 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # continuation the operator's deployment-wide tools.
     retval = handle(text, thread_context=thread_context, channel=channel,
                     thread_ts=thread_ts, user_id=requester or user_id,
-                    surface=surface, attachments=attachments,
+                    surface=surface, attachments=attachments, earlier_images=earlier_images,
                     resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
 

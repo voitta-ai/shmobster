@@ -156,8 +156,9 @@ EARLIER_IMAGES = ("## Images from earlier messages\nImages sent in the last few 
                   "about something they show.")
 EARLIER_IMAGES_NOT_SHOWN = ("## Images from earlier messages\nImages sent in the last few "
                             "messages arrived and were saved, but are NOT shown to you on this "
-                            "answer: the model that reads images is unavailable right now. Do "
-                            "not describe or guess at them.")
+                            "answer: the model that reads images is unavailable right now. "
+                            "Mention this only if the message you are answering asks about "
+                            "them; do not describe or guess at them.")
 # Request size, not quality: every vendor caps the whole request, and these ride
 # on every turn while they stay recent.
 _EARLIER_MAX_BYTES = 8 * 1024 * 1024
@@ -165,8 +166,9 @@ _EARLIER_MAX_BYTES = 8 * 1024 * 1024
 
 def earlier_parts(entries, source=None):
     """Content parts for images earlier messages carried (#568), newest first
-    in `entries` as (file, label). Images only, not saved again (the turn they
-    arrived on saved them), and best-effort: one that cannot be fetched or
+    in `entries` as (file, label). Images only, and not saved: this is a look
+    at them, not a new arrival (one that addressed nobody was never saved).
+    Best-effort: one that cannot be fetched or
     read, or that would pass `_EARLIER_MAX_BYTES`, is left out, since the
     history already says it was sent."""
     source = source or slack_source

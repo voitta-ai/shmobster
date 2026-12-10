@@ -77,6 +77,11 @@ def _earlier_images(msgs, cur_ts):
     n = config.IMAGE_LOOKBACK
     if n <= 0 or not msgs:
         return []
+    # The read is the thread's first page: in a longer thread this message is
+    # not in it, and its tail is not what came just before. None: a resume,
+    # which has no message of its own, so the tail is the newest read.
+    if cur_ts is not None and not any(m.get("ts") == cur_ts for m in msgs):
+        return []
     try:
         before = [m for m in msgs if m.get("ts") != cur_ts][-n:]
         entries = []
@@ -633,7 +638,8 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             logging.warning("slack: not resuming in %s: %s", channel, "; ".join(why))
             _mark_turn_end(client, channel, thread_ts, failed=True)
             return
-        context = _thread_context(client, channel, thread_ts, None)
+        msgs = _thread_messages(client, channel, thread_ts)
+        context = _thread_context(client, channel, thread_ts, None, msgs=msgs)
         # The starting mention's files, read again (#362): only that one
         # message's, and only on a resume, never the whole thread's.
         # Fetched only when this click can resume: with other cards still
@@ -657,6 +663,7 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             user_id=user_id, surface=SlackSurface(client),
             requester=req.get("requester"),
             attachments=parts, attachment_notes=notes,
+            earlier_images=None if approvals.pending_in(channel, thread_ts) else _earlier_images(msgs, None),
         )
         if not _deliverable(client, channel, thread_ts):   # opened while the turn ran
             _mark_turn_end(client, channel, thread_ts, failed=True)

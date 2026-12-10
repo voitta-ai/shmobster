@@ -1937,12 +1937,15 @@ def _resume(channel, req_id, req, approved, result, user, surface):
             anchor = _anchor(channel, thread)
             # The task's files, read again only when this answer can resume it:
             # with other requests still parked, handler.resume refuses.
-            parts, notes = ([], []) if approvals.pending_in(channel, thread) \
-                else _read_files(channel, _task_files(channel, thread))
-            context = (_history(cid, None, channel=channel, thread=anchor) if cid
-                       and (thread == _THREAD or anchor) else None)
+            parked = approvals.pending_in(channel, thread)
+            parts, notes = ([], []) if parked else _read_files(channel, _task_files(channel, thread))
+            readable = cid and (thread == _THREAD or anchor)
+            context = _history(cid, None, channel=channel, thread=anchor) if readable else None
+            # No message of its own: the lookback is the thread's newest messages (#568).
+            earlier = [] if parked or not readable else _earlier_images(
+                {"conversation_id": cid}, channel, thread=anchor)
             reply = handler.resume(req_id, approved, req.get("command", ""), result,
-                                   attachments=parts, attachment_notes=notes,
+                                   attachments=parts, attachment_notes=notes, earlier_images=earlier,
                                    thread_context=context,
                                    channel=channel, thread_ts=thread,
                                    user_id=user, surface=surface, requester=req.get("requester"))

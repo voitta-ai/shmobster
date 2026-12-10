@@ -1920,7 +1920,14 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                           "whether it took effect is unknown. Do not retry it automatically.")
         finally:
             approvals.release(req_id)
-        send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        posted = send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        if posted == "withheld":
+            # The group opened while the command ran, or the thread has nothing
+            # to post under: the run stands, but nothing resumes the task
+            # because of it (CLAUDE.md, #524), and no history is read for it.
+            logging.warning("gateway: not resuming after [%s] in %s: its outcome was withheld",
+                            req_id, channel)
+            return
         _resume(channel, req_id, req, approved, result, user, surface)
     finally:
         _pin(channel, thread, -1)

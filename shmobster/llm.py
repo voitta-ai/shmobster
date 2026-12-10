@@ -812,6 +812,12 @@ def _retry_primary(exc, rung, kwargs):
     logging.warning("waterfall: %s is rate-limited; retrying it in %ss before failing over",
                     vendor, delay)
     time.sleep(delay)
+    if vendor in _parked():
+        # Parked during the wait (another turn hit its budget): the direct
+        # dial below skips the live chain's park filter, so check it here.
+        logging.warning("waterfall: %s was parked during the wait; failing over", vendor)
+        retval = None
+        return retval
     try:
         resp = litellm.completion(**params, **kwargs, metadata={"deployment": params.get("model")})
     except Exception as again:  # noqa: BLE001 -- the chain is still there to try

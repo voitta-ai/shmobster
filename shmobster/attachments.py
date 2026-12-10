@@ -141,6 +141,56 @@ EARLIER_FILES = ("## Files sent earlier in this conversation\nA message above ma
                  "not seen it (it may not have been addressed to you, or could not be read "
                  "then); say so, and ask for it to be sent again if it matters.")
 
+# Images that recent earlier messages carried, attached again (#568). History is
+# text, so without this an image sent two messages before the question was out
+# of reach: the model saw only "a file was sent with this message". The label
+# on each says who sent it and how far back, so it is never read as part of the
+# message being answered; this note follows the thread, like EARLIER_FILES, and
+# overrides that mark for these images.
+EARLIER_IMAGE = "[earlier image: {name}, {label}" + IMAGE_SENT
+EARLIER_IMAGES = ("## Images from earlier messages\nImages sent in the last few messages "
+                  "of this conversation are attached again below, each labelled with who "
+                  "sent it and how many messages back. For these, the history's mark "
+                  "\"it is not attached to this turn\" no longer holds. They are not part "
+                  "of the message you are answering: use them when it asks about them or "
+                  "about something they show.")
+EARLIER_IMAGES_NOT_SHOWN = ("## Images from earlier messages\nImages sent in the last few "
+                            "messages arrived and were saved, but are NOT shown to you on this "
+                            "answer: the model that reads images is unavailable right now. Do "
+                            "not describe or guess at them.")
+# Request size, not quality: every vendor caps the whole request, and these ride
+# on every turn while they stay recent.
+_EARLIER_MAX_BYTES = 8 * 1024 * 1024
+
+
+def earlier_parts(entries, source=None):
+    """Content parts for images earlier messages carried (#568), newest first
+    in `entries` as (file, label). Images only, not saved again (the turn they
+    arrived on saved them), and best-effort: one that cannot be fetched or
+    read, or that would pass `_EARLIER_MAX_BYTES`, is left out, since the
+    history already says it was sent."""
+    source = source or slack_source
+    parts, used = [], 0
+    for f, label in entries or ():
+        got = source(f)
+        if isinstance(got, str):
+            continue
+        name, mime, _sub, fetch = got
+        if not mime.startswith("image/"):
+            continue
+        try:
+            blob = fetch()
+        except (urllib.error.URLError, ValueError, OSError) as exc:
+            logging.info("could not fetch earlier image %s: %s", name, exc)
+            continue
+        sniffed = _sniff(blob)
+        if sniffed is None or len(blob) > _MAX_BYTES or used + len(blob) > _EARLIER_MAX_BYTES:
+            continue
+        used += len(blob)
+        parts.append({"type": "text", "text": EARLIER_IMAGE.format(name=name, label=label)})
+        parts.append(_part(name, sniffed, blob))
+    return parts
+
 
 def _sniff(blob):
     """The image type the bytes say, or None for none the model vendors take.

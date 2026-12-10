@@ -321,6 +321,12 @@ One JSON config, no `.env`. Copy the example and fill it in:
   model LiteLLM does not know count as text-only. Set `vision` when the map
   is wrong about a model. The log line `waterfall: image turn; asking ...`
   names the rungs passed over.
+- `image_lookback` -- how many messages before the one being answered have
+  their images attached again (default 10; 0 for none) (#568). History is text,
+  so without it an image sent a message or two before the question is out of
+  the model's reach. Each is labelled with its sender and how far back it is,
+  newest first, up to 8 MB in all; a turn carrying them counts as an image turn
+  for the waterfall above.
 - `budget_park_sec` -- how long to skip a vendor that reported no budget
   (default 3600; 0 disables). See **When a vendor runs out of budget**.
 - `skills.paths` -- directories of skills to load (see **Skills** below). Omit

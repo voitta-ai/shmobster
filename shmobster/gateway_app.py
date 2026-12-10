@@ -188,6 +188,53 @@ def _read_files(channel, files):
     return parts, notes
 
 
+def _earlier_images(data, channel, thread=None):
+    """Content parts for the images in the `config.IMAGE_LOOKBACK` messages
+    before this one (#568), newest first, each labelled with its sender and how
+    far back it is. `thread` (a gateway message id in a Matrix thread, as
+    `_history` takes it) reads that thread only; without it, a Matrix room's
+    thread replies are left out, so no image crosses into another thread (#566).
+    Best-effort: a failed read is no images, not a failed turn."""
+    n = config.IMAGE_LOOKBACK
+    if n <= 0:
+        return []
+    try:
+        retval = _earlier_images_of(data, channel, n, thread)
+    except Exception:  # noqa: BLE001 -- extra context; losing it must not cost the turn
+        logging.warning("gateway: could not attach earlier images in %s", channel, exc_info=True)
+        retval = []
+    return retval
+
+
+def _earlier_images_of(data, channel, n, thread):
+    medium = _medium(channel) or "gateway"
+    path = f"/v1/conversations/{data['conversation_id']}/history?" + (
+        urllib.parse.urlencode({"thread": thread}) + "&" if thread else "")
+    rows = _messages(_call("GET", path + urllib.parse.urlencode({"limit": n + 1}), timeout=10), False)
+    if medium in _PLATFORM_HISTORY:
+        # The platform history already holds every message; unaddressed_context
+        # would only repeat them, and carries no thread to keep them apart.
+        if not thread:
+            rows = [r for r in rows if not r.get("thread")]
+    else:
+        rows = rows + (_context_rows(data.get("unaddressed_context")) or [])
+    seen, merged = set(), []
+    for r in sorted(rows, key=lambda r: _when(r) or 0):
+        mid = r.get("message_id")
+        if mid and mid not in seen and mid != data.get("message_id"):
+            seen.add(mid)
+            merged.append(r)
+    entries = []
+    for back, r in enumerate(reversed(merged[-n:]), start=1):
+        who = _speaker(r, channel, medium)[0]
+        where = "the message just before this one" if back == 1 else f"{back} messages back"
+        for p in _files(r):
+            if str(p.get("content_type") or "").lower().startswith("image/"):
+                entries.append((p, f"sent by {who}, {where}"))
+    retval = attachments.earlier_parts(entries, source=_attachment_source) if entries else []
+    return retval
+
+
 def _files(data):
     """The message's file parts the model should get, voice notes excepted:
     those arrive as their transcript, in _text."""
@@ -1827,7 +1874,9 @@ def _turn(data):
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
         reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
-                               user_id=user, surface=surface, attachments=parts)
+                               user_id=user, surface=surface, attachments=parts,
+                               earlier_images=_earlier_images(
+                                   data, channel, thread=data["message_id"] if thread != _THREAD else None))
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
         reply = handler.failure_line(exc)

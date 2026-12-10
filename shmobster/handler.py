@@ -236,17 +236,19 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None):
+           resumed_by=None, earlier_images=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
-        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by)
+        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
+                         earlier_images)
     finally:
         spend.end()
     return retval
 
 
-def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None):
+def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
+            earlier_images=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -393,12 +395,14 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         # answer in that history saying you could not read images was true
         # when it was written and is not now.
         system += "\n\n" + attachments_mod.IMAGES_SENT
+    if earlier_images:   # after the thread too: it overrides the history's "not attached" mark (#568)
+        system += "\n\n" + attachments_mod.EARLIER_IMAGES
     # A plain string when there's nothing attached -- multimodal content lists
     # are the exception, and not every vendor in the waterfall accepts one.
     # llm.complete sees the image parts and asks the rungs that read images
     # first (#568).
-    if attachments:
-        user_content = [{"type": "text", "text": text}] + list(attachments)
+    if attachments or earlier_images:
+        user_content = [{"type": "text", "text": text}] + list(attachments or ()) + list(earlier_images or ())
     else:
         user_content = text
     messages = [

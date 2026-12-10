@@ -239,6 +239,10 @@ SKILL_PATHS = _cfg.get("skills", {}).get("paths", [])
 # answers a tool call in about a second, the ultra-class rungs take 10-13s.
 WATERFALL = _cfg.get("waterfall", [])
 WATERFALL_TIMEOUT = _cfg.get("waterfall_timeout_sec", 45)
+# How many earlier messages' images a turn attaches again (#568); 0 for none.
+IMAGE_LOOKBACK = _cfg.get("image_lookback", 10)
+if type(IMAGE_LOOKBACK) is not int or IMAGE_LOOKBACK < 0:
+    raise SystemExit("config image_lookback must be a non-negative integer")
 
 # Exec (Iter 1): shell commands are gated by voitta-yolt. yolt_classifier is the
 # path to voitta-yolt's grammar_classifier.py. Read-only commands auto-run;

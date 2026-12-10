@@ -54,7 +54,7 @@ app's `xapp-` token acked and dropped them. The miss looks like the #66 wedge,
 but the watchdog stays green, because this process's own connection is fine.
 When wiring any other tool that needs inbound Slack events or button clicks
 (approvals, cards, listeners), give it its own app; never point it at this one.
-The README's "Create the Slack app" note has the symptom and the check.
+The "Create the Slack app" note in docs/slack.md has the symptom and the check.
 
 ## Posting into a channel on an operator's behalf
 

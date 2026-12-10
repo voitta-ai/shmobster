@@ -218,7 +218,7 @@ if _gateway.get("conversations") and GATEWAY_URL:
     # With no url the key never did anything (the shipped example carried one).
     raise SystemExit(
         "config: gateway.conversations is gone; the gateway lists the groups. Move each "
-        "entry's link/mirror into channel_policies under \"signal:<label>\" (see README, Signal)")
+        "entry's link/mirror into channel_policies under \"signal:<label>\" (see docs/signal.md)")
 
 AGENT_LABEL = _agent.get("label", "")  # empty -> auto-derive from Slack (#8)
 BOT_USER_ID = ""  # resolved at startup (auth.test) so the agent recognizes itself

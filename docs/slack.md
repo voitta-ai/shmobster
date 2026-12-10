@@ -1,0 +1,157 @@
+# Slack
+
+How to create the Slack app shmobster connects as, and which scopes it needs. Slack is the
+direct ingest: shmobster talks to it over Socket Mode itself, with no gateway in between.
+Back to the [README](../README.md); for the media that go through voitta-gateway, see
+[Signal](signal.md) and [Matrix](matrix.md).
+
+## Contents
+
+- [Create the Slack app](#create-the-slack-app)
+- [Slack scopes](#slack-scopes)
+  - [What a live app actually holds](#what-a-live-app-actually-holds)
+  - [Attachments (#68)](#attachments-68)
+
+## Create the Slack app
+
+Shmobster connects over Socket Mode, so it needs its own Slack app (a bot token
+and an app-level token). A workspace can host more than one -- e.g. a
+`Shmobster Dev` app for testing next to a live one -- so give each a distinct
+name and, ideally, a dedicated test channel to avoid cross-talk.
+
+1. Edit [`deploy/slack-app-manifest.yaml`](../deploy/slack-app-manifest.yaml): set `display_information.name` and
+   `features.bot_user.display_name` to the name you want (e.g. `Shmobster Dev`).
+2. https://api.slack.com/apps -> **Create New App** -> **From a manifest** ->
+   pick the workspace -> paste [the manifest](../deploy/slack-app-manifest.yaml) -> **Create**.
+3. **OAuth & Permissions** -> **Install to Workspace** -> Allow. Copy the
+   **Bot User OAuth Token** (`xoxb-...`) into `slack.bot_token`.
+4. **Basic Information** -> **App-Level Tokens** -> **Generate Token and Scopes**
+   -> add scope `connections:write` -> **Generate**. Copy the token
+   (`xapp-...`) into `slack.app_token`.
+5. In Slack, invite the bot: `/invite @<app name>` in your test channel.
+6. Get the channel ID: right-click the channel -> **Copy link** and take the
+   `C...` segment. Optionally put `{ "name": "...", "id": "C..." }` into
+   `slack.channels` (log labels; announcement fallback).
+7. Run it ([Config & run](../README.md#config--run) in the README) and mention `@<app name>` in that channel.
+
+> One app = one running process, and nothing else may connect with its app-level
+> token. Slack spreads an app's events across *all* of that app's open Socket
+> Mode connections, and each event goes to only one of them. A second consumer
+> -- a dev instance, or another tool reusing the `xapp-` token, such as an
+> approval-button listener -- takes its share of the mentions. If it ignores
+> them, they vanish: no `:eyes:`, nothing in `agent.log`, and a watchdog that
+> stays green, because this process's own connection is healthy. Use a
+> *separate* app for dev vs. the live bot, and give every other tool that needs
+> Socket Mode its own app.
+>
+> Symptom: identical mentions, some answered and some silently not, with the
+> same watchdog `session=` across both. To check, hash-compare (never print) the
+> `xapp-` value of every env var that other tools' configs name against
+> `slack.app_token`, and look for other long-running Socket Mode jobs
+> (`launchctl list`). An incoming webhook cannot be the cause: it only posts.
+
+> The manifest includes `reactions:write` (for the `:eyes:` "on it" ack and the end-of-turn mark). Apps
+> created from the manifest get it automatically; an app that predates the scope
+> must **reinstall** to grant it (OAuth & Permissions -> add the scope ->
+> Reinstall to Workspace) -- until then the reaction just no-ops.
+
+## Slack scopes
+
+Every bot scope the loop actually uses, all granted by
+[the manifest](../deploy/slack-app-manifest.yaml):
+
+| Scope | Buys |
+|---|---|
+| `app_mentions:read` | receive the `app_mention` events the agent answers |
+| `chat:write` | post replies, and rewrite approval-button messages |
+| `channels:history` | read thread / channel context in public channels |
+| `groups:history` | the same, in private channels |
+| `im:history`, `mpim:history` | the same, in DMs and group DMs |
+| `message.im` event | receive direct messages, which are answered without a mention (#23) |
+| `reactions:write` | the `:eyes:` "on it" ack, and the end-of-turn mark that replaces it (#475) |
+| `files:read` | download image and text attachments on a mention (#68) |
+| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes; and read whether a channel is private before serving it (`conversations.info`, #524) |
+| `mpim:read` | the same privacy read for a group DM; without it a group DM is refused |
+
+One the manifest deliberately leaves out:
+
+- **`users:read`** -- only needed if you leave `agent.label` empty and want the
+  label auto-derived from the app's display name (#8). Without it that lookup
+  fails and the label falls back to the bot handle, usually the same string.
+  Set `agent.label` and you never need this scope.
+
+An app created before `channels:read` / `groups:read` were in the manifest
+must add them and **reinstall**: api.slack.com/apps -> the app -> **OAuth &
+Permissions** -> **Scopes** -> **Bot Token Scopes** -> **Add an OAuth Scope**
+-> `channels:read`, then again for `groups:read` -> **Reinstall to Workspace**
+(the banner at the top of the page) -> **Allow**. The bot token stays the same,
+so no config change and no restart is needed beyond the next boot, and the bot
+stays in its channels. To check what a token holds, read the `x-oauth-scopes`
+header of an `auth.test` call (never print the token). Until it has them the
+agent logs `announce: cannot list the channels this bot is in` at startup and
+announces to `slack.channels` instead.
+
+When debugging membership without those scopes, call `conversations.history`
+and read the error -- `channel_not_found` there means **not a member**, not a
+bad token and not a bad channel ID. Fix it with `/invite @<app name>` in that
+channel.
+
+### What a live app actually holds
+
+Exporting an app's manifest (`apps.manifest.export`) needs an *app
+configuration token*, which a running instance does not have. The granted
+scopes are readable anyway: Slack returns them in a response header on every
+API call, so with the two tokens from the config:
+
+    curl -s -D - -o /dev/null -X POST https://slack.com/api/auth.test \
+      -H "Authorization: Bearer $SLACK_BOT_TOKEN" | grep -i ^x-oauth-scopes
+    curl -s -D - -o /dev/null -X POST https://slack.com/api/auth.test \
+      -H "Authorization: Bearer $SLACK_APP_TOKEN" | grep -i ^x-oauth-scopes
+
+Checked against the first instance on 2026-08-29: the bot token held **33
+scopes** against the manifest's 8, and the app token `authorizations:read`
+next to `connections:write`. The 25 extras (`channels:join`,
+`chat:write.customize`, `files:write`, `groups:write`, `im:write`,
+`mpim:write`, `pins:*`, `bookmarks:*`, `calls:*`, `assistant:write`,
+`commands`, `users:read`, `*:read` for channels/groups/im/mpim,
+`links:read`, `reactions:read`, `search:read.*`, `incoming-webhook`) are
+accumulated grants from before the manifest existed; nothing in the loop
+calls an API that needs them. Two are worse than unused: `files:write` and
+the `*:write` channel scopes let a compromised token post files and manage
+channels, and `incoming-webhook` is what makes every reinstall stop at a
+channel picker. The manifest is the reference, not the live app; bring an
+old app down to it in **OAuth & Permissions** (remove the scopes, then
+**Reinstall to Workspace** -- the bot token survives a reinstall).
+
+### Attachments (#68)
+
+Mention the agent with a file attached and it reads it: images go to the model
+as images, text files as text. Anything else comes back as a one-line note in
+the reply saying what was skipped and why -- the agent never silently answers as
+though the message were text-only.
+
+Only files on the *mentioning* message are read. Attachments earlier in the
+thread are not, because every reply in that thread would re-download them.
+
+Each file that passes those caps is also saved, byte-identical, under the
+channel's working directory at `.attachments/<file id>/<name>` (files 0600,
+directories 0700), and the turn names that path relative to the working
+directory (#372), so the agent copies the file instead of retyping it. The
+directory carries its own `*` `.gitignore`, so it is never committed and the
+repo's own `.gitignore` is left alone. Nothing prunes it; delete it by hand when
+it grows.
+
+Nothing is saved for a conversation without a working directory of its own:
+its policy (directly or through its `link`) must set `cwd`, and that must not be
+`default_policy`'s or `exec.cwd`. Every other conversation shares those, so one
+person's file would be readable from another's turn. Nothing is saved when the cwd is
+inside shmobster's own checkout, venv or runtime files, or is the directory
+holding its config, policies or workspace spine -- `exec.cwd` defaults to `.`,
+the deployment itself. In those cases, and when a save fails, the turn tells
+the model the file was not saved, so it says so instead of retyping it.
+
+An app created before `files:read` landed in the manifest must **reinstall** to
+grant it (same flow as `reactions:write` above). Until it does, attachments come
+back as `got Slack's sign-in page instead of the file` -- Slack answers an
+unauthorized file fetch with a **200 and the HTML login page**, not an error, so
+that string is the scope being missing rather than a network problem.

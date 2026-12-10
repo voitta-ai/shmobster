@@ -56,7 +56,7 @@ check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test s
 service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
-  - voitta-gateway, Signal groups and DMs          # optional: gateway.url; gateway >= 0.3.0
+  - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.0
 files:
   config:       shmobster-config.json       # $SHMOBSTER_CONFIG       gitignored, chmod 600
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
@@ -1137,7 +1137,8 @@ talk).
 **Private conversations only (#524).** shmobster refuses a conversation anyone
 can walk into: a public Slack channel, a Slack Connect channel (shared with
 another organization, or waiting on that share -- the other side's admins decide
-who joins), and an open Signal group (see **Signal**). It also refuses one whose
+who joins), an open Signal group ([docs/signal.md](docs/signal.md)) and an open Matrix
+room ([docs/matrix.md](docs/matrix.md)). It also refuses one whose
 privacy it cannot read, and says why there at most once an hour. DMs pass. A
 refused channel gets no turns, no upgrade announcement, no mirror and no post
 from the agent's Slack tools; a task whose channel is opened mid-approval stops
@@ -1147,7 +1148,7 @@ The operator may serve specific open conversations anyway, by id, in the config
 file:
 
 ```json
-"allow_open_channels": ["C0123456789", "signal:team-room"]
+"allow_open_channels": ["C0123456789", "signal:team-room", "matrix:team-room"]
 ```
 
 Absent means none. It is **file-only**, like `trusted_users`: a top-level config

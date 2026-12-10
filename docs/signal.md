@@ -99,7 +99,7 @@ Upgrade the gateway first, then shmobster.
   group, or one whose members cannot be checked, is refused, with a line in the
   group at most once an hour saying why and how to close it. The operator can
   serve a specific open group anyway by listing `signal:<label>` in
-  `allow_open_channels` (see **Trust model**); nothing else turns it off. In the gateway, give such a group
+  `allow_open_channels` (see [Trust model](../README.md#trust-model)); nothing else turns it off. In the gateway, give such a group
   `admit: members` so every member's message gets through, as a private Slack
   channel's do. To close a group, a group admin, in the Signal app, opens the
   group's settings and:

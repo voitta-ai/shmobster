@@ -8,6 +8,18 @@ One instance per machine, each with its own Slack app and its own gitignored
 config. Different machines need nothing special from each other (same-machine
 pairs do, and that is #16, still open).
 
+## Contents
+
+- [State of the tree](#state-of-the-tree)
+- [The version floor, and why it moved](#the-version-floor-and-why-it-moved)
+- [Install](#install)
+- [Config keys this machine will need that older notes do not mention](#config-keys-this-machine-will-need-that-older-notes-do-not-mention)
+- [First boot: what the log should say](#first-boot-what-the-log-should-say)
+- [Smoke test, in a channel, in this order](#smoke-test-in-a-channel-in-this-order)
+- [Behavior that surprises people](#behavior-that-surprises-people)
+- [Do not](#do-not)
+- [Where to look next](#where-to-look-next)
+
 ## State of the tree
 
 - **Master is ahead of the last release.** `v0.7.2` is what is tagged; master

@@ -74,9 +74,10 @@ operator can serve a specific open room anyway by listing `matrix:<label>` in
   working on with 👀.
 - **Long answers** are split to Matrix's limit (the gateway reports it, 24000 bytes), so they
   rarely split at all.
-- **What was said to the room.** With `unaddressed_context` on the room in `gateway.yaml`,
-  the next message that addresses the agent carries what was said since its last post, as
-  on Signal.
+- **What it reads.** Its history is the room's recent messages, or the thread's, read from
+  the server: everyone's, words included, as in a Slack thread, not only those addressed to it
+  as on Signal. So there are no `[not shown to me]` lines, and `unaddressed_context` adds
+  nothing here.
 - **Other agents** on their own Matrix accounts are `persons` entries with `agent: true`, and
   the same three-answer limit between agents applies.
 

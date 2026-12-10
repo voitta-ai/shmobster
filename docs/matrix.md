@@ -1,7 +1,7 @@
 # Matrix, through voitta-gateway (#566)
 
 This page covers running shmobster in Matrix rooms and using it there. Matrix reaches the
-agent through [voitta-gateway](https://github.com/voitta-ai/voitta-gateway) 0.6.0 or later,
+agent through [voitta-gateway](https://github.com/voitta-ai/voitta-gateway) 0.6.1 or later,
 the same way [Signal](signal.md) does, and behaves as it does on Signal except where this page
 says otherwise. Creating the bot account, its device and key backup, and setting up a room
 are the gateway's: see its
@@ -14,8 +14,9 @@ Back to the [README](../README.md).
   list each room it serves under `conversations`, with this agent's consumer. One Matrix
   account per agent. The gateway joins only listed rooms; invite the account by its Matrix id,
   never by email.
-- **Version.** shmobster needs voitta-gateway 0.6.0 or later, for every medium, Signal
-  included. With an older gateway it serves nothing and logs why once an hour.
+- **Version.** shmobster needs voitta-gateway 0.6.1 or later, for every medium, Signal
+  included: 0.6.1 stops treating a direct chat that grew past two people as a DM. With an
+  older gateway it serves nothing and logs why once an hour.
 - **Policy.** A room is the channel `matrix:<label>`, where `<label>` is its name under the
   gateway's `conversations`, not the room's name in Element. Give it a policy under that key,
   or `link` it to a Slack channel, as on Signal. A direct chat is `matrix:id:<id>` and falls

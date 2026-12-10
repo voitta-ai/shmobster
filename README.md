@@ -56,7 +56,7 @@ check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test s
 service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
-  - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.0
+  - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.1
 files:
   config:       shmobster-config.json       # $SHMOBSTER_CONFIG       gitignored, chmod 600
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600

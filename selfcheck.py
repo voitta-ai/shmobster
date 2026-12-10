@@ -5653,6 +5653,55 @@ assert "@Signal user <code>" in _gw566.GatewaySurface("signal").self_line()
 _gw566._MEMBERS.clear()
 assert "in a thread" in _gw566.GatewaySurface("matrix").location(_room566, "$root566")
 assert "in a thread" not in _gw566.GatewaySurface("signal").location("signal:id:x", _gw566._THREAD)
+# a whole turn in a thread: keyed by the thread, its history read as the
+# thread's, its reply quoting the message; on Signal, "main" and no thread param
+_handled566 = []
+_saved566c = handler.handle
+handler.handle = lambda text, **kw: _handled566.append(kw) or "an answer"
+_posts566.clear()
+_gw566._turn({"channel": "matrix", "conversation": "acme-room", "conversation_id": "conv566",
+              "message_id": "m-t2", "thread": "$root566", "sender": {"id": "@alice:acme.test", "kind": "human"},
+              "parts": [{"type": "text", "text": "\ufffc what now?"}],
+              "mentions": [{"start": 0, "length": 1, "id": "@ada:acme.test"}]})
+assert _handled566[-1]["thread_ts"] == "$root566", _handled566
+assert {"history": "/v1/conversations/conv566/history?thread=m-t2&limit=25"} in _posts566, _posts566
+_sent566 = [b for b in _posts566 if "to" in b]
+assert len(_sent566) == 1 and _sent566[0]["reply_to"] == "m-t2" and _sent566[0]["to"] == {"conversation": "acme-room"}
+assert not any("unaddressed=true" in b.get("history", "") for b in _posts566), "Matrix history has no gaps to place"
+# its edit carries no thread: it follows the thread its message's turn was in
+assert _gw566._thread({"message_id": "m-t2", "edit_event": "e1"}) == "$root566"
+_posts566.clear()
+_gw566._turn({"channel": "signal", "conversation_id": "conv-s566", "message_id": "s-t1",
+              "sender": {"id": "abc", "kind": "human"}, "parts": [{"type": "text", "text": "hi"}]})
+assert _handled566[-1]["thread_ts"] == _gw566._THREAD
+assert any(b.get("history", "").startswith("/v1/conversations/conv-s566/history?limit=25") for b in _posts566), _posts566
+assert all("thread=" not in b.get("history", "") for b in _posts566)
+handler.handle = _saved566c
+# Matrix history rows: this account's own messages carry no consumer and are
+# the agent's; a Signal self row without this consumer is not
+_mrow566 = {"sender": {"id": "@ada:acme.test", "kind": "self", "name": "ada"}, "parts": [{"type": "text", "text": "done"}]}
+assert _gw566._mine(_mrow566, "matrix") and not _gw566._mine(_mrow566, "signal")
+assert _gw566._speaker(_mrow566, _room566, "matrix")[0].endswith("(me)")
+assert "notice" in _gw566._speaker(_mrow566, "signal:acme-group", "signal")[0]
+# ...and unaddressed_context is not spliced into Matrix history, which already holds those lines
+def _hist566(method, path, body=None, timeout=30):
+    return {"messages": [{"message_id": "h1", "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test", "kind": "human"},
+                          "parts": [{"type": "text", "text": "said to the room"}]}]}
+_gw566._call = _hist566
+_h566 = _gw566._history("conv566", "cur", channel=_room566,
+                        unaddressed=[{"message_id": "h1", "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test"},
+                                      "parts": [{"type": "text", "text": "said to the room"}]}])
+assert _h566.count("said to the room") == 1 and "not to me" not in _h566, _h566
+_gw566._call = _gwcall566
+# an image sent from a thread turn goes into that thread
+_si566 = []
+_saved566d = (_gw566._image_file, _gw566._upload, _gw566.send)
+_gw566._image_file = lambda channel, path: ((b"png", "image/png", "a.png"), None)
+_gw566._upload = lambda blob, mime, filename: {"type": "file", "attachment_id": "att566"}
+_gw566.send = lambda channel, markdown, **kw: _si566.append(kw) or "ok"
+_gw566.GatewaySurface("matrix").call_tool("send_image", {"path": "a.png"}, _room566, thread_ts="$root566")
+assert _si566 and _si566[0].get("thread") == "$root566", _si566
+_gw566._image_file, _gw566._upload, _gw566.send = _saved566d
 approvals.pop(_req566, _room566)
 (_gw566._call, _gw566._READY) = _saved566b[:2]
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])

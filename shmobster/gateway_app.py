@@ -221,8 +221,29 @@ def _medium(channel):
 
 
 def _thread(data):
-    """The thread a message is in: the root's event id on Matrix, else `_THREAD`."""
-    retval = data.get("thread") if isinstance(data.get("thread"), str) and data.get("thread") else _THREAD
+    """The thread a message is in: the root's event id on Matrix, else `_THREAD`.
+    An edit carries no thread, so it is the thread its message's turn was in."""
+    retval = data.get("thread") if isinstance(data.get("thread"), str) and data.get("thread") else None
+    if retval is None:
+        with _ANCHORS_LOCK:
+            retval = _THREAD_OF.get(data.get("message_id")) or _THREAD
+    return retval
+
+
+# Media whose history the gateway reads from the platform (Matrix, like Slack)
+# rather than from its own record (Signal): every message in the room or thread,
+# words included, so there are no withheld messages to place as gaps, and
+# `unaddressed_context` would repeat lines the history already holds. The
+# account is one agent's, so its own messages carry no `consumer`.
+_PLATFORM_HISTORY = ("matrix",)
+
+
+def _mine(m, medium):
+    """Whether a history row is this agent's own message."""
+    sender = m.get("sender") or {}
+    retval = sender.get("kind") == "self" and (
+        sender.get("consumer") == config.GATEWAY_CONSUMER
+        or (medium in _PLATFORM_HISTORY and "consumer" not in sender))
     return retval
 
 
@@ -233,6 +254,7 @@ def _thread(data):
 # requests that post there after a turn.
 _ANCHORS = {}
 _ANCHORS_MAX = 500
+_THREAD_OF = {}           # message id -> the thread its turn was in, for its edits
 _ANCHORS_LOCK = threading.Lock()
 
 
@@ -245,8 +267,10 @@ def _anchor(channel, thread, message_id=None):
         if message_id:
             _ANCHORS.pop((channel, thread), None)
             _ANCHORS[(channel, thread)] = message_id
-            if len(_ANCHORS) > _ANCHORS_MAX:
-                del _ANCHORS[next(iter(_ANCHORS))]
+            _THREAD_OF[message_id] = thread
+            for held in (_ANCHORS, _THREAD_OF):
+                if len(held) > _ANCHORS_MAX:
+                    del held[next(iter(held))]
         retval = _ANCHORS.get((channel, thread))
     return retval
 
@@ -448,13 +472,14 @@ class GatewaySurface(Surface):
         retval = retval + [READ_HISTORY]
         return retval
 
-    def call_tool(self, name, args, channel, user_id=None):
+    def call_tool(self, name, args, channel, user_id=None, thread_ts=None):
         if name == "read_history":
             retval = read_history(channel, user_id, args)
         elif name == "view_image":
             retval = view_image(channel, str(args.get("path") or ""))
         elif name == "send_image":
-            retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
+            retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""),
+                                thread=thread_ts or _THREAD)
         elif name == "draw_panel":
             retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
                                        _image_file, _image_root)
@@ -486,6 +511,22 @@ class GatewaySurface(Surface):
         me = config.AGENT_LABEL or "you"
         stranger = ("@<their Matrix id, without its leading @> (e.g. @someone:example.org)"
                     if self.medium == "matrix" else f"@{self.medium.title()} user <code>")
+        others = (f"Other people appear as @<name> (a name the operator gave them) or {stranger}; "
+                  "write that same @name to mention one of them, and it reaches them as a real "
+                  f"{self.medium.title()} mention.")
+        if self.medium in _PLATFORM_HISTORY:   # Matrix: one account per agent, the room's own history
+            retval = (
+                f"On {self.medium.title()} you speak through an account of your own{account}; any "
+                "other agent in the room is on an account of its own. People reach you by "
+                f"@mentioning the account (you see that as @{me}) or by replying to one of your "
+                "messages; the gateway hands you the messages addressed to you. The history you "
+                "are given is the room's recent messages, or the thread's, everyone's included, "
+                "and only the most recent: what you were not shown is not evidence, so never tell "
+                "anyone they have not spoken. Your replies there are "
+                f"signed \"{me}:\" for you -- do not sign them yourself. `/help {me.lower()}` "
+                "describes you. " + others
+            )
+            return retval
         retval = (
             f"On {self.medium.title()} you speak through an account{account} that more than one "
             "agent may use; the agents it serves in this conversation are named with where you "
@@ -500,9 +541,7 @@ class GatewaySurface(Surface):
             f"signed \"{me}:\" for you -- do not sign them yourself, and if someone asks who "
             f"\"{name or 'the account'}\" is, it is the shared account, "
             f"and you are {me} on it. `/help` lists the agents on the account, and "
-            f"`/help {me.lower()}` describes you. Other people appear as @<name> (a name "
-            f"the operator gave them) or {stranger}; write that same @name to "
-            f"mention one of them, and it reaches them as a real {self.medium.title()} mention."
+            f"`/help {me.lower()}` describes you. " + others
         )
         return retval
 
@@ -844,7 +883,7 @@ def _upload(blob, mime, filename):
     return retval
 
 
-def send_image(channel, path, caption=""):
+def send_image(channel, path, caption="", thread=_THREAD):
     """The send_image tool: a status line for the model, never raising."""
     image, why = _image_file(channel, path)
     if image is None:
@@ -860,7 +899,7 @@ def send_image(channel, path, caption=""):
     except Exception as exc:  # noqa: BLE001
         logging.warning("gateway: upload to %s failed: %s", channel, type(exc).__name__)
         return f"could not send: the upload failed ({type(exc).__name__})"
-    outcome = send(channel, redact.scrub(caption or ""), files=[part])
+    outcome = send(channel, redact.scrub(caption or ""), files=[part], thread=thread)
     if outcome != "ok":
         why = {"withheld": "this group is not closed, so nothing is posted to it",
                "rejected": "the gateway refused the message",
@@ -1468,7 +1507,7 @@ def _speaker(m, channel, medium):
         who = _tool_label(_TOOL_POSTS[m["message_id"]])
     elif sender.get("kind") == "self":
         consumer = sender.get("consumer")
-        mine = consumer == config.GATEWAY_CONSUMER
+        mine = _mine(m, medium)
         if mine:
             who, text = f"{config.AGENT_LABEL or 'me'} (me)", unsigned(text)
         elif consumer:                # same account, a different agent (#453: not "another instance")
@@ -1545,18 +1584,17 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
         return since is None or _when(m) is None or _when(m) >= since
     cut = since is not None and len(msgs) >= limit and all(inside(m) for m in msgs)
     try:
-        before, trailing, partial = _gaps(path, msgs, since=since, strict=strict)
+        before, trailing, partial = (({}, None, False) if medium in _PLATFORM_HISTORY
+                                     else _gaps(path, msgs, since=since, strict=strict))
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
         if strict:
             raise
         logging.warning("gateway: could not place withheld messages in history", exc_info=True)
         before, trailing, partial = {}, None, False
-    context = _context_rows(unaddressed)
+    context = None if medium in _PLATFORM_HISTORY else _context_rows(unaddressed)
     # The rows cover what came after this agent's last post here; gap lines
     # after that point would count the same messages again without their words.
-    last_mine = max((i for i, m in enumerate(msgs)
-                     if (m.get("sender") or {}).get("kind") == "self"
-                     and (m.get("sender") or {}).get("consumer") == config.GATEWAY_CONSUMER), default=-1)
+    last_mine = max((i for i, m in enumerate(msgs) if _mine(m, medium)), default=-1)
     pending = list(context or [])
     entries, sent_files = [], False      # lines, and a gap's line where one falls
     unseen, tail_at = 0, None            # gap messages in the tail, and where the tail starts

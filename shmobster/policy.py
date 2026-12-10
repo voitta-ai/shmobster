@@ -1261,8 +1261,66 @@ def _check_spine(command, policy):
     return (True, "")
 
 
+# git subcommands the sandbox makes impossible in every channel (#500): each
+# creates, repoints or deletes an entry the profile freezes -- a `.git`, a
+# linked worktree's admin directory or its `gitdir`, a submodule's gitdir.
+# Keyed by subcommand; a set of verbs means only those, None means all of it.
+# Kept in step with the frozen entries in `sandbox.profile`, not wider.
+_OPERATOR_ONLY_GIT = {
+    "init": None,
+    "clone": None,
+    "worktree": frozenset(("add", "remove", "move", "prune", "repair")),
+    "submodule": frozenset(("add",)),
+}
+
+
+def operator_only(command):
+    """Why `command` can only be run by an operator, or None (#522).
+
+    The sandbox denies these approved or not, so parking one for a card asks
+    a human to approve something that then fails in the kernel -- and an agent
+    reading `Operation not permitted` guesses at a cause and retries. Saying
+    so before the card is the whole point; `check` repeats it at execution for
+    a request parked before this existed."""
+    for seg in _gh_segment_tokens(command, "git") or ():
+        # The segment has to BE git, not mention it: `echo git init` is an echo.
+        # Leading `NAME=value` assignments are the environment, not the command.
+        head = next((t for t in seg if "=" not in t), None)
+        if head is None or os.path.basename(head) != "git":
+            continue
+        sub = _git_subcommand(seg)
+        if sub not in _OPERATOR_ONLY_GIT:
+            continue
+        verbs = _OPERATOR_ONLY_GIT[sub]
+        rest = seg[seg.index(sub) + 1:]
+        verb = next((t for t in rest if not t.startswith("-")), None)
+        # What the profile does not freeze stays with the card: a bare
+        # repository is `x.git`, not `.git`, and a dry-run prune writes nothing.
+        # git honours the last of `--bare`/`--no-bare`, so `--bare --no-bare`
+        # makes a `.git` after all (#523 review).
+        bare = [t for t in rest if t in ("--bare", "--no-bare", "--mirror")]
+        if sub in ("init", "clone") and bare and bare[-1] != "--no-bare":
+            continue
+        if verb == "prune" and {"-n", "--dry-run"} & set(rest):
+            continue
+        if verbs is None or verb in verbs:
+            # The segment, not the whole command: the reply asks for this to be
+            # handed to an operator, and the rest of a compound command must not
+            # ride along to a human who runs it unchecked (#523 review).
+            return (f"`{shlex.join(seg)}` writes git metadata the sandbox freezes in "
+                    f"every channel, so it fails approved or not; an operator runs it")
+    return None
+
+
+def _check_operator_git(command, policy):
+    why = operator_only(command)
+    retval = (False, why) if why else (True, "")
+    return retval
+
+
 def check(command, policy):
-    for fn in (_check_github, _check_aws, _check_exclude, _check_self, _check_spine):
+    for fn in (_check_github, _check_aws, _check_exclude, _check_self, _check_spine,
+               _check_operator_git):
         ok, reason = fn(command, policy)
         if not ok:
             return (False, reason)

@@ -140,7 +140,7 @@ _RESUME_TEMPLATE = (
 
 def resume(req_id, approved, command, result, thread_context=None, channel=None,
            thread_ts=None, user_id=None, surface=None, requester=None,
-           attachments=None, attachment_notes=None):
+           attachments=None, attachment_notes=None, earlier_images=None):
     """Continue a turn that ended waiting on a parked command (#169).
 
     A button click used to run the command, rewrite the card with its output,
@@ -175,7 +175,7 @@ def resume(req_id, approved, command, result, thread_context=None, channel=None,
     try:
         retval = _resume_turn(req_id, approved, command, result, thread_context,
                               channel, thread_ts, user_id, surface, requester,
-                              attachments, attachment_notes, resolvers)
+                              attachments, attachment_notes, resolvers, earlier_images)
     finally:
         if channel is not None:
             approvals.end_resume(channel, thread_ts)
@@ -191,7 +191,7 @@ def _who(channel, user_id, surface):
 
 def _resume_turn(req_id, approved, command, result, thread_context, channel,
                  thread_ts, user_id, surface, requester=None,
-                 attachments=None, attachment_notes=None, resolvers=None):
+                 attachments=None, attachment_notes=None, resolvers=None, earlier_images=None):
     # Scrubbed here as well as upstream: a command line carries credentials
     # routinely, and this text becomes a turn, a trajectory record and whatever
     # the model quotes back (#72, and the same rule approvals follows).
@@ -230,23 +230,25 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # continuation the operator's deployment-wide tools.
     retval = handle(text, thread_context=thread_context, channel=channel,
                     thread_ts=thread_ts, user_id=requester or user_id,
-                    surface=surface, attachments=attachments,
+                    surface=surface, attachments=attachments, earlier_images=earlier_images,
                     resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None):
+           resumed_by=None, earlier_images=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
-        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by)
+        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
+                         earlier_images)
     finally:
         spend.end()
     return retval
 
 
-def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None):
+def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
+            earlier_images=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -393,12 +395,14 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         # answer in that history saying you could not read images was true
         # when it was written and is not now.
         system += "\n\n" + attachments_mod.IMAGES_SENT
+    if earlier_images:   # after the thread too: it overrides the history's "not attached" mark (#568)
+        system += "\n\n" + attachments_mod.EARLIER_IMAGES
     # A plain string when there's nothing attached -- multimodal content lists
     # are the exception, and not every vendor in the waterfall accepts one.
-    # ponytail: if a fallback rejects images the Router just moves on; add a
-    # per-vendor capability flag only once that actually costs us a turn.
-    if attachments:
-        user_content = [{"type": "text", "text": text}] + list(attachments)
+    # llm.complete sees the image parts and asks the rungs that read images
+    # first (#568).
+    if attachments or earlier_images:
+        user_content = [{"type": "text", "text": text}] + list(attachments or ()) + list(earlier_images or ())
     else:
         user_content = text
     messages = [

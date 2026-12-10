@@ -812,6 +812,12 @@ def _retry_primary(exc, rung, kwargs):
     logging.warning("waterfall: %s is rate-limited; retrying it in %ss before failing over",
                     vendor, delay)
     time.sleep(delay)
+    if vendor in _parked():
+        # Parked during the wait (another turn hit its budget): the direct
+        # dial below skips the live chain's park filter, so check it here.
+        logging.warning("waterfall: %s was parked during the wait; failing over", vendor)
+        retval = None
+        return retval
     try:
         resp = litellm.completion(**params, **kwargs, metadata={"deployment": params.get("model")})
     except Exception as again:  # noqa: BLE001 -- the chain is still there to try
@@ -837,6 +843,11 @@ def complete(messages, tools=None):
     before anything falls over (#351); then fb0, with the rest of the chain as
     its fallbacks. Everything else is the Router's, as before.
 
+    A request that carries an image asks the rungs that read images first,
+    in their configured order, and the rest after them (#568): a text-only rung that answers ends the turn without the
+    picture, though a later rung could have seen it. The rest stay in the
+    chain, so a turn whose image readers all fail is still answered.
+
     No try/except for budget errors here on purpose: when a fallback covers the
     failure nothing is raised, so parking lives in the failure callback instead.
     An exception reaching this caller means the whole chain failed, which parking
@@ -846,6 +857,8 @@ def complete(messages, tools=None):
     if tools:
         kwargs["tools"] = tools
     router, rungs = _ensure()
+    if _has_image(messages):
+        rungs = _images_first(rungs)
     # Reserved before anything leaves (#496): raises spend.CapReached when this
     # call could pass the channel's daily cap. Only a refusal the vendor
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
@@ -875,12 +888,69 @@ def _refused(exc):
     return retval
 
 
+def _has_image(messages):
+    """Whether any message in the request carries an image part: an attached
+    file, or a view_image result appended during the turn."""
+    retval = any(isinstance(m, dict) and isinstance(m.get("content"), list)
+                 and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+                 for m in messages or ())
+    return retval
+
+
+def sees_images(vendor):
+    """Whether a waterfall row's model reads images. The row's own `vision`
+    wins when it is a bool; a `codex/` rung never does (codex_llm drops image
+    parts); otherwise litellm's model map says, and a model it does not know
+    counts as text-only."""
+    flag = vendor.get("vision")
+    model = str(vendor.get("model") or "")
+    if isinstance(flag, bool):
+        retval = flag
+    elif model.startswith("codex/"):
+        retval = False
+    else:
+        try:
+            retval = bool(litellm.supports_vision(model=model))
+        except Exception:  # noqa: BLE001 -- unknown model: text-only
+            retval = False
+    return retval
+
+
+def _images_first(rungs):
+    """`rungs` with the image-reading ones moved ahead of the rest, each group
+    in its configured order. Unchanged when no rung reads images or the order
+    already starts with every one that does."""
+    rows = {v.get("name"): v for v in config.WATERFALL}
+    sees = [r for r in rungs if sees_images(rows.get(r[1]) or {})]
+    rest = [r for r in rungs if r not in sees]
+    order = sees + rest
+    if sees and order != list(rungs):
+        skipped = [r[1] for r in rungs[:rungs.index(sees[0])]]
+        if skipped:
+            logging.info("waterfall: image turn; asking %s first (%s %s not read images)",
+                         sees[0][1], ", ".join(skipped), "does" if len(skipped) == 1 else "do")
+        retval = order
+    else:
+        retval = rungs
+    return retval
+
+
 def _complete(router, rungs, kwargs):
-    """(response, the rung it came from when that is known here, else None)."""
+    """(response, the rung it came from when that is known here, else None).
+
+    `rungs` is the order for this request. The Router's own fallbacks follow
+    the configured order, so a reordered request (#568) names its fallbacks
+    itself; litellm takes a per-call list in place of the Router's."""
+    # Only on Router calls: litellm.completion (the #351 direct retry) reads a
+    # `fallbacks` kwarg as its own chain to run.
+    first, rest = {}, {}
+    if [r[0] for r in rungs] != ["primary"] + [f"fb{i}" for i in range(len(rungs) - 1)]:
+        first = {"fallbacks": []}
+        rest = {"fallbacks": [{rungs[1][0]: [r[0] for r in rungs[2:]]}] if len(rungs) > 2 else []}
     try:
         # num_retries=0: with no fallbacks behind it the Router would re-dial a
         # 429'd primary at once, which is neither the wait nor the failover.
-        resp = router.completion(model=rungs[0][0], num_retries=0, **kwargs)
+        resp = router.completion(model=rungs[0][0], num_retries=0, **kwargs, **first)
         vendor = None
     except Exception as exc:
         resp = _retry_primary(exc, rungs[0], kwargs)
@@ -888,7 +958,7 @@ def _complete(router, rungs, kwargs):
             raise
         vendor = rungs[0][1] if resp is not None else None
         if resp is None:
-            resp = router.completion(model=rungs[1][0], **kwargs)
+            resp = router.completion(model=rungs[1][0], **kwargs, **rest)
     retval = (resp, vendor)
     return retval
 

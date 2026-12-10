@@ -188,6 +188,53 @@ def _read_files(channel, files):
     return parts, notes
 
 
+def _earlier_images(data, channel, thread=None):
+    """Content parts for the images in the `config.IMAGE_LOOKBACK` messages
+    before this one (#568), newest first, each labelled with its sender and how
+    far back it is. `thread` (a gateway message id in a Matrix thread, as
+    `_history` takes it) reads that thread only; without it, a Matrix room's
+    thread replies are left out, so no image crosses into another thread (#566).
+    Best-effort: a failed read is no images, not a failed turn."""
+    n = config.IMAGE_LOOKBACK
+    if n <= 0:
+        return []
+    try:
+        retval = _earlier_images_of(data, channel, n, thread)
+    except Exception:  # noqa: BLE001 -- extra context; losing it must not cost the turn
+        logging.warning("gateway: could not attach earlier images in %s", channel, exc_info=True)
+        retval = []
+    return retval
+
+
+def _earlier_images_of(data, channel, n, thread):
+    medium = _medium(channel) or "gateway"
+    path = f"/v1/conversations/{data['conversation_id']}/history?" + (
+        urllib.parse.urlencode({"thread": thread}) + "&" if thread else "")
+    rows = _messages(_call("GET", path + urllib.parse.urlencode({"limit": n + 1}), timeout=10), False)
+    if medium in _PLATFORM_HISTORY:
+        # The platform history already holds every message; unaddressed_context
+        # would only repeat them, and carries no thread to keep them apart.
+        if not thread:
+            rows = [r for r in rows if not r.get("thread")]
+    else:
+        rows = rows + (_context_rows(data.get("unaddressed_context")) or [])
+    seen, merged = set(), []
+    for r in sorted(rows, key=lambda r: _when(r) or 0):
+        mid = r.get("message_id")
+        if mid and mid not in seen and mid != data.get("message_id"):
+            seen.add(mid)
+            merged.append(r)
+    entries = []
+    for back, r in enumerate(reversed(merged[-n:]), start=1):
+        who = _speaker(r, channel, medium)[0]
+        where = "the message just before this one" if back == 1 else f"{back} messages back"
+        for p in _files(r):
+            if str(p.get("content_type") or "").lower().startswith("image/"):
+                entries.append((p, f"sent by {who}, {where}"))
+    retval = attachments.earlier_parts(entries, source=_attachment_source) if entries else []
+    return retval
+
+
 def _files(data):
     """The message's file parts the model should get, voice notes excepted:
     those arrive as their transcript, in _text."""
@@ -1827,7 +1874,9 @@ def _turn(data):
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
         reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
-                               user_id=user, surface=surface, attachments=parts)
+                               user_id=user, surface=surface, attachments=parts,
+                               earlier_images=_earlier_images(
+                                   data, channel, thread=data["message_id"] if thread != _THREAD else None))
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
         reply = handler.failure_line(exc)
@@ -1871,7 +1920,14 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                           "whether it took effect is unknown. Do not retry it automatically.")
         finally:
             approvals.release(req_id)
-        send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        posted = send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        if posted == "withheld":
+            # The group opened while the command ran, or the thread has nothing
+            # to post under: the run stands, but nothing resumes the task
+            # because of it (CLAUDE.md, #524), and no history is read for it.
+            logging.warning("gateway: not resuming after [%s] in %s: its outcome was withheld",
+                            req_id, channel)
+            return
         _resume(channel, req_id, req, approved, result, user, surface)
     finally:
         _pin(channel, thread, -1)
@@ -1888,12 +1944,15 @@ def _resume(channel, req_id, req, approved, result, user, surface):
             anchor = _anchor(channel, thread)
             # The task's files, read again only when this answer can resume it:
             # with other requests still parked, handler.resume refuses.
-            parts, notes = ([], []) if approvals.pending_in(channel, thread) \
-                else _read_files(channel, _task_files(channel, thread))
-            context = (_history(cid, None, channel=channel, thread=anchor) if cid
-                       and (thread == _THREAD or anchor) else None)
+            parked = approvals.pending_in(channel, thread)
+            parts, notes = ([], []) if parked else _read_files(channel, _task_files(channel, thread))
+            readable = cid and (thread == _THREAD or anchor)
+            context = _history(cid, None, channel=channel, thread=anchor) if readable else None
+            # No message of its own: the lookback is the thread's newest messages (#568).
+            earlier = [] if parked or not readable else _earlier_images(
+                {"conversation_id": cid}, channel, thread=anchor)
             reply = handler.resume(req_id, approved, req.get("command", ""), result,
-                                   attachments=parts, attachment_notes=notes,
+                                   attachments=parts, attachment_notes=notes, earlier_images=earlier,
                                    thread_context=context,
                                    channel=channel, thread_ts=thread,
                                    user_id=user, surface=surface, requester=req.get("requester"))

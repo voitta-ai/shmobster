@@ -32,13 +32,8 @@ app = App(token=config.SLACK_BOT_TOKEN)
 _MAX_THREAD_MSGS = 25  # ponytail: cap history; raise if threads need deeper recall
 
 
-def _thread_context(client, channel, thread_ts, cur_ts):
-    """Flatten prior thread messages into a labeled transcript (Iter 11 / #11).
-
-    Flattened (not native assistant turns) so multi-user threads with consecutive
-    same-role messages don't trip vendor role-alternation rules. Long-term memory
-    (workspace MEMORY.md) is a separate, later concern.
-    """
+def _thread_messages(client, channel, thread_ts):
+    """The thread's messages as Slack returns them, or None when unreadable."""
     if not thread_ts:
         return None
     try:
@@ -47,8 +42,24 @@ def _thread_context(client, channel, thread_ts, cur_ts):
         )
     except Exception:
         return None
+    retval = resp.get("messages", [])
+    return retval
+
+
+def _thread_context(client, channel, thread_ts, cur_ts, msgs=None):
+    """Flatten prior thread messages into a labeled transcript (Iter 11 / #11).
+
+    Flattened (not native assistant turns) so multi-user threads with consecutive
+    same-role messages don't trip vendor role-alternation rules. Long-term memory
+    (workspace MEMORY.md) is a separate, later concern. `msgs` is the thread
+    already read, to save reading it twice.
+    """
+    if msgs is None:
+        msgs = _thread_messages(client, channel, thread_ts)
+    if msgs is None:
+        return None
     lines = []
-    for m in resp.get("messages", []):
+    for m in msgs:
         if m.get("ts") == cur_ts:
             continue  # the current mention -- handler adds it as the user turn
         who = identity.speaker(m)  # self / sibling agent / human, not blanket "agent" (#60)
@@ -56,6 +67,33 @@ def _thread_context(client, channel, thread_ts, cur_ts):
         if text:
             lines.append(f"[{who}] {text}")
     retval = "\n".join(lines) or None
+    return retval
+
+
+def _earlier_images(msgs, cur_ts):
+    """Content parts for the images in the `config.IMAGE_LOOKBACK` thread
+    messages before this one (#568), newest first, each labelled with its
+    sender and how far back it is. Best-effort, like the history itself."""
+    n = config.IMAGE_LOOKBACK
+    if n <= 0 or not msgs:
+        return []
+    # The read is the thread's first page: in a longer thread this message is
+    # not in it, and its tail is not what came just before. None: a resume,
+    # which has no message of its own, so the tail is the newest read.
+    if cur_ts is not None and not any(m.get("ts") == cur_ts for m in msgs):
+        return []
+    try:
+        before = [m for m in msgs if m.get("ts") != cur_ts][-n:]
+        entries = []
+        for back, m in enumerate(reversed(before), start=1):
+            where = "the message just before this one" if back == 1 else f"{back} messages back"
+            for f in m.get("files") or []:
+                if str(f.get("mimetype") or "").lower().startswith("image/"):
+                    entries.append((f, f"sent by {identity.speaker(m)}, {where}"))
+        retval = attachments.earlier_parts(entries) if entries else []
+    except Exception:  # noqa: BLE001 -- extra context; losing it must not cost the turn
+        logging.warning("slack: could not attach earlier images (message %s)", cur_ts, exc_info=True)
+        retval = []
     return retval
 
 
@@ -600,7 +638,8 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             logging.warning("slack: not resuming in %s: %s", channel, "; ".join(why))
             _mark_turn_end(client, channel, thread_ts, failed=True)
             return
-        context = _thread_context(client, channel, thread_ts, None)
+        msgs = _thread_messages(client, channel, thread_ts)
+        context = _thread_context(client, channel, thread_ts, None, msgs=msgs)
         # The starting mention's files, read again (#362): only that one
         # message's, and only on a resume, never the whole thread's.
         # Fetched only when this click can resume: with other cards still
@@ -624,6 +663,7 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             user_id=user_id, surface=SlackSurface(client),
             requester=req.get("requester"),
             attachments=parts, attachment_notes=notes,
+            earlier_images=None if approvals.pending_in(channel, thread_ts) else _earlier_images(msgs, None),
         )
         if not _deliverable(client, channel, thread_ts):   # opened while the turn ran
             _mark_turn_end(client, channel, thread_ts, failed=True)
@@ -743,10 +783,11 @@ def _turn(event, say, client, logger):
     except Exception:
         pass
     thread_ts = event.get("thread_ts") or event.get("ts")
-    context = _thread_context(client, channel, thread_ts, event.get("ts"))
-    # Attachments ride in event["files"], not in the text (#68). Only this
-    # message's -- files in thread *history* stay unread for now, since every
-    # reply would re-download them. The refs are kept so a resume after an
+    msgs = _thread_messages(client, channel, thread_ts) if event.get("thread_ts") else None
+    context = _thread_context(client, channel, thread_ts, event.get("ts"), msgs=msgs)
+    # Attachments ride in event["files"], not in the text (#68). This
+    # message's are read and saved here; images from the few messages before it
+    # are attached again by _earlier_images (#568). The refs are kept so a resume after an
     # approval card gets this message's files back (#362). Each one is also
     # saved under the channel cwd and its path given to the model (#372).
     _remember_files(channel, thread_ts, event.get("files"))
@@ -772,7 +813,9 @@ def _turn(event, say, client, logger):
     asker = None if event.get("bot_id") else event.get("user")
     failed = False
     try:
-        reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker, surface=SlackSurface(client), attachments=parts)
+        reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
+                               surface=SlackSurface(client), attachments=parts,
+                               earlier_images=_earlier_images(msgs, event.get("ts")))
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is

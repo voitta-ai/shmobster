@@ -197,7 +197,8 @@ def _text_of(content):
         retval = str(content)
     # The pixels never reach this rung, so neither may the claim that they do.
     retval = (retval.replace(attachments.IMAGE_SENT, attachments.IMAGE_NOT_SHOWN)
-                    .replace(attachments.IMAGES_SENT, attachments.IMAGES_NOT_SHOWN))
+                    .replace(attachments.IMAGES_SENT, attachments.IMAGES_NOT_SHOWN)
+                    .replace(attachments.EARLIER_IMAGES, attachments.EARLIER_IMAGES_NOT_SHOWN))
     return retval
 
 

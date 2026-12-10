@@ -272,6 +272,24 @@ def _anchor(channel, thread, message_id=None):
     return retval
 
 
+_PINS = {}                # (channel, thread) -> how many resolutions hold its anchor
+
+
+def _pin(channel, thread, by=1):
+    """Hold (by=1) or let go (by=-1) of a thread's anchor while a request of it
+    is resolved: from the approval, through its outcome, to the resumed turn,
+    including the moments between approval states when nothing is parked."""
+    if thread == _THREAD:
+        return
+    with _ANCHORS_LOCK:
+        n = _PINS.get((channel, thread), 0) + by
+        if n > 0:
+            _PINS[(channel, thread)] = n
+        else:
+            _PINS.pop((channel, thread), None)
+            _evict_anchors()
+
+
 def _evict_anchors():
     """Under _ANCHORS_LOCK: drop the oldest anchors past the cap, but never one
     whose thread has a request parked or resolving: its outcome, the resumed
@@ -280,7 +298,7 @@ def _evict_anchors():
     for key in list(_ANCHORS):
         if len(_ANCHORS) <= _ANCHORS_MAX:
             break
-        if not approvals.busy(*key):
+        if key not in _PINS and not approvals.busy(*key):
             del _ANCHORS[key]
 
 
@@ -296,7 +314,9 @@ def _remember_thread(message_id, thread):
 
 # channel name -> the gateway's `messaging.max_text_bytes` for it, from
 # GET /v1/channels (#566): Signal's 2000, Matrix's 24000. A reply is split to it,
-# less room for the label the gateway puts in front of each message.
+# less room for the "<label>: " the gateway puts in front of each message and
+# checks again after: the agent label's real UTF-8 size, and never under
+# _LABEL_ROOM, since the gateway's label is its config and may differ.
 _TEXT_LIMITS = {}
 _LABEL_ROOM = 100
 
@@ -305,7 +325,8 @@ def _text_limit(channel):
     """The UTF-8 bytes one message to this channel may carry, as the reply
     splitter wants them; Signal's when the gateway has not said."""
     limit = _TEXT_LIMITS.get(_medium(channel))
-    retval = limit - _LABEL_ROOM if isinstance(limit, int) and limit > 2 * _LABEL_ROOM else gateway_text.LIMIT
+    room = max(_LABEL_ROOM, gateway_text.size(f"{config.AGENT_LABEL}: "))
+    retval = limit - room if isinstance(limit, int) and limit > 2 * room else gateway_text.LIMIT
     return retval
 
 
@@ -1643,7 +1664,7 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
             entries.append(_gap_line(gap))
         elif gap:
             unseen += sum(gap)
-        if m.get("message_id") == current:
+        if current is not None and m.get("message_id") == current:
             continue
         who, text = _speaker(m, channel, medium)
         if text:
@@ -1834,53 +1855,61 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                  reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
     thread = req.get("thread_ts") or _THREAD
-    ctx = {"user_id": user, "channel": channel, "thread_ts": thread, "surface": surface}
+    _pin(channel, thread)
     try:
-        run = admin_tools.run_approved if approved else admin_tools.run_denied
-        # A raise here must still reach the resume below (#520 review): the
-        # request is consumed, and another card's outcome may be deferred
-        # behind this one, waiting on it.
+        ctx = {"user_id": user, "channel": channel, "thread_ts": thread, "surface": surface}
         try:
-            result = redact.scrub(run(req_id, req, ctx))
-        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
-            logging.exception("approval runner failed for %s", req_id)
-            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
-                      "whether it took effect is unknown. Do not retry it automatically.")
+            run = admin_tools.run_approved if approved else admin_tools.run_denied
+            # A raise here must still reach the resume below (#520 review): the
+            # request is consumed, and another card's outcome may be deferred
+            # behind this one, waiting on it.
+            try:
+                result = redact.scrub(run(req_id, req, ctx))
+            except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+                logging.exception("approval runner failed for %s", req_id)
+                result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                          "whether it took effect is unknown. Do not retry it automatically.")
+        finally:
+            approvals.release(req_id)
+        send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        _resume(channel, req_id, req, approved, result, user, surface)
     finally:
-        approvals.release(req_id)
-    send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
-    _resume(channel, req_id, req, approved, result, user, surface)
+        _pin(channel, thread, -1)
 
 
 def _resume(channel, req_id, req, approved, result, user, surface):
     """Carry the turn on after a request resolved (#169); handler.resume decides
     whether this is the moment."""
     thread = req.get("thread_ts") or _THREAD
+    _pin(channel, thread)
     try:
-        cid = _CONVERSATIONS.get(channel)
-        anchor = _anchor(channel, thread)
-        # The task's files, read again only when this answer can resume it:
-        # with other requests still parked, handler.resume refuses.
-        parts, notes = ([], []) if approvals.pending_in(channel, thread) \
-            else _read_files(channel, _task_files(channel, thread))
-        context = (_history(cid, None, channel=channel, thread=anchor) if cid
-                   and (thread == _THREAD or anchor) else None)
-        reply = handler.resume(req_id, approved, req.get("command", ""), result,
-                               attachments=parts, attachment_notes=notes,
-                               thread_context=context,
-                               channel=channel, thread_ts=thread,
-                               user_id=user, surface=surface, requester=req.get("requester"))
-        if reply is None:
-            details = approvals.pending_details(channel, thread)
-            waiting = approvals.pending_in(channel, thread)
-            if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
-                _post_waiting(channel, req_id, details, waiting, thread)
-            return
-        if reply:         # "": the answer went out as an image and its caption (#471)
-            send(channel, reply, thread=thread)
-        _post_pending(channel, surface, thread)
-    except Exception:
-        logging.exception("gateway: could not resume after [%s]", req_id)
+        try:
+            cid = _CONVERSATIONS.get(channel)
+            anchor = _anchor(channel, thread)
+            # The task's files, read again only when this answer can resume it:
+            # with other requests still parked, handler.resume refuses.
+            parts, notes = ([], []) if approvals.pending_in(channel, thread) \
+                else _read_files(channel, _task_files(channel, thread))
+            context = (_history(cid, None, channel=channel, thread=anchor) if cid
+                       and (thread == _THREAD or anchor) else None)
+            reply = handler.resume(req_id, approved, req.get("command", ""), result,
+                                   attachments=parts, attachment_notes=notes,
+                                   thread_context=context,
+                                   channel=channel, thread_ts=thread,
+                                   user_id=user, surface=surface, requester=req.get("requester"))
+            if reply is None:
+                details = approvals.pending_details(channel, thread)
+                waiting = approvals.pending_in(channel, thread)
+                if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
+                    _post_waiting(channel, req_id, details, waiting, thread)
+                return
+            if reply:         # "": the answer went out as an image and its caption (#471)
+                send(channel, reply, thread=thread)
+            _post_pending(channel, surface, thread)
+        except Exception:
+            logging.exception("gateway: could not resume after [%s]", req_id)
+    finally:
+        _pin(channel, thread, -1)
 
 
 def _waiting_card(req_id, req, age):
@@ -2235,10 +2264,24 @@ def _continued(data, started):
     it belongs to. A message this agent refused keeps refusing them."""
     fmid, of = data["message_id"], data["continues"]
     follow = {**data, "followup_id": fmid, "followup_of": of}
+    here = data.get("thread") or _THREAD
     retval = None
     with _EDIT_LOCK:
         entry = _TURNS.get(of)
-        if entry and entry.get("refused"):
+        # Only into a turn in the same thread (#573 review): the gateway ties a
+        # follow-up by room and sender, so a file posted in another thread
+        # could otherwise be read, and answered about, in this one. A message
+        # whose thread is not known here (Matrix, after a restart) takes none.
+        if entry and entry["next"] is not None:
+            there = entry["next"].get("thread") or _THREAD_OF.get(of) or _THREAD
+        else:
+            with _ANCHORS_LOCK:
+                there = _THREAD_OF.get(of)
+            if there is None and _medium(channel_of(data)) not in _PLATFORM_HISTORY:
+                there = _THREAD
+        if there != here:
+            logging.info("gateway: ignoring files that follow a message in another thread (%s)", fmid)
+        elif entry and entry.get("refused"):
             logging.info("gateway: ignoring files that follow a message this agent refused (%s)", fmid)
         elif entry and entry["next"] is not None:       # a turn waits: it reads these files too
             waiting = entry["next"]

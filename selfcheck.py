@@ -5728,6 +5728,50 @@ assert _gw566._thread(_queued566[-1]) == "$root566"
 assert _gw566._edited(_ev566("e-4", {"thread": None}), []) == "fut"
 assert _gw566._thread(_queued566[-1]) == _gw566._THREAD, "null from the gateway: outside threads"
 _gw566._taken, _gw566._queue_turn = _saved566e
+# round 2 (#573 review). History read without a current message keeps rows the
+# gateway has no id for
+_gw566._call = lambda method, path, body=None, timeout=30: {"messages": [
+    {"message_id": None, "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test", "kind": "human"},
+     "parts": [{"type": "text", "text": "older than the gateway"}]}]}
+assert "older than the gateway" in (_gw566._history("conv566", None, channel=_room566) or ""), "null id kept"
+_gw566._call = _gwcall566
+# a file that follows a message joins it only from the same thread
+_queued566.clear()
+_saved566f = (_gw566._taken, _gw566._queue_turn)
+_gw566._taken = lambda mid: True
+_gw566._queue_turn = lambda mid, started, data, folded=(): _queued566.append(data) or "fut"
+_fu566 = lambda thread: {"channel": "matrix", "conversation": "acme-room", "message_id": "f1", "continues": "m-t2",
+                         "parts": [{"type": "file", "attachment_id": "a1"}], **({"thread": thread} if thread else {})}
+assert _gw566._continued(_fu566("$other566"), []) is None and not _queued566, "another thread: not joined"
+assert _gw566._continued(_fu566(None), []) is None and not _queued566, "the main timeline: not joined either"
+assert _gw566._continued(_fu566("$root566"), []) == "fut" and _queued566, "same thread: joined"
+with _gw566._EDIT_LOCK:
+    _gw566._TURNS["m-w"] = {"next": {"message_id": "m-w", "thread": "$root566", "parts": []}, "folded": [], "future": "w"}
+_fw566 = {**_fu566("$other566"), "message_id": "f2", "continues": "m-w"}
+assert _gw566._continued(_fw566, []) is None and _gw566._TURNS["m-w"]["next"]["parts"] == [], "a waiting turn in another thread takes nothing"
+with _gw566._EDIT_LOCK:
+    del _gw566._TURNS["m-w"]
+assert _gw566._continued({"channel": "signal", "conversation_id": "c", "message_id": "f3", "continues": "s-unknown",
+                          "parts": []}, []) == "fut", "Signal, no threads: unchanged"
+_gw566._taken, _gw566._queue_turn = _saved566f
+# a pinned thread keeps its anchor while nothing is parked there
+_gw566._ANCHORS_MAX = 2
+_gw566._anchor(_room566, "$pin566", "m-pin")
+_gw566._pin(_room566, "$pin566")
+for _i in range(4):
+    _gw566._anchor(_room566, f"$p{_i}", f"mp{_i}")
+assert _gw566._anchor(_room566, "$pin566") == "m-pin", "pinned through the approval"
+_gw566._pin(_room566, "$pin566", -1)
+_gw566._anchor(_room566, "$p9", "mp9")
+assert _gw566._anchor(_room566, "$pin566") is None, "let go once the resume is under way"
+_gw566._ANCHORS_MAX = _cap566
+# the label's real UTF-8 size comes off the split, when it is over the floor
+_saved566g = config.AGENT_LABEL
+config.AGENT_LABEL = "\U0001F600" * 25
+assert _gw566._text_limit(_room566) == 24000 - _gwt528.size(config.AGENT_LABEL + ": ") == 23898
+config.AGENT_LABEL = "Ada"
+assert _gw566._text_limit(_room566) == 23900
+config.AGENT_LABEL = _saved566g
 approvals.pop(_req566, _room566)
 (_gw566._call, _gw566._READY) = _saved566b[:2]
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])

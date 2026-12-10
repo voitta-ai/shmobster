@@ -1611,6 +1611,9 @@ def _turn(data):
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
+    elif data.get("followup_of"):         # files sent a moment after their message (#473)
+        text = ("[They sent this right after their previous message to you, as part of it; "
+                "read it together with that message, which is in the history above.]\n" + text).strip()
     poster = _tool(data)
     if poster:                            # no asker: nobody typed it, and nobody is trusted by it
         user = None
@@ -2003,15 +2006,17 @@ def _run_turn(mid, started):
             entry["next"], entry["folded"] = None, []
         try:
             edit = data.get("edit_event")
+            follow = data.get("followup_id")      # a file sent right after the message (#473)
+            tid = edit or follow or mid
             # The turn and the edits it absorbed are recorded in one write
-            _begin(edit or mid, started, folded)
-            _running(lambda cur: cur.add(edit or mid))
-            logging.info("gateway: turn started for %s", edit or mid)
+            _begin(tid, started, folded)
+            _running(lambda cur: cur.add(tid))
+            logging.info("gateway: turn started for %s", tid)
             try:
-                _guarded(_guard, _turn if edit else _owned_turn, data, data)
+                _guarded(_guard, _turn if (edit or follow) else _owned_turn, data, data)
             finally:
-                _finish(edit or mid)
-            if not edit and not entry.get("admitted"):   # _guard refused it: its edits are not ours either
+                _finish(tid)
+            if not edit and not follow and not entry.get("admitted"):   # _guard refused it: its edits are not ours either
                 with _EDIT_LOCK:
                     entry["refused"], entry["next"] = True, None
         except Exception:  # noqa: BLE001 -- the worker must reach the del above, or edits pile up
@@ -2029,16 +2034,66 @@ def _owned_turn(data):
     _turn(data)
 
 
-def _queue_turn(mid, started, data):
+def _queue_turn(mid, started, data, folded=()):
     """Under _EDIT_LOCK: queue a turn for a message with no worker yet."""
-    entry = _TURNS[mid] = {"next": data, "folded": []}
+    entry = _TURNS[mid] = {"next": data, "folded": list(folded)}
     entry["future"] = retval = _pool.submit(_run_turn, mid, started)
     return retval
 
 
-def _submit_turn(mid, started, data):
+def _submit_turn(mid, started, data, folded=()):
     with _EDIT_LOCK:
-        retval = _queue_turn(mid, started, data)
+        retval = _queue_turn(mid, started, data, folded)
+    return retval
+
+
+def _continued(data, started):
+    """A file-only message the gateway ties to an addressed one with `continues`
+    (#473, voitta-gateway 0.5.0, `file_followup_s`): the image a sender posts a
+    moment after their text. Returns the future its ack waits on, or None.
+
+    Its files join that message's turn when the turn has not started; when it
+    runs or has run, they get a follow-up turn right after it, which knows what
+    it belongs to. A message this agent refused keeps refusing them."""
+    fmid, of = data["message_id"], data["continues"]
+    follow = {**data, "followup_id": fmid, "followup_of": of}
+    retval = None
+    with _EDIT_LOCK:
+        entry = _TURNS.get(of)
+        if entry and entry.get("refused"):
+            logging.info("gateway: ignoring files that follow a message this agent refused (%s)", fmid)
+        elif entry and entry["next"] is not None:       # a turn waits: it reads these files too
+            waiting = entry["next"]
+            waiting["parts"] = list(waiting.get("parts") or []) + [
+                p for p in data.get("parts") or [] if p.get("type") == "file"]
+            entry["folded"].append(fmid)
+            retval = entry["future"]
+        elif entry:                                      # a turn runs: the files after it
+            entry["next"] = follow
+            retval = entry["future"]
+        else:                                            # answered, or never seen here: now
+            retval = _queue_turn(of if _taken(of) else fmid, started, follow)
+    return retval
+
+
+def _fold_poll_edits(data, edits, started):
+    """(data, folded): the message as its newest edit in the same poll leaves it
+    (#441). A poll holding a message and its edit -- a backlog read after a
+    restart, or an edit made within one poll -- used to start the message's
+    turn first, so by the time the edit was read the turn was running and the
+    edit queued a second, follow-up answer. Folded here, the message gets one
+    answer, to its edited text, and the edit ids are recorded with its turn. An
+    edit that reads as a command is left to _edited, which ignores it."""
+    folded = []
+    for e in edits:
+        eid = e.get("id")
+        medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"
+        edit = {**e["data"], "channel": e["data"].get("channel") or medium, "edit_event": eid}
+        if eid in started or _approval(edit) or _help(edit) or not _first_time(eid):
+            continue
+        data = {**data, "parts": e["data"].get("parts") or [], "mentions": e["data"].get("mentions") or []}
+        folded.append(eid)
+    retval = (data, folded)
     return retval
 
 
@@ -2145,9 +2200,14 @@ def _loop():
             body = _call("GET", f"/v1/events/poll?{q}", timeout=40)
             if not isinstance(body, dict):
                 raise ValueError("poll answered with something other than an object")
-            for e in body.get("events") or []:
-                if not isinstance(e, dict) or not isinstance(e.get("data"), dict):
-                    continue
+            events = [e for e in body.get("events") or []
+                      if isinstance(e, dict) and isinstance(e.get("data"), dict)]
+            poll_edits, folded_into = {}, {}     # message id -> its edits here; edit id -> future
+            for e in events:
+                if (e.get("type") == "ai.voitta.message.edited.v1" and isinstance(e.get("id"), str)
+                        and isinstance(e["data"].get("message_id"), str)):
+                    poll_edits.setdefault(e["data"]["message_id"], []).append(e)
+            for e in events:
                 data, fut = e["data"], None
                 mid = data.get("message_id")
                 if (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
@@ -2158,13 +2218,17 @@ def _loop():
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _resolve_text, data, *approval)
                     elif (help_in := _help(data)):   # no model: the same lane, it is as quick
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _describe, data, help_in, mid)
+                    elif isinstance(data.get("continues"), str) and data["continues"] != mid:
+                        fut = _continued(data, started)
                     else:
-                        fut = _submit_turn(mid, started, data)
+                        data, folded = _fold_poll_edits(data, poll_edits.get(mid) or [], started)
+                        fut = _submit_turn(mid, started, data, folded)
+                        folded_into.update(dict.fromkeys(folded, fut))
                 elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
                         and mid in started and mid in _running() and _first_time(mid)):
                     fut = _approvals_pool.submit(_guarded, _interrupted, data, mid, mid)
                 elif e.get("type") == "ai.voitta.message.edited.v1":
-                    fut = _edited(e, started)
+                    fut = folded_into.get(e.get("id")) or _edited(e, started)
                 if isinstance(e.get("id"), str):
                     inflight.append((e["id"], fut))
             if isinstance(body.get("next"), str):

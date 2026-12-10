@@ -5561,4 +5561,102 @@ assert "Invite users to Admin" in _gw566._CLOSE_HOW["matrix"]
 (_gw566._call, _gw566._READY) = _saved566[:2]
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566[2])
 
+# 566) Matrix through the gateway: per-channel text limits, threads (replies,
+# cards and resumes stay in the thread that parked them; two threads in one
+# room do not hold each other), Matrix people named by their id, and the
+# account's name per medium. Signal is unchanged: no thread, its own limit.
+_saved566b = (_gw566._call, _gw566._READY, dict(_gw566._MEMBERS), dict(_gw566._TEXT_LIMITS),
+              handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME)
+_posts566 = []
+def _gwcall566(method, path, body=None, timeout=30):
+    if path == "/v1/channels":
+        return {"gateway_version": "0.6.0", "channels": [
+            {"channel": "signal", "messaging": {"max_text_bytes": 2000}},
+            {"channel": "matrix", "messaging": {"max_text_bytes": 24000}},
+            {"channel": "phone", "messaging": None}]}
+    if path.endswith("/acme-room/members"):
+        return {"members": [{"id": "@ada:acme.test", "admin": True, "self": True},
+                            {"id": "@alice:acme.test", "admin": False},
+                            {"id": "@bob:acme.test", "admin": False, "person_id": "Bob"}],
+                "open": False, "reasons": []}
+    if path == "/v1/messages":
+        _posts566.append(body)
+        return {}
+    if "/history" in path:
+        _posts566.append({"history": path})
+        return {"messages": []}
+    raise urllib.error.HTTPError(path, 404, "no", {}, None)
+_gw566._call = _gwcall566
+_gw566._MEMBERS.clear()
+assert _gw566._gateway_version() == (0, 6, 0) and _gw566.GATEWAY_MIN <= (0, 6, 0)
+assert _gw566._text_limit("matrix:acme-room") == 23900
+assert _gw566._text_limit("signal:acme-group") == _gwt528.LIMIT == 1900
+assert _gw566._text_limit("phone:x") == _gwt528.LIMIT, "no limit reported: Signal's"
+_gw566._READY = True
+# a long reply in a thread: split to Matrix's limit, every piece quoting the thread
+_room566 = "matrix:acme-room"
+_gw566._anchor(_room566, "$root566", "m-in-thread")
+assert _gw566.send(_room566, ("word " * 2000 + "\n\n") * 6, thread="$root566") == "ok"
+assert len(_posts566) == 3, len(_posts566)
+assert all(b.get("reply_to") == "m-in-thread" for b in _posts566), "every piece stays in the thread"
+assert all(_gwt528.size(b["parts"][0]["text"]) <= 23900 for b in _posts566)
+# outside threads: only the first piece quotes, as on Signal
+_posts566.clear()
+_gw566.send(_room566, "word " * 1000, reply_to="m-main")
+assert len(_posts566) == 1 and _posts566[0]["reply_to"] == "m-main"
+_posts566.clear()
+_gw566.send("signal:id:dm566", "word " * 1000, reply_to="s-1")
+assert len(_posts566) == 3 and [b.get("reply_to") for b in _posts566] == ["s-1", None, None], \
+    "Signal: split at 1900, only the first piece quotes"
+assert _gw566._thread({"message_id": "x"}) == _gw566._THREAD == _gw566._thread({"thread": None})
+assert _gw566._thread({"thread": "$root566"}) == "$root566"
+# a thread's card goes into that thread; another thread's turn does not surface it
+_posts566.clear()
+_req566 = approvals.add("git push acme", _room566, "mutating", thread_ts="$root566")
+assert approvals.busy(_room566, "$root566") and not approvals.busy(_room566, "$other566")
+assert not approvals.busy(_room566, _gw566._THREAD)
+_gw566._post_pending(_room566, _gw566.GatewaySurface("matrix"), "$other566")
+assert not _posts566, "another thread's turn does not post this thread's card"
+_gw566._post_pending(_room566, _gw566.GatewaySurface("matrix"), "$root566")
+assert len(_posts566) == 1 and _posts566[0]["reply_to"] == "m-in-thread", _posts566
+assert f"[{_req566}]" in _posts566[0]["parts"][0]["text"]
+# approved from the main timeline: the outcome and the resumed turn go to the thread that parked it
+_posts566.clear()
+_resumed566 = []
+handler.resume = lambda *a, **kw: _resumed566.append(kw) or "carried on"
+admin_tools.run_approved = lambda req_id, req, ctx: _resumed566.append(ctx) or "ran it"
+_gw566._CONVERSATIONS[_room566] = "conv566"
+_gw566._resolve_text(True, _req566, _room566, "matrix:@alice:acme.test", _gw566.GatewaySurface("matrix"),
+                     _gw566._THREAD, "m-approve")
+assert _resumed566[0]["thread_ts"] == "$root566", "the approval runs as the parking thread's"
+assert _resumed566[1]["thread_ts"] == "$root566", "and resumes it"
+assert {"history": "/v1/conversations/conv566/history?thread=m-in-thread&limit=25"} in _posts566, _posts566
+_out566 = [b for b in _posts566 if "to" in b]
+assert len(_out566) == 2 and all(b.get("reply_to") == "m-in-thread" for b in _out566), _out566
+# Matrix people: the operator's name, else their Matrix id without the @; never a display name
+assert _gw566._name(_room566, "@bob:acme.test") == "Bob"
+assert _gw566._name(_room566, "@alice:acme.test") == "alice:acme.test"
+assert _gw566._name("signal:acme-group", "abc").startswith("Signal user ")
+assert identity.mention("matrix:@alice:acme.test", _room566) == "@alice:acme.test"
+_txt566, _ids566 = _gw566._to_mentions(_room566, "thanks @alice:acme.test and @Bob.")
+assert _ids566 == ["@alice:acme.test", "@bob:acme.test"] and _txt566.count(_gw566._MARK) == 2, (_txt566, _ids566)
+assert "@alice:acme.test" in _gw566._mentioned("\ufffc hi", [{"start": 0, "length": 1, "id": "@alice:acme.test"}], _room566)
+# the account's name, per medium; the prompt says which medium's mentions and ids
+config.GATEWAY_ACCOUNT_NAME = {"signal": "Acme Agents", "matrix": "acme-bot"}
+assert config.account_name("matrix") == "acme-bot" and config.account_name("slack") == ""
+_self566 = _gw566.GatewaySurface("matrix").self_line()
+assert "acme-bot" in _self566 and "Acme Agents" not in _self566 and "Signal" not in _self566, _self566
+assert "Matrix id" in _self566 and "real Matrix mention" in _self566
+config.GATEWAY_ACCOUNT_NAME = "Acme Agents"
+assert config.account_name("matrix") == "Acme Agents", "a plain string is every medium's"
+assert "@Signal user <code>" in _gw566.GatewaySurface("signal").self_line()
+_gw566._MEMBERS.clear()
+assert "in a thread" in _gw566.GatewaySurface("matrix").location(_room566, "$root566")
+assert "in a thread" not in _gw566.GatewaySurface("signal").location("signal:id:x", _gw566._THREAD)
+approvals.pop(_req566, _room566)
+(_gw566._call, _gw566._READY) = _saved566b[:2]
+_gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])
+_gw566._TEXT_LIMITS.clear(); _gw566._TEXT_LIMITS.update(_saved566b[3])
+handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME = _saved566b[4:]
+
 print(f"selfcheck OK -- shmobster {_b}")

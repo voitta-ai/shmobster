@@ -190,7 +190,21 @@ _gateway = _cfg.get("gateway") or {}
 GATEWAY_URL = _gateway.get("url", "")
 GATEWAY_TOKEN = _gateway.get("token", "")
 GATEWAY_CONSUMER = _gateway.get("consumer", "shmobster")  # this agent's consumer name there
-GATEWAY_ACCOUNT_NAME = _gateway.get("account_name", "")   # the shared account's profile name, if known
+# The shared account's profile name, if known: one string for every medium, or
+# {medium: name} when each medium's account has its own (#566: the Matrix
+# account is not called what the Signal one is).
+GATEWAY_ACCOUNT_NAME = _gateway.get("account_name", "")
+if not isinstance(GATEWAY_ACCOUNT_NAME, (str, dict)) or (
+        isinstance(GATEWAY_ACCOUNT_NAME, dict)
+        and not all(isinstance(k, str) and isinstance(v, str) for k, v in GATEWAY_ACCOUNT_NAME.items())):
+    raise SystemExit("config: gateway.account_name must be a string, or an object of medium -> name")
+
+
+def account_name(medium):
+    """The gateway account's profile name on `medium`, or "" when not known."""
+    retval = (GATEWAY_ACCOUNT_NAME.get(medium, "") if isinstance(GATEWAY_ACCOUNT_NAME, dict)
+              else GATEWAY_ACCOUNT_NAME)
+    return retval
 
 # The image API for draw_panel (#486): {"api_key": "${OPENAI_API_KEY}", "api_base": ...}.
 # Held by this process only; a channel opts in with its policy's `images` key.
@@ -204,7 +218,7 @@ if _gateway.get("conversations") and GATEWAY_URL:
     # With no url the key never did anything (the shipped example carried one).
     raise SystemExit(
         "config: gateway.conversations is gone; the gateway lists the groups. Move each "
-        "entry's link/mirror into channel_policies under \"signal:<label>\" (see README, Signal)")
+        "entry's link/mirror into channel_policies under \"signal:<label>\" (see docs/signal.md)")
 
 AGENT_LABEL = _agent.get("label", "")  # empty -> auto-derive from Slack (#8)
 BOT_USER_ID = ""  # resolved at startup (auth.test) so the agent recognizes itself

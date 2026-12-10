@@ -483,7 +483,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)
                 elif name in surface_tools:
-                    result = surface.call_tool(name, args, channel, user_id)
+                    result = surface.call_tool(name, args, channel, user_id, thread_ts=thread_ts)
                     if name == "send_image" and isinstance(result, str) and result.startswith("sent "):
                         sent_image.append(True)
                 elif name in skills.NAMES:

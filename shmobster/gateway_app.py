@@ -11,7 +11,11 @@ answer back as final text. The cross-cutting pieces a new ingest must wire
 - skill proposals;
 - the announcement, through slack_app's fan-out.
 
-Signal has no threads, so one conversation is one thread to approvals.
+Signal has no threads, so a Signal conversation is one thread to approvals
+(`_THREAD`). A Matrix room has threads (#566): a message in one carries
+`thread`, the root's event id, which keys its approvals the way a Slack
+thread's ts does, and every post for that thread quotes a message in it, which
+is how the gateway puts a post into a thread.
 
 Channel ids are `<medium>:<label>` for a group listed in the gateway's
 conversations map, and `<medium>:id:<conversation_id>` for anything else (a
@@ -49,13 +53,13 @@ from .surface import Surface
 # parameters it does not know (`unaddressed`, history paging) and answers as
 # if they were not asked, so the agent would degrade silently; below this, or
 # when the gateway does not say its version, nothing is served from it.
-GATEWAY_MIN = (0, 3, 0)
+GATEWAY_MIN = (0, 6, 2)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
 # Whether the gateway last answered the version check with a supported version.
 # Only an answer changes it: an unreachable gateway fails posts on its own
 # ("retry"), and a poll blip must not turn a finished reply into a held one.
 _READY = False
-_THREAD = "main"            # Signal has no threads: a conversation is one thread
+_THREAD = "main"            # a conversation without threads, or a message outside one
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
@@ -127,7 +131,7 @@ def _attachment_source(p):
     return retval
 
 
-# channel -> the file parts of the message that started the task under way, so
+# (channel, thread) -> the file parts of the message that started the task under way, so
 # the turn that resumes it after an approval gets them back (#413, as Slack's
 # #362). Refs only, never bytes: a resume re-fetches through to_parts, with the
 # same caps. In memory, like the parked requests they serve.
@@ -138,35 +142,36 @@ _FILE_REF_KEYS = ("attachment_id", "filename", "content_type", "missing")
 _TASK_FILES_LOCK = threading.Lock()   # turns run on a pool: no lost merges
 
 
-def _remember_files(channel, files):
-    """While the channel's task is under way, a message's files add to the
+def _remember_files(channel, files, thread=_THREAD):
+    """While the thread's task is under way, a message's files add to the
     task's and a message without files changes nothing; once it is idle, a
     message with files starts the list afresh and one without clears it."""
     with _TASK_FILES_LOCK:
-        _remember_files_locked(channel, files)
+        _remember_files_locked(channel, files, thread)
 
 
-def _task_files(channel):
+def _task_files(channel, thread=_THREAD):
     """A copy of the task's file refs, read under the lock that guards merges."""
     with _TASK_FILES_LOCK:
-        retval = list(_TASK_FILES.get(channel) or [])
+        retval = list(_TASK_FILES.get((channel, thread)) or [])
     return retval
 
 
-def _remember_files_locked(channel, files):
-    busy = approvals.busy(channel, _THREAD)
+def _remember_files_locked(channel, files, thread=_THREAD):
+    busy = approvals.busy(channel, thread)
+    key = (channel, thread)
     refs = [{k: f.get(k) for k in _FILE_REF_KEYS} for f in files or []]
     if refs:
-        held = _TASK_FILES.pop(channel, None) or []
+        held = _TASK_FILES.pop(key, None) or []
         if not busy:
             held = []
         seen = {r.get("attachment_id") for r in held if r.get("attachment_id")}
         merged = held + [r for r in refs if not r.get("attachment_id") or r["attachment_id"] not in seen]
-        _TASK_FILES[channel] = merged[-_TASK_FILES_PER_TASK:]
+        _TASK_FILES[key] = merged[-_TASK_FILES_PER_TASK:]
         if len(_TASK_FILES) > _TASK_FILES_MAX:
             del _TASK_FILES[next(iter(_TASK_FILES))]
     elif not busy:
-        _TASK_FILES.pop(channel, None)
+        _TASK_FILES.pop(key, None)
 
 
 def _read_files(channel, files):
@@ -209,6 +214,122 @@ def _target(channel):
     return retval
 
 
+def _medium(channel):
+    """The medium of a gateway channel id (`signal`, `matrix`, ...)."""
+    retval = str(channel or "").partition(":")[0]
+    return retval
+
+
+def _thread(data):
+    """The thread a message is in: the root's event id on Matrix, else `_THREAD`.
+    An edit carries no thread, so it is the thread its message's turn was in."""
+    retval = data.get("thread") if isinstance(data.get("thread"), str) and data.get("thread") else None
+    if retval is None:
+        with _ANCHORS_LOCK:
+            retval = _THREAD_OF.get(data.get("message_id")) or _THREAD
+    return retval
+
+
+# Media whose history the gateway reads from the platform (Matrix, like Slack)
+# rather than from its own record (Signal): every message in the room or thread,
+# words included, so there are no withheld messages to place as gaps, and
+# `unaddressed_context` would repeat lines the history already holds. The
+# account is one agent's, so its own messages carry no `consumer`.
+_PLATFORM_HISTORY = ("matrix",)
+
+
+def _mine(m, medium):
+    """Whether a history row is this agent's own message."""
+    sender = m.get("sender") or {}
+    retval = sender.get("kind") == "self" and (
+        sender.get("consumer") == config.GATEWAY_CONSUMER
+        or (medium in _PLATFORM_HISTORY and "consumer" not in sender))
+    return retval
+
+
+# (channel, thread) -> the gateway id of the newest message seen in that thread.
+# The gateway has no thread field on a send: a post goes into a thread by
+# quoting a message in it, so every post for a thread -- a reply, a card, a
+# note after an approval -- quotes this one. In memory, like the parked
+# requests that post there after a turn.
+_ANCHORS = {}
+_ANCHORS_MAX = 500
+_THREAD_OF = {}           # message id -> the thread its turn was in, for its edits
+_ANCHORS_LOCK = threading.Lock()
+
+
+def _anchor(channel, thread, message_id=None):
+    """With `message_id`, record it as the thread's newest message; return the
+    thread's anchor, or None outside threads or when none is known."""
+    if thread == _THREAD:
+        return None
+    with _ANCHORS_LOCK:
+        if message_id:
+            _ANCHORS.pop((channel, thread), None)
+            _ANCHORS[(channel, thread)] = message_id
+            _evict_anchors()
+        retval = _ANCHORS.get((channel, thread))
+    return retval
+
+
+_PINS = {}                # (channel, thread) -> how many resolutions hold its anchor
+
+
+def _pin(channel, thread, by=1):
+    """Hold (by=1) or let go (by=-1) of a thread's anchor while a request of it
+    is resolved: from the approval, through its outcome, to the resumed turn,
+    including the moments between approval states when nothing is parked."""
+    if thread == _THREAD:
+        return
+    with _ANCHORS_LOCK:
+        n = _PINS.get((channel, thread), 0) + by
+        if n > 0:
+            _PINS[(channel, thread)] = n
+        else:
+            _PINS.pop((channel, thread), None)
+            _evict_anchors()
+
+
+def _evict_anchors():
+    """Under _ANCHORS_LOCK: drop the oldest anchors past the cap, but never one
+    whose thread has a request parked or resolving: its outcome, the resumed
+    turn and any retried card still need it to post into the thread (#573
+    review), and a thread post without one is withheld."""
+    for key in list(_ANCHORS):
+        if len(_ANCHORS) <= _ANCHORS_MAX:
+            break
+        if key not in _PINS and not approvals.busy(*key):
+            del _ANCHORS[key]
+
+
+def _remember_thread(message_id, thread):
+    """The thread a message's turn ran in, for its edits (which carry none
+    before voitta-gateway 0.6.2)."""
+    with _ANCHORS_LOCK:
+        _THREAD_OF.pop(message_id, None)
+        _THREAD_OF[message_id] = thread
+        if len(_THREAD_OF) > _ANCHORS_MAX:
+            del _THREAD_OF[next(iter(_THREAD_OF))]
+
+
+# channel name -> the gateway's `messaging.max_text_bytes` for it, from
+# GET /v1/channels (#566): Signal's 2000, Matrix's 24000. A reply is split to it,
+# less room for the "<label>: " the gateway puts in front of each message and
+# checks again after: the agent label's real UTF-8 size, and never under
+# _LABEL_ROOM, since the gateway's label is its config and may differ.
+_TEXT_LIMITS = {}
+_LABEL_ROOM = 100
+
+
+def _text_limit(channel):
+    """The UTF-8 bytes one message to this channel may carry, as the reply
+    splitter wants them; Signal's when the gateway has not said."""
+    limit = _TEXT_LIMITS.get(_medium(channel))
+    room = max(_LABEL_ROOM, gateway_text.size(f"{config.AGENT_LABEL}: "))
+    retval = limit - room if isinstance(limit, int) and limit > 2 * room else gateway_text.LIMIT
+    return retval
+
+
 _MARKER = re.compile(r"^:robot_face: \[agent[^\]]*\]\s*")
 _SLACK_MENTION = re.compile(r"<[@!][A-Za-z0-9|^]+>")
 _SHORTCODES = {":warning:": "\u26a0\ufe0f", ":no_entry:": "\u26d4", ":hourglass:": "\u23f3",
@@ -238,8 +359,8 @@ def unsigned(text):
     return retval
 
 
-def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None):
-    """Post a Markdown reply as final text, split to Signal's limit. Returns
+def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None, thread=_THREAD):
+    """Post a Markdown reply as final text, split to the channel's limit. Returns
     "ok", "retry" (may pass), "rejected" (the gateway refused it for good) or
     "withheld" (the group is not closed; see below).
     The first piece quotes `reply_to`, so a reply in a shared group stays this
@@ -248,7 +369,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     thing again does not repeat the pieces that already went out. With `raw`,
     a (text, styles) pair is sent exactly as given: no Markdown is read. With
     `files` (uploaded file parts, #450), they go out with the first piece, or
-    alone when there is no text.
+    alone when there is no text. With `thread` (a Matrix thread, #566), every
+    piece quotes `reply_to`, or the thread's newest message, so none of them
+    lands outside the thread.
 
     Nothing reaches a Signal group that is not closed (CLAUDE.md), whatever the
     path -- a reply, command output after an approval, a card, an alert -- so
@@ -263,23 +386,30 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     if not force and _group(channel) is not None and not _may_post(channel):
         return "withheld"
     retval = "ok"
+    limit = _text_limit(channel)
+    in_thread = thread != _THREAD
+    if in_thread and not reply_to:
+        reply_to = _anchor(channel, thread)
+        if not reply_to:      # no message to quote: it would land in the room's timeline instead
+            logging.warning("gateway: withheld a post to a thread in %s: no message of it to quote", channel)
+            return "withheld"
     if raw:
-        pieces = gateway_text.raw_parts(*raw)
+        pieces = gateway_text.raw_parts(*raw, limit=limit)
     elif files and not (markdown or "").strip():
         pieces = [list(files)]
     else:
         plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
         text, ids = _to_mentions(channel, plain)
-        pieces = gateway_text.parts(text)
+        pieces = gateway_text.parts(text, limit)
         marks = sum(p.get("text", "").count(_MARK) for parts in pieces for p in parts)
         if marks != len(ids):             # rendering moved or dropped one: no mention beats a wrong one
-            pieces, ids = gateway_text.parts(plain), []
+            pieces, ids = gateway_text.parts(plain, limit), []
         pieces = _attach_mentions(pieces, ids)
         if files:
             pieces[0] = pieces[0] + list(files)
     for i, parts in enumerate(pieces):
         body = {"to": _target(channel), "parts": parts}
-        if reply_to and i == 0:
+        if reply_to and (i == 0 or in_thread):
             body["reply_to"] = reply_to
         if key:
             body["idempotency_key"] = f"{key}:{i}"
@@ -361,6 +491,10 @@ class GatewaySurface(Surface):
             "nothing else: tables and headings arrive as plain lines, so keep answers "
             "short and plainly laid out. There are no Slack tools here."
         )
+        if thread_ts and thread_ts != _THREAD:
+            retval += (" This message is in a thread of that room: the history you were given is "
+                       "that thread (its first message, then the replies), your answer goes into "
+                       "it, and a request you park here is answered here.")
         agents = _account_agents(channel)
         if agents is not None:
             me = config.AGENT_LABEL or "you"
@@ -381,13 +515,14 @@ class GatewaySurface(Surface):
         retval = retval + [READ_HISTORY]
         return retval
 
-    def call_tool(self, name, args, channel, user_id=None):
+    def call_tool(self, name, args, channel, user_id=None, thread_ts=None):
         if name == "read_history":
             retval = read_history(channel, user_id, args)
         elif name == "view_image":
             retval = view_image(channel, str(args.get("path") or ""))
         elif name == "send_image":
-            retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""))
+            retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""),
+                                thread=thread_ts or _THREAD)
         elif name == "draw_panel":
             retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
                                        _image_file, _image_root)
@@ -414,8 +549,27 @@ class GatewaySurface(Surface):
         return retval
 
     def self_line(self):
-        account = f" (its profile name is {config.GATEWAY_ACCOUNT_NAME})" if config.GATEWAY_ACCOUNT_NAME else ""
+        name = config.account_name(self.medium)
+        account = f" (its profile name is {name})" if name else ""
         me = config.AGENT_LABEL or "you"
+        stranger = ("@<their Matrix id, without its leading @> (e.g. @someone:example.org)"
+                    if self.medium == "matrix" else f"@{self.medium.title()} user <code>")
+        others = (f"Other people appear as @<name> (a name the operator gave them) or {stranger}; "
+                  "write that same @name to mention one of them, and it reaches them as a real "
+                  f"{self.medium.title()} mention.")
+        if self.medium in _PLATFORM_HISTORY:   # Matrix: one account per agent, the room's own history
+            retval = (
+                f"On {self.medium.title()} you speak through an account of your own{account}; any "
+                "other agent in the room is on an account of its own. People reach you by "
+                f"@mentioning the account (you see that as @{me}) or by replying to one of your "
+                "messages; the gateway hands you the messages addressed to you. The history you "
+                "are given is the room's recent messages, or the thread's, everyone's included, "
+                "and only the most recent: what you were not shown is not evidence, so never tell "
+                "anyone they have not spoken. Your replies there are "
+                f"signed \"{me}:\" for you -- do not sign them yourself. `/help {me.lower()}` "
+                "describes you. " + others
+            )
+            return retval
         retval = (
             f"On {self.medium.title()} you speak through an account{account} that more than one "
             "agent may use; the agents it serves in this conversation are named with where you "
@@ -428,16 +582,14 @@ class GatewaySurface(Surface):
             "they have not spoken, or were not talking to you, because you cannot see it. Your "
             "replies there are "
             f"signed \"{me}:\" for you -- do not sign them yourself, and if someone asks who "
-            f"\"{config.GATEWAY_ACCOUNT_NAME or 'the account'}\" is, it is the shared account, "
+            f"\"{name or 'the account'}\" is, it is the shared account, "
             f"and you are {me} on it. `/help` lists the agents on the account, and "
-            f"`/help {me.lower()}` describes you. Other people appear as @<name> (a name "
-            "the operator gave them) or @Signal user <code>; write that same @name to "
-            "mention one of them, and it reaches them as a real Signal mention."
+            f"`/help {me.lower()}` describes you. " + others
         )
         return retval
 
     def post(self, channel, thread_ts, text, blocks=None):
-        retval = send(channel, text) == "ok"
+        retval = send(channel, text, thread=thread_ts or _THREAD) == "ok"
         return retval
 
 
@@ -497,9 +649,8 @@ def read_history(channel, user_id, args):
         hours = max(1, min(_READ_HOURS, int(args.get("hours") or 24)))
     except (TypeError, ValueError):
         return "bad hours: give a whole number from 1 to %d" % _READ_HOURS
-    medium = str(channel).partition(":")[0] or "signal"
     try:
-        text = _history(cid, None, medium=medium, channel=channel, limit=_HISTORY_ROWS,
+        text = _history(cid, None, channel=channel, limit=_HISTORY_ROWS,
                         since=time.time() - hours * 3600, strict=True)
     except Exception as exc:  # noqa: BLE001
         logging.warning("gateway: read_history failed for %s (%s)", channel, type(exc).__name__)
@@ -775,7 +926,7 @@ def _upload(blob, mime, filename):
     return retval
 
 
-def send_image(channel, path, caption=""):
+def send_image(channel, path, caption="", thread=_THREAD):
     """The send_image tool: a status line for the model, never raising."""
     image, why = _image_file(channel, path)
     if image is None:
@@ -791,7 +942,7 @@ def send_image(channel, path, caption=""):
     except Exception as exc:  # noqa: BLE001
         logging.warning("gateway: upload to %s failed: %s", channel, type(exc).__name__)
         return f"could not send: the upload failed ({type(exc).__name__})"
-    outcome = send(channel, redact.scrub(caption or ""), files=[part])
+    outcome = send(channel, redact.scrub(caption or ""), files=[part], thread=thread)
     if outcome != "ok":
         why = {"withheld": "this group is not closed, so nothing is posted to it",
                "rejected": "the gateway refused the message",
@@ -1007,15 +1158,23 @@ def _member(channel, member_id):
 
 def _name(channel, member_id):
     """How a person in a conversation is named to the model and in mentions:
-    the operator's name for them (`persons` in gateway.yaml), else a stable
-    handle -- never the profile name they chose."""
+    the operator's name for them (`persons` in gateway.yaml), else, on Matrix,
+    their Matrix id without its leading @ (public, unique, and chosen once, at
+    sign-up, so nobody can take another's), else a stable handle -- never the
+    profile name they chose, which anyone can set to anyone's (#336 review)."""
     m = _member(channel, member_id)
-    medium = str(channel or "signal").partition(":")[0] or "signal"
-    retval = m["person_id"] if m and m.get("person_id") else identity.handle(f"{medium}:{member_id}")
+    medium = _medium(channel)
+    if m and m.get("person_id"):
+        retval = m["person_id"]
+    elif medium == "matrix" and str(member_id or "").startswith("@") and ":" in str(member_id):
+        retval = str(member_id)[1:]
+    else:
+        retval = identity.handle(f"{medium}:{member_id}")
     return retval
 
 
-identity.set_namer("signal", _name)
+for _m in _CHECKED_MEDIA:
+    identity.set_namer(_m, _name)
 
 
 def _closed(channel):
@@ -1391,7 +1550,7 @@ def _speaker(m, channel, medium):
         who = _tool_label(_TOOL_POSTS[m["message_id"]])
     elif sender.get("kind") == "self":
         consumer = sender.get("consumer")
-        mine = consumer == config.GATEWAY_CONSUMER
+        mine = _mine(m, medium)
         if mine:
             who, text = f"{config.AGENT_LABEL or 'me'} (me)", unsigned(text)
         elif consumer:                # same account, a different agent (#453: not "another instance")
@@ -1428,8 +1587,8 @@ def _context_rows(rows):
     return retval
 
 
-def _history(conversation_id, current, medium="signal", channel=None, limit=_HISTORY, since=None,
-             strict=False, unaddressed=None):
+def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
+             strict=False, unaddressed=None, thread=None):
     """The conversation so far, labelled by speaker, as slack_app does for a
     thread. Best-effort: no history is a turn without context, not a failure.
 
@@ -1449,8 +1608,13 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
     with their words. When the event carries it, those messages take the place
     of the gap lines after this agent's last message, each labelled by speaker
     and as said to the group, in time order with the rest. Without it, history
-    reads as before."""
-    path = f"/v1/conversations/{conversation_id}/history?"
+    reads as before.
+
+    `thread` (a gateway message id in a Matrix thread, #566) reads that
+    thread instead: its root and its replies."""
+    medium = _medium(channel) or "gateway"
+    path = f"/v1/conversations/{conversation_id}/history?" + (
+        urllib.parse.urlencode({"thread": thread}) + "&" if thread else "")
     try:
         msgs = _messages(_call("GET", path + urllib.parse.urlencode({"limit": limit})), strict)
     except Exception:  # noqa: BLE001
@@ -1463,18 +1627,17 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
         return since is None or _when(m) is None or _when(m) >= since
     cut = since is not None and len(msgs) >= limit and all(inside(m) for m in msgs)
     try:
-        before, trailing, partial = _gaps(path, msgs, since=since, strict=strict)
+        before, trailing, partial = (({}, None, False) if medium in _PLATFORM_HISTORY
+                                     else _gaps(path, msgs, since=since, strict=strict))
     except Exception:  # noqa: BLE001 -- gaps are an annotation; a bad reply costs them, not the turn
         if strict:
             raise
         logging.warning("gateway: could not place withheld messages in history", exc_info=True)
         before, trailing, partial = {}, None, False
-    context = _context_rows(unaddressed)
+    context = None if medium in _PLATFORM_HISTORY else _context_rows(unaddressed)
     # The rows cover what came after this agent's last post here; gap lines
     # after that point would count the same messages again without their words.
-    last_mine = max((i for i, m in enumerate(msgs)
-                     if (m.get("sender") or {}).get("kind") == "self"
-                     and (m.get("sender") or {}).get("consumer") == config.GATEWAY_CONSUMER), default=-1)
+    last_mine = max((i for i, m in enumerate(msgs) if _mine(m, medium)), default=-1)
     pending = list(context or [])
     entries, sent_files = [], False      # lines, and a gap's line where one falls
     unseen, tail_at = 0, None            # gap messages in the tail, and where the tail starts
@@ -1501,7 +1664,7 @@ def _history(conversation_id, current, medium="signal", channel=None, limit=_HIS
             entries.append(_gap_line(gap))
         elif gap:
             unseen += sum(gap)
-        if m.get("message_id") == current:
+        if current is not None and m.get("message_id") == current:
             continue
         who, text = _speaker(m, channel, medium)
         if text:
@@ -1602,7 +1765,8 @@ def _approval(data):
     m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
     if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
         return None
-    retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium))
+    retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium),
+              _thread(data), data.get("message_id"))
     return retval
 
 
@@ -1624,6 +1788,9 @@ def _bare(data):
 def _turn(data):
     channel = channel_of(data)
     medium = data.get("channel", "gateway")
+    thread = _thread(data)
+    _anchor(channel, thread, data["message_id"])
+    _remember_thread(data["message_id"], thread)
     sender = data.get("sender") or {}
     user = f"{medium}:{sender.get('id')}"
     _CONVERSATIONS[channel] = data["conversation_id"]
@@ -1646,7 +1813,7 @@ def _turn(data):
                 "files are for and may carry a title.]\n" + text)
     # The message's files, read the way slack_app reads Slack's (#413): same caps,
     # same content parts, same save rules, fetched from the gateway.
-    _remember_files(channel, _files(data))
+    _remember_files(channel, _files(data), thread)
     parts, notes = _read_files(channel, _files(data))
     if notes:
         text += "\n\n[attachments I could not read: " + "; ".join(notes) + "]"
@@ -1655,10 +1822,11 @@ def _turn(data):
     except Exception:  # noqa: BLE001
         pass
     context = _history(data["conversation_id"], data["message_id"], channel=channel,
-                       unaddressed=data.get("unaddressed_context"))
+                       unaddressed=data.get("unaddressed_context"),
+                       thread=data["message_id"] if thread != _THREAD else None)
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
-        reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=_THREAD,
+        reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
                                user_id=user, surface=surface, attachments=parts)
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
@@ -1667,64 +1835,81 @@ def _turn(data):
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
     if reply:             # "": the answer went out as an image and its caption (#471)
-        send(channel, reply, reply_to=data["message_id"], key=key)
-    _post_pending(channel, surface)
+        send(channel, reply, reply_to=data["message_id"], key=key, thread=thread)
+    _post_pending(channel, surface, thread)
     if reply:
         mirror_out(channel, identity.handle(user), text, reply)
 
 
-def _resolve_text(approved, req_id, channel, user, surface):
-    """`approve <id>` / `deny <id>` from a trusted user: what a click is on Slack."""
+def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):
+    """`approve <id>` / `deny <id>` from a trusted user: what a click is on Slack.
+    Answered in the thread it was said in; the request's outcome, and the turn
+    it resumes, go to the thread that parked it (#566: on Matrix those can differ)."""
+    _anchor(channel, said_in, mid)
     req_id = approvals.canonical(req_id)
     req = approvals.acquire(req_id, channel, by=user)
     if req is None:
         if approvals.status(req_id, channel)[0] != "held":   # held: another surface reports it
             send(channel, f"[{req_id}] is not pending here: it was already acted on, it is from "
-                          "before a restart, or it belongs to another conversation.")
+                          "before a restart, or it belongs to another conversation.",
+                 reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
-    ctx = {"user_id": user, "channel": channel, "thread_ts": _THREAD, "surface": surface}
+    thread = req.get("thread_ts") or _THREAD
+    _pin(channel, thread)
     try:
-        run = admin_tools.run_approved if approved else admin_tools.run_denied
-        # A raise here must still reach the resume below (#520 review): the
-        # request is consumed, and another card's outcome may be deferred
-        # behind this one, waiting on it.
+        ctx = {"user_id": user, "channel": channel, "thread_ts": thread, "surface": surface}
         try:
-            result = redact.scrub(run(req_id, req, ctx))
-        except Exception as exc:  # noqa: BLE001 -- reported as the outcome
-            logging.exception("approval runner failed for %s", req_id)
-            result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
-                      "whether it took effect is unknown. Do not retry it automatically.")
+            run = admin_tools.run_approved if approved else admin_tools.run_denied
+            # A raise here must still reach the resume below (#520 review): the
+            # request is consumed, and another card's outcome may be deferred
+            # behind this one, waiting on it.
+            try:
+                result = redact.scrub(run(req_id, req, ctx))
+            except Exception as exc:  # noqa: BLE001 -- reported as the outcome
+                logging.exception("approval runner failed for %s", req_id)
+                result = (f"FAILED: [{req_id}] raised {type(exc).__name__} before reporting; "
+                          "whether it took effect is unknown. Do not retry it automatically.")
+        finally:
+            approvals.release(req_id)
+        send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]), thread=thread)
+        _resume(channel, req_id, req, approved, result, user, surface)
     finally:
-        approvals.release(req_id)
-    send(channel, None, raw=_verbatim("", result[:_CARD_COMMAND_MAX * 2]))
-    _resume(channel, req_id, req, approved, result, user, surface)
+        _pin(channel, thread, -1)
 
 
 def _resume(channel, req_id, req, approved, result, user, surface):
     """Carry the turn on after a request resolved (#169); handler.resume decides
     whether this is the moment."""
+    thread = req.get("thread_ts") or _THREAD
+    _pin(channel, thread)
     try:
-        cid = _CONVERSATIONS.get(channel)
-        # The task's files, read again only when this answer can resume it:
-        # with other requests still parked, handler.resume refuses.
-        parts, notes = ([], []) if approvals.pending_in(channel, _THREAD) \
-            else _read_files(channel, _task_files(channel))
-        reply = handler.resume(req_id, approved, req.get("command", ""), result,
-                               attachments=parts, attachment_notes=notes,
-                               thread_context=_history(cid, None, channel=channel) if cid else None,
-                               channel=channel, thread_ts=_THREAD,
-                               user_id=user, surface=surface, requester=req.get("requester"))
-        if reply is None:
-            details = approvals.pending_details(channel, _THREAD)
-            waiting = approvals.pending_in(channel, _THREAD)
-            if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
-                _post_waiting(channel, req_id, details, waiting)
-            return
-        if reply:         # "": the answer went out as an image and its caption (#471)
-            send(channel, reply)
-        _post_pending(channel, surface)
-    except Exception:
-        logging.exception("gateway: could not resume after [%s]", req_id)
+        try:
+            cid = _CONVERSATIONS.get(channel)
+            anchor = _anchor(channel, thread)
+            # The task's files, read again only when this answer can resume it:
+            # with other requests still parked, handler.resume refuses.
+            parts, notes = ([], []) if approvals.pending_in(channel, thread) \
+                else _read_files(channel, _task_files(channel, thread))
+            context = (_history(cid, None, channel=channel, thread=anchor) if cid
+                       and (thread == _THREAD or anchor) else None)
+            reply = handler.resume(req_id, approved, req.get("command", ""), result,
+                                   attachments=parts, attachment_notes=notes,
+                                   thread_context=context,
+                                   channel=channel, thread_ts=thread,
+                                   user_id=user, surface=surface, requester=req.get("requester"))
+            if reply is None:
+                details = approvals.pending_details(channel, thread)
+                waiting = approvals.pending_in(channel, thread)
+                if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
+                    _post_waiting(channel, req_id, details, waiting, thread)
+                return
+            if reply:         # "": the answer went out as an image and its caption (#471)
+                send(channel, reply, thread=thread)
+            _post_pending(channel, surface, thread)
+        except Exception:
+            logging.exception("gateway: could not resume after [%s]", req_id)
+    finally:
+        _pin(channel, thread, -1)
 
 
 def _waiting_card(req_id, req, age):
@@ -1742,7 +1927,7 @@ def _waiting_card(req_id, req, age):
     return retval
 
 
-def _post_waiting(channel, req_id, details, waiting):
+def _post_waiting(channel, req_id, details, waiting, thread=_THREAD):
     """The note a resolved card leaves when the task still waits on others
     (#266): a line saying so, then each remaining card restated in a message of
     its own (#528). A bare id sent the approver of a harmless read on to
@@ -1761,10 +1946,10 @@ def _post_waiting(channel, req_id, details, waiting):
     if send(channel, f"[{req_id}] is resolved, and this task is waiting on {waiting} more "
                      f"request{'s' if waiting > 1 else ''} here{also}. It continues on its own "
                      "once the last one is answered. If one of them is stale, ask me "
-                     "to withdraw it.") != "ok":
+                     "to withdraw it.", thread=thread) != "ok":
         return
     for k, req, seconds in shown:
-        if send(channel, None, raw=_waiting_card(k, req, approvals.parked_for(seconds))) != "ok":
+        if send(channel, None, raw=_waiting_card(k, req, approvals.parked_for(seconds)), thread=thread) != "ok":
             return
 
 
@@ -1785,9 +1970,9 @@ def _how_to_answer(channel, req_id):
     return retval
 
 
-def _post_pending(channel, surface):
+def _post_pending(channel, surface, thread=_THREAD):
     """Cards for what the turn parked, as text a trusted user answers in text."""
-    for req_id, req in approvals.claim_unsurfaced(channel, _THREAD):
+    for req_id, req in approvals.claim_unsurfaced(channel, thread):
         cmd = _card_command(redact.scrub(req["command"]))
         reason = f" ({redact.scrub(req['reason'])})" if req.get("reason") else ""
         # A refusal and a question must not look alike (#172)
@@ -1805,29 +1990,29 @@ def _post_pending(channel, surface):
                 short += "\n\u26a0\ufe0f " + warning
             card = _verbatim(short, cmd, _how_to_answer(channel, req_id))   # one message
         if gateway_text.size(card[0]) > gateway_text.LIMIT:      # a card is never split (#386 review)
-            _card_failed(channel, req_id, surface, rejected=True)
+            _card_failed(channel, req_id, surface, rejected=True, thread=thread)
             continue
-        outcome = send(channel, None, key=f"card:{req_id}", raw=card)
+        outcome = send(channel, None, key=f"card:{req_id}", raw=card, thread=thread)
         if outcome == "withheld":         # the group is not closed: drop the request, carry nothing on
             approvals.withdraw(req_id)
-            logging.warning("gateway: withdrew [%s]: %s is not closed", req_id, channel)
+            logging.warning("gateway: withdrew [%s]: its card was withheld in %s", req_id, channel)
         elif outcome != "ok":
-            _card_failed(channel, req_id, surface, rejected=outcome == "rejected")
-    for key, prop in proposals.claim_unsurfaced(channel, _THREAD):
+            _card_failed(channel, req_id, surface, rejected=outcome == "rejected", thread=thread)
+    for key, prop in proposals.claim_unsurfaced(channel, thread):
         card = redact.scrub(f"Worth a skill? [{key}] {prop['name']} -- {prop['why']}\n"
                             f"A trusted user can ask me to open it ({key}) or decline it.")
-        if send(channel, card, key=f"proposal:{key}") != "ok":
+        if send(channel, card, key=f"proposal:{key}", thread=thread) != "ok":
             proposals.unsurface(key)
 
 
-def _retry_cards(channel, surface):
+def _retry_cards(channel, surface, thread=_THREAD):
     try:
-        _post_pending(channel, surface)
+        _post_pending(channel, surface, thread)
     except Exception:
         logging.exception("gateway: could not retry the cards in %s", channel)
 
 
-def _card_failed(channel, req_id, surface, rejected=False):
+def _card_failed(channel, req_id, surface, rejected=False, thread=_THREAD):
     """A card did not post: retry on a later turn when the failure may pass,
     with approvals.unsurface()'s backoff; withdraw it when the gateway refused
     it or it kept failing past that, as slack_app does (#356, #376), so it
@@ -1837,17 +2022,18 @@ def _card_failed(channel, req_id, surface, rejected=False):
         # see slack_app._schedule_retry. claim_unsurfaced() keeps it single.
         delay = approvals.retry_delay(req_id)
         if delay is not None:
-            timer = threading.Timer(delay + 1, _retry_cards, args=(channel, surface))
+            timer = threading.Timer(delay + 1, _retry_cards, args=(channel, surface, thread))
             timer.daemon = True
             timer.start()
         return
     if approvals.withdraw(req_id) is None:
         return
     send(channel, f"[{req_id}] needed approval, but its card could not be posted, so it was "
-                  "withdrawn and did not run. Ask again if it is still needed.")
-    outcome = approvals.take_deferred(channel, _THREAD)
+                  "withdrawn and did not run. Ask again if it is still needed.", thread=thread)
+    outcome = approvals.take_deferred(channel, thread)
     if outcome is not None:
-        _resume(channel, outcome["req_id"], {"command": outcome["command"], "requester": outcome["requester"]},
+        _resume(channel, outcome["req_id"], {"command": outcome["command"], "requester": outcome["requester"],
+                                             "thread_ts": thread},
                 outcome["approved"], outcome["result"], outcome["user_id"], surface)
 
 
@@ -2078,10 +2264,24 @@ def _continued(data, started):
     it belongs to. A message this agent refused keeps refusing them."""
     fmid, of = data["message_id"], data["continues"]
     follow = {**data, "followup_id": fmid, "followup_of": of}
+    here = data.get("thread") or _THREAD
     retval = None
     with _EDIT_LOCK:
         entry = _TURNS.get(of)
-        if entry and entry.get("refused"):
+        # Only into a turn in the same thread (#573 review): the gateway ties a
+        # follow-up by room and sender, so a file posted in another thread
+        # could otherwise be read, and answered about, in this one. A message
+        # whose thread is not known here (Matrix, after a restart) takes none.
+        if entry and entry["next"] is not None:
+            there = entry["next"].get("thread") or _THREAD_OF.get(of) or _THREAD
+        else:
+            with _ANCHORS_LOCK:
+                there = _THREAD_OF.get(of)
+            if there is None and _medium(channel_of(data)) not in _PLATFORM_HISTORY:
+                there = _THREAD
+        if there != here:
+            logging.info("gateway: ignoring files that follow a message in another thread (%s)", fmid)
+        elif entry and entry.get("refused"):
             logging.info("gateway: ignoring files that follow a message this agent refused (%s)", fmid)
         elif entry and entry["next"] is not None:       # a turn waits: it reads these files too
             waiting = entry["next"]
@@ -2131,6 +2331,19 @@ def _edited(e, started):
         return None
     medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"   # source is /gateway/<medium>
     edit = {**data, "channel": data.get("channel") or medium, "edit_event": eid}
+    if (data.get("channel") or medium) in _PLATFORM_HISTORY:
+        # Which thread the edit is in: the gateway says from 0.6.2 (null outside
+        # one); before that only this process remembers, and an edit whose thread
+        # cannot be told is dropped rather than answered in the wrong place.
+        if "thread" in data:
+            edit["thread"] = data["thread"] or None
+            _remember_thread(mid, data["thread"] or _THREAD)
+        else:
+            with _ANCHORS_LOCK:
+                known = mid in _THREAD_OF
+            if not known:
+                logging.info("gateway: ignoring an edit whose thread is not known here (%s)", eid)
+                return None
     if _approval(edit) or _help(edit):    # an edit is not a way to approve, deny or ask /help
         logging.info("gateway: not acting on an edit that reads as a command (%s)", eid)
         return None
@@ -2163,6 +2376,10 @@ def _gateway_version():
     """The gateway's version as (major, minor, patch); None when it reports none.
     Raises when it cannot be asked."""
     body = _call("GET", "/v1/channels", timeout=10)
+    for c in (body or {}).get("channels") or []:
+        limit = ((c or {}).get("messaging") or {}).get("max_text_bytes") if isinstance(c, dict) else None
+        if isinstance(c, dict) and isinstance(limit, int) and not isinstance(limit, bool):
+            _TEXT_LIMITS[str(c.get("channel"))] = limit
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)", str((body or {}).get("gateway_version") or ""))
     retval = tuple(int(x) for x in m.groups()) if m else None
     return retval

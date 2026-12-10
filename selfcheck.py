@@ -5561,4 +5561,221 @@ assert "Invite users to Admin" in _gw566._CLOSE_HOW["matrix"]
 (_gw566._call, _gw566._READY) = _saved566[:2]
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566[2])
 
+# 566) Matrix through the gateway: per-channel text limits, threads (replies,
+# cards and resumes stay in the thread that parked them; two threads in one
+# room do not hold each other), Matrix people named by their id, and the
+# account's name per medium. Signal is unchanged: no thread, its own limit.
+_saved566b = (_gw566._call, _gw566._READY, dict(_gw566._MEMBERS), dict(_gw566._TEXT_LIMITS),
+              handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME)
+_posts566 = []
+def _gwcall566(method, path, body=None, timeout=30):
+    if path == "/v1/channels":
+        return {"gateway_version": "0.6.2", "channels": [
+            {"channel": "signal", "messaging": {"max_text_bytes": 2000}},
+            {"channel": "matrix", "messaging": {"max_text_bytes": 24000}},
+            {"channel": "phone", "messaging": None}]}
+    if path.endswith("/acme-room/members"):
+        return {"members": [{"id": "@ada:acme.test", "admin": True, "self": True},
+                            {"id": "@alice:acme.test", "admin": False},
+                            {"id": "@bob:acme.test", "admin": False, "person_id": "Bob"}],
+                "open": False, "reasons": []}
+    if path == "/v1/messages":
+        _posts566.append(body)
+        return {}
+    if "/history" in path:
+        _posts566.append({"history": path})
+        return {"messages": []}
+    raise urllib.error.HTTPError(path, 404, "no", {}, None)
+_gw566._call = _gwcall566
+_gw566._MEMBERS.clear()
+assert _gw566._gateway_version() == (0, 6, 2) and _gw566.GATEWAY_MIN == (0, 6, 2)
+assert _gw566._text_limit("matrix:acme-room") == 23900
+assert _gw566._text_limit("signal:acme-group") == _gwt528.LIMIT == 1900
+assert _gw566._text_limit("phone:x") == _gwt528.LIMIT, "no limit reported: Signal's"
+_gw566._READY = True
+# a long reply in a thread: split to Matrix's limit, every piece quoting the thread
+_room566 = "matrix:acme-room"
+_gw566._anchor(_room566, "$root566", "m-in-thread")
+assert _gw566.send(_room566, ("word " * 2000 + "\n\n") * 6, thread="$root566") == "ok"
+assert len(_posts566) == 3, len(_posts566)
+assert all(b.get("reply_to") == "m-in-thread" for b in _posts566), "every piece stays in the thread"
+assert all(_gwt528.size(b["parts"][0]["text"]) <= 23900 for b in _posts566)
+# outside threads: only the first piece quotes, as on Signal
+_posts566.clear()
+_gw566.send(_room566, "word " * 1000, reply_to="m-main")
+assert len(_posts566) == 1 and _posts566[0]["reply_to"] == "m-main"
+_posts566.clear()
+_gw566.send("signal:id:dm566", "word " * 1000, reply_to="s-1")
+assert len(_posts566) == 3 and [b.get("reply_to") for b in _posts566] == ["s-1", None, None], \
+    "Signal: split at 1900, only the first piece quotes"
+assert _gw566._thread({"message_id": "x"}) == _gw566._THREAD == _gw566._thread({"thread": None})
+assert _gw566._thread({"thread": "$root566"}) == "$root566"
+# a thread's card goes into that thread; another thread's turn does not surface it
+_posts566.clear()
+_req566 = approvals.add("git push acme", _room566, "mutating", thread_ts="$root566")
+assert approvals.busy(_room566, "$root566") and not approvals.busy(_room566, "$other566")
+assert not approvals.busy(_room566, _gw566._THREAD)
+_gw566._post_pending(_room566, _gw566.GatewaySurface("matrix"), "$other566")
+assert not _posts566, "another thread's turn does not post this thread's card"
+_gw566._post_pending(_room566, _gw566.GatewaySurface("matrix"), "$root566")
+assert len(_posts566) == 1 and _posts566[0]["reply_to"] == "m-in-thread", _posts566
+assert f"[{_req566}]" in _posts566[0]["parts"][0]["text"]
+# approved from the main timeline: the outcome and the resumed turn go to the thread that parked it
+_posts566.clear()
+_resumed566 = []
+handler.resume = lambda *a, **kw: _resumed566.append(kw) or "carried on"
+admin_tools.run_approved = lambda req_id, req, ctx: _resumed566.append(ctx) or "ran it"
+_gw566._CONVERSATIONS[_room566] = "conv566"
+_gw566._resolve_text(True, _req566, _room566, "matrix:@alice:acme.test", _gw566.GatewaySurface("matrix"),
+                     _gw566._THREAD, "m-approve")
+assert _resumed566[0]["thread_ts"] == "$root566", "the approval runs as the parking thread's"
+assert _resumed566[1]["thread_ts"] == "$root566", "and resumes it"
+assert {"history": "/v1/conversations/conv566/history?thread=m-in-thread&limit=25"} in _posts566, _posts566
+_out566 = [b for b in _posts566 if "to" in b]
+assert len(_out566) == 2 and all(b.get("reply_to") == "m-in-thread" for b in _out566), _out566
+# Matrix people: the operator's name, else their Matrix id without the @; never a display name
+assert _gw566._name(_room566, "@bob:acme.test") == "Bob"
+assert _gw566._name(_room566, "@alice:acme.test") == "alice:acme.test"
+assert _gw566._name("signal:acme-group", "abc").startswith("Signal user ")
+assert identity.mention("matrix:@alice:acme.test", _room566) == "@alice:acme.test"
+_txt566, _ids566 = _gw566._to_mentions(_room566, "thanks @alice:acme.test and @Bob.")
+assert _ids566 == ["@alice:acme.test", "@bob:acme.test"] and _txt566.count(_gw566._MARK) == 2, (_txt566, _ids566)
+assert "@alice:acme.test" in _gw566._mentioned("\ufffc hi", [{"start": 0, "length": 1, "id": "@alice:acme.test"}], _room566)
+# the account's name, per medium; the prompt says which medium's mentions and ids
+config.GATEWAY_ACCOUNT_NAME = {"signal": "Acme Agents", "matrix": "acme-bot"}
+assert config.account_name("matrix") == "acme-bot" and config.account_name("slack") == ""
+_self566 = _gw566.GatewaySurface("matrix").self_line()
+assert "acme-bot" in _self566 and "Acme Agents" not in _self566 and "Signal" not in _self566, _self566
+assert "Matrix id" in _self566 and "real Matrix mention" in _self566
+config.GATEWAY_ACCOUNT_NAME = "Acme Agents"
+assert config.account_name("matrix") == "Acme Agents", "a plain string is every medium's"
+assert "@Signal user <code>" in _gw566.GatewaySurface("signal").self_line()
+_gw566._MEMBERS.clear()
+assert "in a thread" in _gw566.GatewaySurface("matrix").location(_room566, "$root566")
+assert "in a thread" not in _gw566.GatewaySurface("signal").location("signal:id:x", _gw566._THREAD)
+# a whole turn in a thread: keyed by the thread, its history read as the
+# thread's, its reply quoting the message; on Signal, "main" and no thread param
+_handled566 = []
+_saved566c = handler.handle
+handler.handle = lambda text, **kw: _handled566.append(kw) or "an answer"
+_posts566.clear()
+_gw566._turn({"channel": "matrix", "conversation": "acme-room", "conversation_id": "conv566",
+              "message_id": "m-t2", "thread": "$root566", "sender": {"id": "@alice:acme.test", "kind": "human"},
+              "parts": [{"type": "text", "text": "\ufffc what now?"}],
+              "mentions": [{"start": 0, "length": 1, "id": "@ada:acme.test"}]})
+assert _handled566[-1]["thread_ts"] == "$root566", _handled566
+assert {"history": "/v1/conversations/conv566/history?thread=m-t2&limit=25"} in _posts566, _posts566
+_sent566 = [b for b in _posts566 if "to" in b]
+assert len(_sent566) == 1 and _sent566[0]["reply_to"] == "m-t2" and _sent566[0]["to"] == {"conversation": "acme-room"}
+assert not any("unaddressed=true" in b.get("history", "") for b in _posts566), "Matrix history has no gaps to place"
+# its edit carries no thread: it follows the thread its message's turn was in
+assert _gw566._thread({"message_id": "m-t2", "edit_event": "e1"}) == "$root566"
+_posts566.clear()
+_gw566._turn({"channel": "signal", "conversation_id": "conv-s566", "message_id": "s-t1",
+              "sender": {"id": "abc", "kind": "human"}, "parts": [{"type": "text", "text": "hi"}]})
+assert _handled566[-1]["thread_ts"] == _gw566._THREAD
+assert any(b.get("history", "").startswith("/v1/conversations/conv-s566/history?limit=25") for b in _posts566), _posts566
+assert all("thread=" not in b.get("history", "") for b in _posts566)
+handler.handle = _saved566c
+# Matrix history rows: this account's own messages carry no consumer and are
+# the agent's; a Signal self row without this consumer is not
+_mrow566 = {"sender": {"id": "@ada:acme.test", "kind": "self", "name": "ada"}, "parts": [{"type": "text", "text": "done"}]}
+assert _gw566._mine(_mrow566, "matrix") and not _gw566._mine(_mrow566, "signal")
+assert _gw566._speaker(_mrow566, _room566, "matrix")[0].endswith("(me)")
+assert "notice" in _gw566._speaker(_mrow566, "signal:acme-group", "signal")[0]
+# ...and unaddressed_context is not spliced into Matrix history, which already holds those lines
+def _hist566(method, path, body=None, timeout=30):
+    return {"messages": [{"message_id": "h1", "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test", "kind": "human"},
+                          "parts": [{"type": "text", "text": "said to the room"}]}]}
+_gw566._call = _hist566
+_h566 = _gw566._history("conv566", "cur", channel=_room566,
+                        unaddressed=[{"message_id": "h1", "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test"},
+                                      "parts": [{"type": "text", "text": "said to the room"}]}])
+assert _h566.count("said to the room") == 1 and "not to me" not in _h566, _h566
+_gw566._call = _gwcall566
+# an image sent from a thread turn goes into that thread
+_si566 = []
+_saved566d = (_gw566._image_file, _gw566._upload, _gw566.send)
+_gw566._image_file = lambda channel, path: ((b"png", "image/png", "a.png"), None)
+_gw566._upload = lambda blob, mime, filename: {"type": "file", "attachment_id": "att566"}
+_gw566.send = lambda channel, markdown, **kw: _si566.append(kw) or "ok"
+_gw566.GatewaySurface("matrix").call_tool("send_image", {"path": "a.png"}, _room566, thread_ts="$root566")
+assert _si566 and _si566[0].get("thread") == "$root566", _si566
+_gw566._image_file, _gw566._upload, _gw566.send = _saved566d
+# a thread post with no message of the thread to quote is withheld, never sent
+# to the room's timeline; a thread with a parked request keeps its anchor past the cap
+_posts566.clear()
+assert _gw566.send(_room566, "lost?", thread="$nowhere566") == "withheld" and not _posts566
+_cap566 = _gw566._ANCHORS_MAX
+_gw566._ANCHORS_MAX = 3
+for _i in range(6):
+    _gw566._anchor(_room566, f"$t{_i}", f"m{_i}")
+assert _gw566._anchor(_room566, "$root566") == "m-t2", "the thread with a parked card keeps its anchor"
+assert _gw566._anchor(_room566, "$t0") is None and len(_gw566._ANCHORS) <= 4
+_gw566._ANCHORS_MAX = _cap566
+# an edit's thread: the gateway's when it says (0.6.2), else the remembered one,
+# else the edit is dropped rather than answered in the main timeline
+_queued566 = []
+_saved566e = (_gw566._taken, _gw566._queue_turn)
+_gw566._taken = lambda mid: True
+_gw566._queue_turn = lambda mid, started, data, folded=(): _queued566.append(data) or "fut"
+_ev566 = lambda eid, data: {"id": eid, "source": "/gateway/matrix", "data": {"message_id": "m-old", "parts": [], **data}}
+assert _gw566._edited(_ev566("e-1", {}), []) is None and not _queued566, "thread unknown: dropped"
+assert _gw566._edited(_ev566("e-2", {"thread": "$root566"}), []) == "fut"
+assert _gw566._thread(_queued566[-1]) == "$root566"
+assert _gw566._edited(_ev566("e-3", {}), []) == "fut", "now remembered"
+assert _gw566._thread(_queued566[-1]) == "$root566"
+assert _gw566._edited(_ev566("e-4", {"thread": None}), []) == "fut"
+assert _gw566._thread(_queued566[-1]) == _gw566._THREAD, "null from the gateway: outside threads"
+_gw566._taken, _gw566._queue_turn = _saved566e
+# round 2 (#573 review). History read without a current message keeps rows the
+# gateway has no id for
+_gw566._call = lambda method, path, body=None, timeout=30: {"messages": [
+    {"message_id": None, "time": "2026-12-10T10:00:00Z", "sender": {"id": "@alice:acme.test", "kind": "human"},
+     "parts": [{"type": "text", "text": "older than the gateway"}]}]}
+assert "older than the gateway" in (_gw566._history("conv566", None, channel=_room566) or ""), "null id kept"
+_gw566._call = _gwcall566
+# a file that follows a message joins it only from the same thread
+_queued566.clear()
+_saved566f = (_gw566._taken, _gw566._queue_turn)
+_gw566._taken = lambda mid: True
+_gw566._queue_turn = lambda mid, started, data, folded=(): _queued566.append(data) or "fut"
+_fu566 = lambda thread: {"channel": "matrix", "conversation": "acme-room", "message_id": "f1", "continues": "m-t2",
+                         "parts": [{"type": "file", "attachment_id": "a1"}], **({"thread": thread} if thread else {})}
+assert _gw566._continued(_fu566("$other566"), []) is None and not _queued566, "another thread: not joined"
+assert _gw566._continued(_fu566(None), []) is None and not _queued566, "the main timeline: not joined either"
+assert _gw566._continued(_fu566("$root566"), []) == "fut" and _queued566, "same thread: joined"
+with _gw566._EDIT_LOCK:
+    _gw566._TURNS["m-w"] = {"next": {"message_id": "m-w", "thread": "$root566", "parts": []}, "folded": [], "future": "w"}
+_fw566 = {**_fu566("$other566"), "message_id": "f2", "continues": "m-w"}
+assert _gw566._continued(_fw566, []) is None and _gw566._TURNS["m-w"]["next"]["parts"] == [], "a waiting turn in another thread takes nothing"
+with _gw566._EDIT_LOCK:
+    del _gw566._TURNS["m-w"]
+assert _gw566._continued({"channel": "signal", "conversation_id": "c", "message_id": "f3", "continues": "s-unknown",
+                          "parts": []}, []) == "fut", "Signal, no threads: unchanged"
+_gw566._taken, _gw566._queue_turn = _saved566f
+# a pinned thread keeps its anchor while nothing is parked there
+_gw566._ANCHORS_MAX = 2
+_gw566._anchor(_room566, "$pin566", "m-pin")
+_gw566._pin(_room566, "$pin566")
+for _i in range(4):
+    _gw566._anchor(_room566, f"$p{_i}", f"mp{_i}")
+assert _gw566._anchor(_room566, "$pin566") == "m-pin", "pinned through the approval"
+_gw566._pin(_room566, "$pin566", -1)
+_gw566._anchor(_room566, "$p9", "mp9")
+assert _gw566._anchor(_room566, "$pin566") is None, "let go once the resume is under way"
+_gw566._ANCHORS_MAX = _cap566
+# the label's real UTF-8 size comes off the split, when it is over the floor
+_saved566g = config.AGENT_LABEL
+config.AGENT_LABEL = "\U0001F600" * 25
+assert _gw566._text_limit(_room566) == 24000 - _gwt528.size(config.AGENT_LABEL + ": ") == 23898
+config.AGENT_LABEL = "Ada"
+assert _gw566._text_limit(_room566) == 23900
+config.AGENT_LABEL = _saved566g
+approvals.pop(_req566, _room566)
+(_gw566._call, _gw566._READY) = _saved566b[:2]
+_gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])
+_gw566._TEXT_LIMITS.clear(); _gw566._TEXT_LIMITS.update(_saved566b[3])
+handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME = _saved566b[4:]
+
 print(f"selfcheck OK -- shmobster {_b}")

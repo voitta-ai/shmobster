@@ -41,6 +41,19 @@ defaulted `learning.shared_path`, and v0.26.0 an optional per-channel
 `check_command`. Both are opt-in and neither needs an upgrade action** -- criterion 1 -- and #62 did not reset it after all: stdlib
 urllib reads a pasted link without a vendor or a token. #1 closed as superseded by the README and this file.
 
+## Contents
+
+- [The v0.8.0 release, and the range it pinned](#the-v080-release-and-the-range-it-pinned)
+- [Done since this plan was written](#done-since-this-plan-was-written)
+- [The order](#the-order)
+- [Done: #9 -- report real capabilities](#done-9----report-real-capabilities)
+- [1. #23 -- DM events](#1-23----dm-events)
+- [2. #62 -- web-fetch tool](#2-62----web-fetch-tool)
+- [3. #140 -- per-channel memory](#3-140----per-channel-memory)
+- [Decide, do not build](#decide-do-not-build)
+- [Versioning: what each number means here](#versioning-what-each-number-means-here)
+- [How the work is done here](#how-the-work-is-done-here)
+
 ## The v0.8.0 release, and the range it pinned
 
 **Cut 2026-09-15 against voitta-yolt `>= 1.6.0, < 2.0.0`** -- that is option 3

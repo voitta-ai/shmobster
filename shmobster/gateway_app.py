@@ -267,12 +267,31 @@ def _anchor(channel, thread, message_id=None):
         if message_id:
             _ANCHORS.pop((channel, thread), None)
             _ANCHORS[(channel, thread)] = message_id
-            _THREAD_OF[message_id] = thread
-            for held in (_ANCHORS, _THREAD_OF):
-                if len(held) > _ANCHORS_MAX:
-                    del held[next(iter(held))]
+            _evict_anchors()
         retval = _ANCHORS.get((channel, thread))
     return retval
+
+
+def _evict_anchors():
+    """Under _ANCHORS_LOCK: drop the oldest anchors past the cap, but never one
+    whose thread has a request parked or resolving: its outcome, the resumed
+    turn and any retried card still need it to post into the thread (#573
+    review), and a thread post without one is withheld."""
+    for key in list(_ANCHORS):
+        if len(_ANCHORS) <= _ANCHORS_MAX:
+            break
+        if not approvals.busy(*key):
+            del _ANCHORS[key]
+
+
+def _remember_thread(message_id, thread):
+    """The thread a message's turn ran in, for its edits (which carry none
+    before voitta-gateway 0.6.2)."""
+    with _ANCHORS_LOCK:
+        _THREAD_OF.pop(message_id, None)
+        _THREAD_OF[message_id] = thread
+        if len(_THREAD_OF) > _ANCHORS_MAX:
+            del _THREAD_OF[next(iter(_THREAD_OF))]
 
 
 # channel name -> the gateway's `messaging.max_text_bytes` for it, from
@@ -350,6 +369,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     in_thread = thread != _THREAD
     if in_thread and not reply_to:
         reply_to = _anchor(channel, thread)
+        if not reply_to:      # no message to quote: it would land in the room's timeline instead
+            logging.warning("gateway: withheld a post to a thread in %s: no message of it to quote", channel)
+            return "withheld"
     if raw:
         pieces = gateway_text.raw_parts(*raw, limit=limit)
     elif files and not (markdown or "").strip():
@@ -1747,6 +1769,7 @@ def _turn(data):
     medium = data.get("channel", "gateway")
     thread = _thread(data)
     _anchor(channel, thread, data["message_id"])
+    _remember_thread(data["message_id"], thread)
     sender = data.get("sender") or {}
     user = f"{medium}:{sender.get('id')}"
     _CONVERSATIONS[channel] = data["conversation_id"]
@@ -1943,7 +1966,7 @@ def _post_pending(channel, surface, thread=_THREAD):
         outcome = send(channel, None, key=f"card:{req_id}", raw=card, thread=thread)
         if outcome == "withheld":         # the group is not closed: drop the request, carry nothing on
             approvals.withdraw(req_id)
-            logging.warning("gateway: withdrew [%s]: %s is not closed", req_id, channel)
+            logging.warning("gateway: withdrew [%s]: its card was withheld in %s", req_id, channel)
         elif outcome != "ok":
             _card_failed(channel, req_id, surface, rejected=outcome == "rejected", thread=thread)
     for key, prop in proposals.claim_unsurfaced(channel, thread):
@@ -2265,6 +2288,19 @@ def _edited(e, started):
         return None
     medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"   # source is /gateway/<medium>
     edit = {**data, "channel": data.get("channel") or medium, "edit_event": eid}
+    if (data.get("channel") or medium) in _PLATFORM_HISTORY:
+        # Which thread the edit is in: the gateway says from 0.6.2 (null outside
+        # one); before that only this process remembers, and an edit whose thread
+        # cannot be told is dropped rather than answered in the wrong place.
+        if "thread" in data:
+            edit["thread"] = data["thread"] or None
+            _remember_thread(mid, data["thread"] or _THREAD)
+        else:
+            with _ANCHORS_LOCK:
+                known = mid in _THREAD_OF
+            if not known:
+                logging.info("gateway: ignoring an edit whose thread is not known here (%s)", eid)
+                return None
     if _approval(edit) or _help(edit):    # an edit is not a way to approve, deny or ask /help
         logging.info("gateway: not acting on an edit that reads as a command (%s)", eid)
         return None

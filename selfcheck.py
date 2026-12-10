@@ -5702,6 +5702,32 @@ _gw566.send = lambda channel, markdown, **kw: _si566.append(kw) or "ok"
 _gw566.GatewaySurface("matrix").call_tool("send_image", {"path": "a.png"}, _room566, thread_ts="$root566")
 assert _si566 and _si566[0].get("thread") == "$root566", _si566
 _gw566._image_file, _gw566._upload, _gw566.send = _saved566d
+# a thread post with no message of the thread to quote is withheld, never sent
+# to the room's timeline; a thread with a parked request keeps its anchor past the cap
+_posts566.clear()
+assert _gw566.send(_room566, "lost?", thread="$nowhere566") == "withheld" and not _posts566
+_cap566 = _gw566._ANCHORS_MAX
+_gw566._ANCHORS_MAX = 3
+for _i in range(6):
+    _gw566._anchor(_room566, f"$t{_i}", f"m{_i}")
+assert _gw566._anchor(_room566, "$root566") == "m-t2", "the thread with a parked card keeps its anchor"
+assert _gw566._anchor(_room566, "$t0") is None and len(_gw566._ANCHORS) <= 4
+_gw566._ANCHORS_MAX = _cap566
+# an edit's thread: the gateway's when it says (0.6.2), else the remembered one,
+# else the edit is dropped rather than answered in the main timeline
+_queued566 = []
+_saved566e = (_gw566._taken, _gw566._queue_turn)
+_gw566._taken = lambda mid: True
+_gw566._queue_turn = lambda mid, started, data, folded=(): _queued566.append(data) or "fut"
+_ev566 = lambda eid, data: {"id": eid, "source": "/gateway/matrix", "data": {"message_id": "m-old", "parts": [], **data}}
+assert _gw566._edited(_ev566("e-1", {}), []) is None and not _queued566, "thread unknown: dropped"
+assert _gw566._edited(_ev566("e-2", {"thread": "$root566"}), []) == "fut"
+assert _gw566._thread(_queued566[-1]) == "$root566"
+assert _gw566._edited(_ev566("e-3", {}), []) == "fut", "now remembered"
+assert _gw566._thread(_queued566[-1]) == "$root566"
+assert _gw566._edited(_ev566("e-4", {"thread": None}), []) == "fut"
+assert _gw566._thread(_queued566[-1]) == _gw566._THREAD, "null from the gateway: outside threads"
+_gw566._taken, _gw566._queue_turn = _saved566e
 approvals.pop(_req566, _room566)
 (_gw566._call, _gw566._READY) = _saved566b[:2]
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])

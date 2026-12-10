@@ -934,9 +934,11 @@ def _account_agents(channel):
 
 
 # ---------------------------------------------------------------- groups
-# shmobster serves only CLOSED Signal groups: no group link, and only admins add
-# members. That is decided, not configurable (CLAUDE.md, "Signal groups"). The
-# gateway reports who is in a group and how open it is; this side refuses.
+# shmobster serves only CLOSED groups: on Signal no group link and only admins
+# add members; on Matrix an invite-only room where only admins invite. That is
+# decided, not configurable (CLAUDE.md, "Signal groups"). The gateway reports
+# who is in a group and how open it is; this side refuses, and refuses a group
+# on a medium whose openness it cannot read.
 
 _MEMBERS = {}             # channel -> (fetched at, members report or None)
 _MEMBERS_TTL = 60
@@ -952,11 +954,19 @@ _RUN_LOCK = threading.Lock()
 _ADMITTED = {}
 
 
+# The media whose openness the gateway reads and reports (members, open,
+# reasons): a Signal group's settings, a Matrix room's join rule and power
+# levels. A listed conversation on any other medium cannot be checked, so it is
+# not served (CLAUDE.md: refuse when it cannot be found out).
+_CHECKED_MEDIA = ("signal", "matrix")
+
+
 def _group(channel):
-    """The gateway label of a Signal group channel (`signal:<label>`), or None for
-    a DM or any other medium: the closed-group rule is about Signal groups."""
+    """The gateway label of a listed group conversation (`<medium>:<label>`),
+    on any medium, or None for a DM (`<medium>:id:<id>`): the closed-group rule
+    is about every conversation more than one person can join."""
     medium, _, rest = str(channel or "").partition(":")
-    retval = None if (medium != "signal" or not rest or rest.startswith("id:")) else rest
+    retval = None if (not medium or not rest or rest.startswith("id:")) else rest
     return retval
 
 
@@ -966,7 +976,7 @@ def members(channel, fresh=False):
     None when it could not be had or is not the expected shape, which serves
     nothing (fail closed)."""
     label = _group(channel)
-    if label is None:
+    if label is None or str(channel).partition(":")[0] not in _CHECKED_MEDIA:
         return None
     now = time.time()
     with _LOCK:
@@ -1014,11 +1024,22 @@ def _closed(channel):
     `allow_open_channels` (#524), which also skips the check itself."""
     if _group(channel) is None or channel in config.ALLOW_OPEN_CHANNELS:
         return None
+    medium = str(channel).partition(":")[0]
+    if medium not in _CHECKED_MEDIA:
+        return [f"I cannot check who can join a {medium.title()} conversation"]
     info = members(channel)
     if info is None:
         return ["I could not check who is in it"]
     retval = (info.get("reasons") or ["it is open"]) if info.get("open") else None
     return retval
+
+
+# How an admin closes a conversation, per medium, for the refusal.
+_CLOSE_HOW = {
+    "signal": "A group admin can turn the group link off and set Add members to Only admins. ",
+    "matrix": ("A room admin can make the room invite-only and, under Roles & Permissions, set "
+               "Invite users to Admin. "),
+}
 
 
 def _may_post(channel):
@@ -1134,8 +1155,8 @@ def _guard(fn, data, *args):
                 _REFUSED[channel] = now
         if due:
             send(channel, "I only work in closed groups, and I can't serve this one: "
-                          + "; ".join(why) + ". A group admin can turn the group link off and set "
-                          "Add members to Only admins; then ask me again.",
+                          + "; ".join(why) + ". " + _CLOSE_HOW.get(channel.partition(":")[0], "")
+                          + "Then ask me again.",
                  reply_to=data.get("message_id"), force=True)
         return
     if _group(channel) is not None and not _tool(data):   # a tool post is never a member

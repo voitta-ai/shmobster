@@ -5525,4 +5525,40 @@ finally:
     redact.scrub = _scrub528
 (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
 
+# 566) A listed Matrix room gets the closed-group check Signal groups get, and a
+# listed conversation on a medium whose openness cannot be read is refused: the
+# check used to look at signal: only, so every other medium was served unchecked.
+from shmobster import gateway_app as _gw566  # noqa: E402
+
+_saved566 = (_gw566._call, _gw566._READY, dict(_gw566._MEMBERS))
+_asked566 = []
+def _members566(method, path, body=None, timeout=30):
+    _asked566.append(path)
+    if path.endswith("/acme-open/members"):
+        return {"members": [], "open": True, "reasons": ["anyone can join it"]}
+    if path.endswith("/acme-closed/members"):
+        return {"members": [{"id": "@ada:acme.test", "admin": True, "self": True}], "open": False, "reasons": []}
+    if path.startswith("/v1/messages"):
+        return {}
+    raise urllib.error.HTTPError(path, 404, "no", {}, None)
+_gw566._call = _members566
+_gw566._MEMBERS.clear()
+assert _gw566._group("matrix:acme-open") == "acme-open" and _gw566._group("matrix:id:abc") is None
+assert _gw566._closed("matrix:acme-open") == ["anyone can join it"]
+assert _gw566._closed("matrix:acme-closed") is None
+assert _gw566._closed("matrix:id:abc") is None, "a DM is not a group"
+assert _gw566._closed("matrix:acme-gone") == ["I could not check who is in it"], "unreadable: refused"
+_asked566.clear()
+assert _gw566._closed("slack:acme-chan") == ["I cannot check who can join a Slack conversation"]
+assert not _asked566, "an unchecked medium is refused without asking the gateway"
+assert _gw566._closed("signal:id:abc") is None and _gw566._group("signal:acme-open") == "acme-open"
+# every post to an open or unchecked room is withheld, and the refusal names the Matrix fix
+_gw566._READY = True
+assert _gw566.send("matrix:acme-open", "hi") == "withheld"
+assert _gw566.send("slack:acme-chan", "hi") == "withheld"
+assert _gw566.send("matrix:acme-closed", "hi") == "ok"
+assert "Invite users to Admin" in _gw566._CLOSE_HOW["matrix"]
+(_gw566._call, _gw566._READY) = _saved566[:2]
+_gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566[2])
+
 print(f"selfcheck OK -- shmobster {_b}")

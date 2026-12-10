@@ -92,7 +92,7 @@ hear what changed.
 Decided by the maintainer (2026-12-02, #524, replacing the earlier "Signal
 closed groups only, never a setting" rule), and not open to argument in a PR.
 Channel permission is shmobster's first gate: it is built for private
-conversations, and the agent answers whoever is in one. So on both platforms
+conversations, and the agent answers whoever is in one. So on every platform
 it refuses a conversation anyone can walk into, refuses when it cannot find
 out, and says why there at most once an hour:
 
@@ -101,9 +101,14 @@ out, and says why there at most once an hour:
   its members). DMs pass.
 - **Signal** (`gateway_app._closed`): a group the gateway reports as open -- a
   group link on, or members other than admins able to add members.
+- **Matrix** (`gateway_app._closed`, #566): a room the gateway reports as open --
+  not invite-only, members other than admins able to invite, history readable by
+  anyone, guests able to join, or not end-to-end encrypted.
+- **Any other gateway medium**: refused, since its openness cannot be read. DMs
+  pass on every medium.
 
 The one exception is `allow_open_channels` in the config file: a list of
-conversation ids (Slack channel id, `signal:<label>`) the operator has chosen to
+conversation ids (Slack channel id, `signal:<label>`, `matrix:<label>`) the operator has chosen to
 serve while open. It is per conversation, never a global switch; file-only like
 `trusted_users`, never a channel policy key, so neither `set_policy` nor the
 agent can add to it; and absent means none. The example config must not contain
@@ -111,11 +116,11 @@ it, not even commented out -- an operator who wants it reads the README. Do not
 add any other route to serving an open conversation, and do not weaken the
 default to "warn".
 
-Everything that posts goes through the check: on Signal, `gateway_app.send`
-withholds a post while the group is not closed, an approval card withheld that
+Everything that posts goes through the check: through the gateway (Signal,
+Matrix), `gateway_app.send` withholds a post while the group is not closed, an approval card withheld that
 way is withdrawn for good, and nothing resumes a task because of it; on Slack,
 the turn, the resume after an approval, the upgrade announcement, the mirror
 from the gateway and the agent's own post tool each check first. The fix for a
 refused conversation is in the platform: make the Slack channel private and
-unshared, or in Signal turn the group link off and set Add members to Only
-admins.
+unshared; in Signal turn the group link off and set Add members to Only
+admins; in Matrix make the room invite-only and set Invite users to Admin.

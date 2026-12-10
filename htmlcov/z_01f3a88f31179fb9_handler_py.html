@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>Coverage for shmobster/handler.py: 78%</title>
+    <title>Coverage for shmobster/handler.py: 81%</title>
     <link rel="icon" sizes="32x32" href="favicon_32_cb_c827f16f.png">
     <link rel="stylesheet" href="style_cb_4667309f.css" type="text/css">
     <script src="coverage_html_cb_54cfdca1.js" defer></script>
@@ -12,7 +12,7 @@
     <div class="content">
         <h1>
             <span class="text">Coverage for </span><b>shmobster<span class="sep">/</span>handler.py</b>:
-            <span class="pc_cov">78%</span>
+            <span class="pc_cov">81%</span>
         </h1>
         <aside id="help_panel_wrapper">
             <input id="help_panel_state" type="checkbox">
@@ -55,8 +55,8 @@
         </aside>
         <h2>
             <span class="text">225 statements &nbsp;</span>
-            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">176<span class="text"> run</span></button>
-            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">49<span class="text"> missing</span></button>
+            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">182<span class="text"> run</span></button>
+            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">43<span class="text"> missing</span></button>
             <button type="button" class="exc show_exc button_toggle_exc" value="exc" data-shortcut="x" title="Toggle lines excluded">0<span class="text"> excluded</span></button>
         </h2>
         <p class="text">
@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_identity_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-12-10 19:27 +0000
+            created at 2026-12-10 21:07 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -132,12 +132,12 @@
     <p class="pln"><span class="n"><a id="t50" href="#t50">50</a></span><span class="t"><span class="str">    carried a mention (`mentioned`, the ingest removes its own mention markup</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t51" href="#t51">51</a></span><span class="t"><span class="str">    first), and once the names are taken out no letter or digit is left. A</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t52" href="#t52">52</a></span><span class="t"><span class="str">    message with no address at all -- a &quot;?&quot; or a thumbs-up in a DM -- is not one.&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t53" href="#t53">53</a></span><span class="t">    <span class="nam">found</span> <span class="op">=</span> <span class="nam">mentioned</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t54" href="#t54">54</a></span><span class="t">    <span class="key">for</span> <span class="nam">n</span> <span class="key">in</span> <span class="nam">names</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t55" href="#t55">55</a></span><span class="t">        <span class="nam">text</span><span class="op">,</span> <span class="nam">hits</span> <span class="op">=</span> <span class="nam">re</span><span class="op">.</span><span class="nam">subn</span><span class="op">(</span><span class="fst">rf&quot;</span><span class="fst">@?(?&lt;!\w)</span><span class="op">{</span><span class="nam">re</span><span class="op">.</span><span class="nam">escape</span><span class="op">(</span><span class="nam">n</span><span class="op">)</span><span class="op">}</span><span class="fst">(?!\w)</span><span class="fst">&quot;</span><span class="op">,</span> <span class="str">&quot; &quot;</span><span class="op">,</span> <span class="nam">text</span><span class="op">,</span> <span class="nam">flags</span><span class="op">=</span><span class="nam">re</span><span class="op">.</span><span class="nam">IGNORECASE</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t56" href="#t56">56</a></span><span class="t">        <span class="nam">found</span> <span class="op">=</span> <span class="nam">found</span> <span class="key">or</span> <span class="nam">hits</span> <span class="op">&gt;</span> <span class="num">0</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t57" href="#t57">57</a></span><span class="t">    <span class="nam">retval</span> <span class="op">=</span> <span class="nam">found</span> <span class="key">and</span> <span class="key">not</span> <span class="nam">re</span><span class="op">.</span><span class="nam">search</span><span class="op">(</span><span class="str">r&quot;[^\W_]&quot;</span><span class="op">,</span> <span class="nam">text</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t58" href="#t58">58</a></span><span class="t">    <span class="key">return</span> <span class="nam">retval</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t53" href="#t53">53</a></span><span class="t">    <span class="nam">found</span> <span class="op">=</span> <span class="nam">mentioned</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t54" href="#t54">54</a></span><span class="t">    <span class="key">for</span> <span class="nam">n</span> <span class="key">in</span> <span class="nam">names</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t55" href="#t55">55</a></span><span class="t">        <span class="nam">text</span><span class="op">,</span> <span class="nam">hits</span> <span class="op">=</span> <span class="nam">re</span><span class="op">.</span><span class="nam">subn</span><span class="op">(</span><span class="fst">rf&quot;</span><span class="fst">@?(?&lt;!\w)</span><span class="op">{</span><span class="nam">re</span><span class="op">.</span><span class="nam">escape</span><span class="op">(</span><span class="nam">n</span><span class="op">)</span><span class="op">}</span><span class="fst">(?!\w)</span><span class="fst">&quot;</span><span class="op">,</span> <span class="str">&quot; &quot;</span><span class="op">,</span> <span class="nam">text</span><span class="op">,</span> <span class="nam">flags</span><span class="op">=</span><span class="nam">re</span><span class="op">.</span><span class="nam">IGNORECASE</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t56" href="#t56">56</a></span><span class="t">        <span class="nam">found</span> <span class="op">=</span> <span class="nam">found</span> <span class="key">or</span> <span class="nam">hits</span> <span class="op">&gt;</span> <span class="num">0</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t57" href="#t57">57</a></span><span class="t">    <span class="nam">retval</span> <span class="op">=</span> <span class="nam">found</span> <span class="key">and</span> <span class="key">not</span> <span class="nam">re</span><span class="op">.</span><span class="nam">search</span><span class="op">(</span><span class="str">r&quot;[^\W_]&quot;</span><span class="op">,</span> <span class="nam">text</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t58" href="#t58">58</a></span><span class="t">    <span class="key">return</span> <span class="nam">retval</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t59" href="#t59">59</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t60" href="#t60">60</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t61" href="#t61">61</a></span><span class="t"><span class="nam">_NO_INVENTED_RULES</span> <span class="op">=</span> <span class="op">(</span>&nbsp;</span><span class="r"></span></p>
@@ -565,7 +565,7 @@
     <p class="run"><span class="n"><a id="t483" href="#t483">483</a></span><span class="t">                    <span class="nam">ctx</span> <span class="op">=</span> <span class="op">{</span><span class="str">&quot;user_id&quot;</span><span class="op">:</span> <span class="nam">user_id</span><span class="op">,</span> <span class="str">&quot;channel&quot;</span><span class="op">:</span> <span class="nam">channel</span><span class="op">,</span> <span class="str">&quot;thread_ts&quot;</span><span class="op">:</span> <span class="nam">thread_ts</span><span class="op">,</span> <span class="str">&quot;surface&quot;</span><span class="op">:</span> <span class="nam">surface</span><span class="op">}</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t484" href="#t484">484</a></span><span class="t">                    <span class="nam">result</span> <span class="op">=</span> <span class="nam">learning</span><span class="op">.</span><span class="nam">dispatch</span><span class="op">(</span><span class="nam">name</span><span class="op">,</span> <span class="nam">args</span><span class="op">,</span> <span class="nam">ctx</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t485" href="#t485">485</a></span><span class="t">                <span class="key">elif</span> <span class="nam">name</span> <span class="key">in</span> <span class="nam">surface_tools</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t486" href="#t486">486</a></span><span class="t">                    <span class="nam">result</span> <span class="op">=</span> <span class="nam">surface</span><span class="op">.</span><span class="nam">call_tool</span><span class="op">(</span><span class="nam">name</span><span class="op">,</span> <span class="nam">args</span><span class="op">,</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">user_id</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t486" href="#t486">486</a></span><span class="t">                    <span class="nam">result</span> <span class="op">=</span> <span class="nam">surface</span><span class="op">.</span><span class="nam">call_tool</span><span class="op">(</span><span class="nam">name</span><span class="op">,</span> <span class="nam">args</span><span class="op">,</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">user_id</span><span class="op">,</span> <span class="nam">thread_ts</span><span class="op">=</span><span class="nam">thread_ts</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t487" href="#t487">487</a></span><span class="t">                    <span class="key">if</span> <span class="nam">name</span> <span class="op">==</span> <span class="str">&quot;send_image&quot;</span> <span class="key">and</span> <span class="nam">isinstance</span><span class="op">(</span><span class="nam">result</span><span class="op">,</span> <span class="nam">str</span><span class="op">)</span> <span class="key">and</span> <span class="nam">result</span><span class="op">.</span><span class="nam">startswith</span><span class="op">(</span><span class="str">&quot;sent &quot;</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t488" href="#t488">488</a></span><span class="t">                        <span class="nam">sent_image</span><span class="op">.</span><span class="nam">append</span><span class="op">(</span><span class="key">True</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t489" href="#t489">489</a></span><span class="t">                <span class="key">elif</span> <span class="nam">name</span> <span class="key">in</span> <span class="nam">skills</span><span class="op">.</span><span class="nam">NAMES</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
@@ -641,7 +641,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_identity_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.17.5">coverage.py v7.17.5</a>,
-            created at 2026-12-10 19:27 +0000
+            created at 2026-12-10 21:07 +0000
         </p>
     </div>
 </footer>

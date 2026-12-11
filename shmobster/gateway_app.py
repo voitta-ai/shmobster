@@ -29,6 +29,7 @@ way a button click does on Slack. Anything else is a turn, in which the model
 can still call approve_command, under the same trusted-user check."""
 import datetime
 import hashlib
+import io
 import json
 import logging
 import mimetypes
@@ -43,6 +44,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -551,13 +553,14 @@ class GatewaySurface(Surface):
         if _image_root(channel)[0]:
             retval += (" You can send an image you made (PNG, JPEG, GIF or WebP, up to "
                        f"{attachments._MAX_BYTES // (1024 * 1024)} MB, saved inside your working "
-                       "directory) into this conversation with send_image.")
+                       "directory) into this conversation with send_image, and any other "
+                       "file from it (a ZIP, a PDF, a document) with send_file.")
             retval += images.location_line(policy.resolve(channel))
         return retval
 
     def tools(self, channel):
         # draw_panel/compose_strip only where send_image can carry the result (#486).
-        retval = ([SEND_IMAGE, VIEW_IMAGE] + images.tools(policy.resolve(channel))
+        retval = ([SEND_IMAGE, SEND_FILE, VIEW_IMAGE] + images.tools(policy.resolve(channel))
                   if _image_root(channel)[0] else [])
         retval = retval + [READ_HISTORY]
         return retval
@@ -570,6 +573,9 @@ class GatewaySurface(Surface):
         elif name == "send_image":
             retval = send_image(channel, str(args.get("path") or ""), str(args.get("caption") or ""),
                                 thread=thread_ts or _THREAD)
+        elif name == "send_file":
+            retval = send_file(channel, str(args.get("path") or ""), str(args.get("caption") or ""),
+                               thread=thread_ts or _THREAD)
         elif name == "draw_panel":
             retval = images.draw_panel(channel, policy.resolve(channel, user_id), user_id, args,
                                        _image_file, _image_root)
@@ -798,6 +804,35 @@ SEND_IMAGE = {
     },
 }
 
+SEND_FILE = {
+    "type": "function",
+    "function": {
+        "name": "send_file",
+        "description": (
+            "Send any file from your working directory (a ZIP, a PDF, a spreadsheet, a "
+            "document) into this conversation as a file attachment, under its own name. "
+            "Use send_image for an image you want shown as a picture. The file and its "
+            "caption are one message: put what you want to say about it in `caption`, and "
+            "do not follow a successful send with a message confirming it. Up to the same "
+            "size as an attached image. A file holding a credential this agent knows is "
+            "refused, and so is an encrypted archive. An earlier answer in this "
+            "conversation saying you could only send images was written before this tool "
+            "existed. Returns whether it was sent; on 'could not send', say so rather "
+            "than claiming the file went out."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "The file, absolute or relative to your working directory."},
+                "caption": {"type": "string", "description": "Your line about the file, sent with it as one message."},
+            },
+            "required": ["path"],
+        },
+    },
+}
+
+
 _IMAGE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
 _SIPS = "/usr/bin/sips"
 _PNG_KEEP = (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND")
@@ -912,9 +947,10 @@ def _open_under(tree, rel):
     return retval
 
 
-def _image_file(channel, path):
-    """((bytes, mime, filename), None) for an image this conversation may
-    send, or (None, why) when it may not."""
+def _sendable(channel, path):
+    """((bytes, real path), None) for a file this conversation may send: a
+    regular file inside its working directory (or that checkout's worktrees),
+    not excluded, not shmobster's own, within the attachment cap. Else (None, why)."""
     root, why = _image_root(channel)
     if root is None:
         return None, f"this conversation cannot send files: {why}"
@@ -948,6 +984,17 @@ def _image_file(channel, path):
             os.close(fd)
     if len(blob) > attachments._MAX_BYTES:
         return None, f"larger than the {attachments._MAX_BYTES} byte cap"
+    retval = ((blob, real), None)
+    return retval
+
+
+def _image_file(channel, path):
+    """((bytes, mime, filename), None) for an image this conversation may
+    send, or (None, why) when it may not."""
+    got, why = _sendable(channel, path)
+    if got is None:
+        return None, why
+    blob = got[0]
     if not _looks_like_image(blob):
         return None, "not a PNG, JPEG, GIF or WebP image by its content; only images can be sent"
     png, why = _reencode(blob)
@@ -956,6 +1003,39 @@ def _image_file(channel, path):
     # A fixed name: the source's own name is unscrubbed text and would go out too.
     retval = ((png, "image/png", "image.png"), None)
     return retval
+
+
+# A zip's members are read back for the secret check below; past these, the
+# file is refused rather than sent unchecked (a small zip can inflate hugely).
+_ZIP_MAX_MEMBERS = 5000
+_ZIP_MAX_INFLATED = 64 * 1024 * 1024
+
+
+def _holds_secret(blob):
+    """None when `blob` holds none of the credentials this process knows
+    (redact.known_values), else why it may not go out. A caption is scrubbed,
+    but a file's bytes cannot be, so a file holding one is refused. A zip is
+    read member by member, since compression hides the value; any other
+    compressed or encrypted format is not looked inside."""
+    values = [v.encode() for v in redact.known_values()]
+    if any(v in blob for v in values):
+        return "it contains a credential this agent holds"
+    if not zipfile.is_zipfile(io.BytesIO(blob)):
+        return None
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            infos = zf.infolist()
+            if len(infos) > _ZIP_MAX_MEMBERS or sum(i.file_size for i in infos) > _ZIP_MAX_INFLATED:
+                return "the archive is too large to check for credentials"
+            for info in infos:
+                if info.flag_bits & 0x1:
+                    return "the archive is encrypted, so it cannot be checked for credentials"
+                data = zf.read(info)
+                if any(v in data for v in values):
+                    return f"{info.filename} in the archive contains a credential this agent holds"
+    except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError, EOFError) as exc:
+        return f"the archive could not be read to check it ({type(exc).__name__})"
+    return None
 
 
 def _upload(blob, mime, filename):
@@ -1002,6 +1082,43 @@ def send_image(channel, path, caption="", thread=_THREAD):
               + ". The image and its caption are your message. End the turn with an empty "
               "answer unless you have more to say than the caption did; never a reply that "
               "only confirms the send.")
+    return retval
+
+
+def send_file(channel, path, caption="", thread=_THREAD):
+    """The send_file tool: any file from the working directory, as a file
+    attachment under its own (made safe) name. A status line, never raising."""
+    got, why = _sendable(channel, path)
+    if got is None:
+        return f"could not send: {why}"
+    blob, real = got
+    why = _holds_secret(blob)
+    if why:
+        logging.warning("gateway: send_file to %s refused: %s", channel, why)
+        return f"could not send: {why}"
+    filename = redact.scrub(attachments._safe_name(os.path.basename(real)))
+    mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    if _group(channel) is not None and not _may_post(channel):
+        return "could not send: this group is not closed, so nothing is posted to it"
+    try:
+        part = _upload(blob, mime, filename)
+    except urllib.error.HTTPError as exc:
+        logging.warning("gateway: upload to %s refused: %s %s", channel, exc.code, _error_code(exc))
+        return f"could not send: the gateway refused the upload ({exc.code})"
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: upload to %s failed: %s", channel, type(exc).__name__)
+        return f"could not send: the upload failed ({type(exc).__name__})"
+    outcome = send(channel, redact.scrub(caption or ""), files=[part], thread=thread)
+    if outcome != "ok":
+        why = {"withheld": "this group is not closed, so nothing is posted to it",
+               "rejected": "the gateway refused the message",
+               "retry": ("the gateway did not confirm the message, so it may or may not have "
+                         "arrived; ask before sending it again")}
+        return f"could not send: {why.get(outcome, outcome)}"
+    retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation as a file. "
+              "The file and its caption are your message. End the turn with an empty answer "
+              "unless you have more to say than the caption did; never a reply that only "
+              "confirms the send.")
     return retval
 
 

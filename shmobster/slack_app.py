@@ -97,6 +97,31 @@ def _earlier_images(msgs, cur_ts):
     return retval
 
 
+def _earlier_files(msgs, cur_ts, save_under, no_save):
+    """Text parts with the saved paths of the files that earlier mentions of
+    this agent in the thread carried (#580), newest first. Only mentions: a file
+    in a message that addressed nobody stays unsaved. Best-effort, like
+    _earlier_images."""
+    if not msgs or not config.BOT_USER_ID:
+        return []
+    # As in _earlier_images: in a thread longer than the first page this
+    # message is not in it, and the page is not what came before it.
+    if not any(m.get("ts") == cur_ts for m in msgs):
+        return []
+    try:
+        tag = f"<@{config.BOT_USER_ID}>"
+        entries = []
+        for m in reversed([m for m in msgs if m.get("ts") != cur_ts]):
+            if tag in (m.get("text") or ""):
+                for f in m.get("files") or []:
+                    entries.append((f, f"sent by {identity.speaker(m)} earlier in this thread"))
+        retval = attachments.earlier_saved(entries, save_under, no_save) if entries else []
+    except Exception:  # noqa: BLE001 -- extra context; losing it must not cost the turn
+        logging.warning("slack: could not save earlier files (message %s)", cur_ts, exc_info=True)
+        retval = []
+    return retval
+
+
 # (channel, thread_ts) -> the file refs of the mention that started the task in
 # that thread (#362). Refs only, never bytes: a resume re-fetches them through
 # attachments.to_parts, so the type and size caps and the Slack-only download
@@ -794,6 +819,9 @@ def _turn(event, say, client, logger):
     save_under, no_save = attachments.save_root(channel)
     parts, notes = attachments.to_parts(
         event.get("files"), save_under=save_under, no_save=no_save)
+    # Files earlier mentions in this thread carried are saved too, and their
+    # paths given (#580): "add the file I sent above" needs no new upload.
+    parts += _earlier_files(msgs, event.get("ts"), save_under, no_save)
     text = event.get("text", "")
     # Only <@...> mentions and the agent's name, nothing attached: it asks
     # nothing, and gets the same note as on the gateway (#453). Not in a thread

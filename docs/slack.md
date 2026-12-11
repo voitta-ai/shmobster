@@ -134,8 +134,14 @@ unlabelled binary), or a saved-only file with nowhere to save it, comes back as
 a one-line note in the reply saying what was skipped and why -- the agent never
 silently answers as though the message were text-only.
 
-Only files on the *mentioning* message are read. Attachments earlier in the
-thread are not, because every reply in that thread would re-download them.
+Only files on the *mentioning* message are read. Earlier in the thread, images
+from the last few messages are shown again (#568), and the files that earlier
+*mentions* of the agent carried are saved and their paths given, without being
+shown (#580): "commit the file I sent above" needs no new upload, even when the
+file arrived while its type was refused or its turn failed. A file already
+saved is not downloaded again, at most 10 are handled per turn, and a file in a
+message that mentioned nobody stays unsaved. A forwarded message or a link to
+one carries no file, so it does not count.
 
 Each file that passes those caps is also saved, byte-identical, under the
 channel's working directory at `.attachments/<file id>/<name>` (files 0600,

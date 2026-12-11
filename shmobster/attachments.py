@@ -21,6 +21,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -191,6 +192,73 @@ def earlier_parts(entries, source=None):
         used += len(blob)
         parts.append({"type": "text", "text": EARLIER_IMAGE.format(name=name, label=label)})
         parts.append(_part(name, sniffed, blob))
+    return parts
+
+
+# Files earlier mentions in the thread carried, saved for this turn (#580).
+_EARLIER_SAVE_MAX = 10
+
+
+def _saved_size(cwd, sub, name):
+    """The size of <cwd>/.attachments/<sub>/<name> if it is already a regular
+    file there, else None. No symlink is followed, as in _save: the channel
+    can write its own cwd."""
+    fds = []
+    try:
+        fds.append(os.open(cwd, os.O_RDONLY | os.O_DIRECTORY))
+        for d in (SAVE_DIR, sub):
+            fds.append(os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        st = os.stat(name, dir_fd=fds[-1], follow_symlinks=False)
+        retval = st.st_size if stat.S_ISREG(st.st_mode) else None
+    except OSError:
+        retval = None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return retval
+
+
+def earlier_saved(entries, save_under, no_save=None, source=None):
+    """Text parts giving the saved path of each file in `entries` (newest first,
+    as (file, label)): files that earlier mentions of the agent in this thread
+    carried (#580). Without this a file that arrived while its type was refused,
+    or on a mention whose turn failed, could only be reached by uploading it
+    again: a new mention carries no file, and the agent cannot download one.
+
+    Saved, never shown: the same type and size caps and the same save as
+    to_parts, but no content part (images have their own lookback, #568). A
+    file already saved is not fetched again. Best-effort: one that cannot be
+    fetched or saved is left out, since the history already says it was sent."""
+    source = source or slack_source
+    if no_save or not save_under:
+        return []
+    parts = []
+    for f, label in list(entries or ())[:_EARLIER_SAVE_MAX]:
+        got = source(f)
+        if isinstance(got, str):
+            continue
+        name, mime, sub, fetch = got
+        if not (mime.startswith(("image/", "text/")) or _saved_only(mime)):
+            continue
+        safe = _safe_name(name)
+        rel = os.path.join(SAVE_DIR, sub, safe)
+        size = _saved_size(save_under, sub, safe)
+        if size is None:
+            try:
+                blob = fetch()
+                if len(blob) > _MAX_BYTES:
+                    continue
+                rel = _save(save_under, sub, safe, blob)
+            except (urllib.error.URLError, ValueError, OSError) as exc:
+                logging.info("could not save earlier file %s: %s", name, exc)
+                continue
+            size = len(blob)
+        parts.append({"type": "text", "text": (
+            f"[earlier file {name} ({mime or 'unknown type'}), {label}: saved "
+            f"byte-identical at {rel}, relative to the working directory ({size} "
+            f"bytes). It is not attached to the message you are answering and is not "
+            f"shown to you. Work from that path when the message asks about it; copy "
+            f"it before editing.]")})
     return parts
 
 

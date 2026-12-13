@@ -67,11 +67,43 @@ Every bot scope the loop actually uses, all granted by
 | `channels:history` | read thread / channel context in public channels |
 | `groups:history` | the same, in private channels |
 | `im:history`, `mpim:history` | the same, in DMs and group DMs |
-| `message.im` event | receive direct messages, which are answered without a mention (#23) |
+| `message.im` event | receive direct messages, which are answered without a mention (#23); **not** in the manifest, see [Direct messages are off](#direct-messages-are-off-with-this-manifest) |
 | `reactions:write` | the `:eyes:` "on it" ack, and the end-of-turn mark that replaces it (#475) |
 | `files:read` | download image and text attachments on a mention (#68) |
 | `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes; and read whether a channel is private before serving it (`conversations.info`, #524) |
 | `mpim:read` | the same privacy read for a group DM; without it a group DM is refused |
+
+### Direct messages are off with this manifest
+
+The manifest grants `im:history`, but it does not turn direct messages on. It has
+no `app_home` section, so the app's **Messages tab is off**, and it subscribes
+only to `app_mention`, not `message.im`. Two things follow:
+
+- Nobody can write to the bot's DM. Slack shows it as read-only, and an app that
+  tries to post there gets `restricted_action_read_only_channel`. An agent
+  using a Slack connector hits the same error.
+- The bot never hears a DM, so the "answered without a mention" behaviour in the
+  table above does not apply.
+
+That is a fine setup for a deployment that works only in channels: DMs would
+fall back to `default_policy`, not to a channel's policy, and nobody else would
+see them. To turn DMs on, add this to the manifest (or the same settings in the
+app) and **reinstall**:
+
+```yaml
+features:
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+settings:
+  event_subscriptions:
+    bot_events:
+      - app_mention
+      - message.im
+```
+
+Then give the DM channel (`D...`) a policy, or accept `default_policy`.
 
 One the manifest deliberately leaves out:
 

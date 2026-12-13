@@ -839,6 +839,21 @@ def _turn(event, say, client, logger):
     # changed the reply's shape when a voice listener posted as a bot. A bot is
     # not an audience: it gets what a webhook post (no user) gets.
     asker = None if event.get("bot_id") else event.get("user")
+    # An app posting with a person's token (a Claude session through the
+    # claude.ai Slack connector) is that person's agent, not the person. With
+    # their id as the asker, a typed "approve <id>" would approve the card the
+    # same agent asked for, and nobody could tell. So the turn has no asker:
+    # it can ask for anything an untrusted message can, and nothing that needs
+    # a trusted user. The person's own click on a card still works, because a
+    # button press comes from a human in a Slack client.
+    if identity.posted_by_app(event):
+        logging.info("slack: message in %s was posted by app %s with user %s's token; served with no asker",
+                     channel, event.get("app_id"), event.get("user"))
+        text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
+                f"{event.get('user')}'s token: it is their agent talking, not them typing, so it counts "
+                "as no asker and cannot approve, deny, grant or use anything that needs a trusted "
+                "user]\n" + text)
+        asker = None
     failed = False
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,

@@ -243,6 +243,14 @@ a DM resolves to (`D...`) takes a policy like any other, and one that is absent
 falls back to `default_policy`; a deployment that wants DMs narrower than its
 default says so there.
 
+DMs need two things the shipped manifest does not turn on: `message.im` under
+`bot_events`, and `features.app_home` with `messages_tab_enabled: true` and
+`messages_tab_read_only_enabled: false` (then reinstall). Without them the app's
+Messages tab is read-only, and a post there fails with
+`restricted_action_read_only_channel`. They are off by default on purpose: a DM
+has one human in it and nobody else watching, so the channel thread stays the
+place for work others should see.
+
 What that feels like in practice:
 
 - **Read-only work just happens.** No confirmation step for a `git log`, and no
@@ -771,7 +779,13 @@ machine's channel layout is versioned separately from the token/key config:
     state file, so they survive a restart, and are keyed by session name: keep
     names stable (for example `<workspace>:<tab>`), and know that a session can
     rename itself. Once granted, anyone in the channel can have the agent
-    `message_claude_session`. The session's reply arrives later in the same
+    `message_claude_session`. Each message to a session starts with a line
+    shmobster writes from the turn's asker, not from the model: the channel,
+    and whether the person who asked is a trusted user there, is not, or is
+    no human at all (a reply turn, a bot, an app posting as a person). The
+    receiving session acts with the operator's permissions, so it should treat
+    anything not from a trusted user as a request from someone else. The
+    session's reply arrives later in the same
     thread as a new turn with no asker, so it can never satisfy a trusted-user
     check; five reply turns in a row without a human message in between stop
     the exchange.
@@ -1308,6 +1322,19 @@ command containing a newline cannot forge a line in the record it appears in.
 Requests are in-memory and channel-scoped: a restart clears them (re-ask rather
 than run a stale approval), and an approval in one channel cannot release a
 command parked in another.
+
+**An agent posting as a person is not that person.** A Claude session (or any
+other app) that posts through a person's own Slack token -- the claude.ai Slack
+connector does this -- writes messages whose `user` is that person. Slack marks
+them anyway: such a message carries `app_id` and no `bot_id`, where a message
+typed in a Slack client carries neither (it has a `client_msg_id`). shmobster
+serves one as a turn with no asker, says so at the top of the turn, and labels
+it `via app <name>` in thread history. So a typed `approve <id>` or `deny <id>`
+from it is refused like any untrusted user's, and the agent that asked for a
+command cannot also approve it. The person's own click on the card works as
+before: a connector cannot press a button. The one sender this cannot see is a
+script driving the Slack web client's own session token, which Slack records as
+the client typing.
 
 The in-flight hold is ownership, not a flag (#105): the moment any surface --
 a button click or a typed `approve <id>` -- takes a request, it leaves the

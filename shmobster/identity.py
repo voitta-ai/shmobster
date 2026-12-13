@@ -29,9 +29,33 @@ def _agent_name(m):
     return retval
 
 
+def posted_by_app(m):
+    """True when an app posted this message with a person's own token.
+
+    Slack puts the person in `user`, so it reads like their typing. What gives
+    it away is `app_id` with no `bot_id`: a bot's post carries both, and a
+    message a person typed in a Slack client carries neither (it has a
+    `client_msg_id` instead). Observed on messages a Claude session posted
+    through the claude.ai Slack connector, which also carry `mcp_app`.
+
+    Such a message is that person's agent talking, not that person, so it must
+    not count as them for anything a trusted user may do. A script driving the
+    web client's own session token is the one sender this cannot see: Slack
+    records it as the client typing."""
+    retval = bool(m.get("app_id")) and not m.get("bot_id")
+    return retval
+
+
+def app_name(m):
+    """The app a person's message was posted through, for labels."""
+    retval = (m.get("mcp_app") or {}).get("name") or m.get("app_id") or "an app"
+    return retval
+
+
 def speaker(m):
     """A short speaker label for one Slack message from THIS instance's point of
-    view: '<label> (me)', '<name> (another agent)', or 'user <id>'."""
+    view: '<label> (me)', '<name> (another agent)', 'user <id>', or 'user <id>
+    via app <name>' for a message an app posted with that user's token."""
     uid = m.get("user")
     if config.BOT_USER_ID and uid == config.BOT_USER_ID:
         if MIRRORED in (m.get("text") or ""):
@@ -43,6 +67,9 @@ def speaker(m):
     if m.get("bot_id"):
         name = _agent_name(m)
         retval = f"{name} (another agent)" if name else f"another agent ({uid or m.get('bot_id')})"
+        return retval
+    if posted_by_app(m):
+        retval = f"user {uid} via app {app_name(m)} (an agent posting as them, not their typing)"
         return retval
     retval = f"user {uid}" if uid else "user"
     return retval

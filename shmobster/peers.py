@@ -110,8 +110,14 @@ def sessions():
         name, sock = rec.get("name"), rec.get("messagingSocketPath")
         if not name or not sock or rec.get("peerProtocol") != _PROTOCOL or not _alive(rec.get("pid")):
             continue
+        # The registry records no parent for a session (#588): every record on
+        # a CLI host reads kind=interactive, entrypoint=cli. The one hint is a
+        # generated name. A person names the sessions they work in; a session
+        # another Claude session started, a worker, usually keeps the name it
+        # was generated with. A hint, so it labels and refuses nothing.
         retval.append({"name": name, "status": rec.get("status") or "unknown",
-                       "cwd": rec.get("cwd") or "", "socket": sock})
+                       "cwd": rec.get("cwd") or "", "socket": sock,
+                       "auto_named": rec.get("nameSource") == "auto"})
     retval.sort(key=lambda r: r["name"])
     return retval
 
@@ -161,7 +167,12 @@ def listing(channel):
     granted = set(grants(channel))
     live = sessions()
     lines = [f"- {s['name']} ({s['status']}, {s['cwd']}): "
-             + ("granted" if s["name"] in granted else "not granted") for s in live]
+             + ("granted" if s["name"] in granted else "not granted")
+             + (" -- possibly started by another Claude session (its name was generated, not given "
+                "by a person). If it is a worker, message the session that started it instead: "
+                "the parent may be waiting on its result, and a worker's task changes through "
+                "its parent" if s["auto_named"] else "")
+             for s in live]
     gone = sorted(granted - {s["name"] for s in live})
     lines += [f"- {n}: granted, not running" for n in gone]
     retval = "\n".join(lines) if lines else "no Claude sessions are running on this host"

@@ -778,7 +778,12 @@ machine's channel layout is versioned separately from the token/key config:
     (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the
     state file, so they survive a restart, and are keyed by session name: keep
     names stable (for example `<workspace>:<tab>`), and know that a session can
-    rename itself. Once granted, anyone in the channel can have the agent
+    rename itself. The listing marks a session whose name was generated
+    rather than given by a person as possibly started by another Claude
+    session (#588): if it is a worker, message the session that started it,
+    since a worker's task changes through its parent. The session registry
+    records no parent, so this is a hint and refuses nothing.
+    Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,
     and whether the person who asked is a trusted user there, is not, or is

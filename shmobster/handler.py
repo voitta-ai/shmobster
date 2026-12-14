@@ -236,19 +236,19 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None):
+           resumed_by=None, earlier_images=None, via_app=False):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
         retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                         earlier_images)
+                         earlier_images, via_app)
     finally:
         spend.end()
     return retval
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None):
+            earlier_images=None, via_app=False):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -482,7 +482,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 elif name in peers.NAMES and policy.get("claude_sessions"):
                     result = peers.dispatch(name, args, {
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
-                        "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster"})
+                        "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
+                        "via_app": via_app})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

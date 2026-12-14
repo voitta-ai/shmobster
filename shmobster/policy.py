@@ -29,6 +29,18 @@ def resolve(channel, user_id=None):
     return retval
 
 
+def agents_as_users(channel):
+    """Whether this channel itself sets `agents_as_users` to true (#598).
+
+    Read from the channel's own entry (after a `link`), never from
+    default_policy: a default would widen every channel without a policy of
+    its own, and the boot warning lists only channels that set it. Only the
+    boolean true counts, so a malformed value leaves it off."""
+    channel = linked(channel) or channel
+    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("agents_as_users") is True
+    return retval
+
+
 USER_DEFAULT = "*"
 
 

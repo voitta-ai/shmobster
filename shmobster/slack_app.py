@@ -851,7 +851,7 @@ def _turn(event, say, client, logger):
     # the person, trust included. The turn and anything sent to a session still
     # say it was an app, so the record never reads as the person's typing.
     via_app = identity.posted_by_app(event)
-    if via_app and policy_mod.resolve(channel).get("agents_as_users"):
+    if via_app and policy_mod.agents_as_users(channel):
         logging.info("slack: message in %s was posted by app %s with user %s's token; served as that user "
                      "(agents_as_users)", channel, event.get("app_id"), event.get("user"))
         text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
@@ -1196,7 +1196,7 @@ def main():
 
     gateway_app.start(slack_post=_mirror_post)
     # Replies from Claude sessions (#542), only when some channel may send.
-    _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users"))
+    _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
     if _as_users:
         logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
                         "person, typed approvals included (#598)", _as_users)

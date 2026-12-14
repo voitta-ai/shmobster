@@ -277,11 +277,10 @@ def rules(channel, agent):
     does. Each install builds it from its own policy file; the version says
     which install's rules these are."""
     from . import build, config, policy as policy_mod
-    pol = policy_mod.resolve(channel)
     approvers = sorted(config.trusted_in(channel))
     typed = ("accepted from a message an app posts with a trusted user's token: this channel sets "
              "agents_as_users, so that message counts as the token's owner"
-             if pol.get("agents_as_users") else
+             if policy_mod.agents_as_users(channel) else
              "refused from a message an app posts with a person's token (such a message counts as no "
              "asker); approvals are a trusted human's, by the card's button or their own typing")
     retval = (f"[rules for working with the {agent} agent in channel {channel}, from its policy now, "
@@ -473,5 +472,8 @@ def dispatch(name, args, ctx):
     agent = ctx.get("agent_name") or "shmobster"
     header = f"[via channel {channel} of the {agent} agent, shmobster {build()}; asked by {who}]\n"
     retval = send(channel, ctx.get("thread_ts"), target, header + (args.get("text") or "") + "\n\n" + rules(channel, agent),
-                  ctx.get("agent_name") or "shmobster", from_human=bool(user_id))
+                  ctx.get("agent_name") or "shmobster",
+                  # An app posting as a person is not a human in the loop, even
+                  # under agents_as_users: it must not reset the hop limit.
+                  from_human=bool(user_id) and not ctx.get("via_app"))
     return retval

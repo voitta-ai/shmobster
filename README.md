@@ -291,7 +291,13 @@ One instance per machine (each its own Slack app + config):
    Then `chmod 600 shmobster-config.json`. For per-channel policy,
    `cp examples/shmobster-policies-example.json shmobster-policies.json` and fill.
 5. `.venv/bin/python selfcheck.py` (offline sanity).
-6. Run under launchd (see below).
+6. Run under launchd (see below), after `deploy/service.sh secrets` has given
+   launchd every `${VAR}` the two config files reference.
+
+On a machine other than the maintainer's, read
+[the hand steps the first such install needed](docs/NEW-MACHINE.md#steps-a-first-install-on-someone-elses-machine-needed-by-hand)
+first: subscription rungs and the daily cap, the `images` key, the agent's own
+clone, GitHub access, Claude-session grants, and DMs.
 
 ### Create the Slack app
 
@@ -2043,7 +2049,7 @@ Point at one or more catalogs:
     "skills": {
       "paths": [
         "~/path/to/skillz-private/skills",
-        "~/g/git.voitta/skillz/skills"
+        "~/path/to/skillz/skills"
       ]
     }
 

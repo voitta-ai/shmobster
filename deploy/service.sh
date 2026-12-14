@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Manage the Shmobster launchd service (macOS).
-# Usage: deploy/service.sh {install|update|restart|status|logs|uninstall}
+# Usage: deploy/service.sh {install|update|restart|status|logs|secrets|uninstall}
 #
 # First time:
 #   cp deploy/ai.shmobster.plist.sample deploy/ai.shmobster.plist
@@ -13,6 +13,10 @@
 # restart  -- restart the service (use after `git pull` to load new code).
 # status   -- pid / state.
 # logs     -- tail the error log.
+# secrets  -- ask, with hidden input, for every ${VAR} the two config files
+#             reference that launchd does not have yet, and give it to launchd
+#             (launchctl setenv). Values are never echoed. Lasts until logout
+#             or reboot: see docs/NEW-MACHINE.md for making it permanent.
 # uninstall-- stop and remove.
 set -euo pipefail
 
@@ -91,13 +95,40 @@ case "${1:-}" in
   logs)
     tail -n 50 -f "$REPO/logs/shmobster.err.log"
     ;;
+  secrets)
+    # The names come from the configs themselves, so this asks for exactly
+    # what startup will look for. launchctl getenv exits 0 for an unset name,
+    # so presence is the length of its output, not its exit code.
+    _names=$(cat "$REPO/shmobster-config.json" "$REPO/shmobster-policies.json" 2>/dev/null \
+      | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' | tr -d '${}' | sort -u)
+    [ -n "$_names" ] || { echo "no \${VAR} references found in $REPO/shmobster-config.json or shmobster-policies.json"; exit 1; }
+    _set=0
+    for _n in $_names; do
+      if [ -n "$(launchctl getenv "$_n")" ]; then
+        echo "$_n: already set for launchd"
+        continue
+      fi
+      printf '%s (input hidden, empty to skip): ' "$_n"
+      IFS= read -rs _v </dev/tty || _v=""
+      echo
+      if [ -z "$_v" ]; then
+        echo "$_n: skipped -- startup stops while it is unset, unless you remove what references it"
+        continue
+      fi
+      launchctl setenv "$_n" "$_v"
+      echo "$_n: set (${#_v} characters)"
+      _set=$((_set + 1))
+      _v=""
+    done
+    [ "$_set" -gt 0 ] && echo "now run: $0 restart"
+    ;;
   uninstall)
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
     rm -f "$DST"
     echo "uninstalled $LABEL"
     ;;
   *)
-    echo "usage: $0 {install|update|restart|status|logs|uninstall}"
+    echo "usage: $0 {install|update|restart|status|logs|secrets|uninstall}"
     exit 1
     ;;
 esac

@@ -60,6 +60,9 @@ import uuid
 from . import redact, state
 
 _SESSIONS = os.path.expanduser("~/.claude/sessions")
+_PROJECTS = os.path.expanduser("~/.claude/projects")
+_COMPACT = b'"subtype":"compact_boundary"'
+_TAIL = 4 * 1024 * 1024        # the last assistant turn is near the end; 4 MiB is many turns
 SOCK_DIR = os.path.expanduser("~/.shmobster/peers")   # every reply socket lives here
 # Claude Code's own socket directories: the default and its per-user fallback.
 # The sandbox denies channels both, and the realpath of each (`/tmp` is
@@ -94,6 +97,85 @@ def _alive(pid):
     return True
 
 
+def _transcript(rec):
+    """Where Claude Code keeps this session's transcript: under the projects
+    directory, in a folder named for the cwd with every '/' and '.' made '-',
+    as <sessionId>.jsonl. Not a published layout (#600)."""
+    sid, cwd = rec.get("sessionId"), rec.get("cwd")
+    if not sid or not cwd or "/" in sid:
+        return None
+    retval = os.path.join(_PROJECTS, re.sub(r"[/.]", "-", cwd), sid + ".jsonl")
+    return retval
+
+
+def health(rec, now=None):
+    """Counts about a session, read from its registry record and transcript,
+    never the transcript's text (#600): context tokens in use (the last
+    assistant turn's input, cache-read and cache-creation tokens), compactions
+    so far, age, and time since its last activity. A figure that cannot be read
+    is None, which the listing shows as unknown, never as 0."""
+    now = time.time() if now is None else now
+    out = {"context_tokens": None, "compactions": None, "age_s": None, "idle_s": None}
+    if isinstance(rec.get("startedAt"), (int, float)):
+        out["age_s"] = max(0, now - rec["startedAt"] / 1000)
+    if isinstance(rec.get("updatedAt"), (int, float)):
+        out["idle_s"] = max(0, now - rec["updatedAt"] / 1000)
+    path = _transcript(rec)
+    if not path:
+        return out
+    try:
+        with open(path, "rb") as f:
+            count, carry = 0, b""
+            while True:
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                buf = carry + chunk
+                count += buf.count(_COMPACT)
+                # keep a pattern's worth minus one, so a match split across two
+                # reads is counted once and a whole match is never counted twice
+                carry = buf[-(len(_COMPACT) - 1):]
+            out["compactions"] = count
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - _TAIL))
+            tail = f.read().splitlines()
+    except OSError:
+        return out
+    for line in reversed(tail):
+        if b'"usage"' not in line:
+            continue
+        try:
+            usage = (json.loads(line).get("message") or {}).get("usage") or {}
+        except ValueError:
+            continue
+        keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        if any(isinstance(usage.get(k), int) for k in keys):
+            out["context_tokens"] = sum(usage.get(k) or 0 for k in keys)
+            break
+    return out
+
+
+def _span(sec):
+    if sec is None:
+        return "unknown"
+    sec = int(sec)
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if sec >= size:
+            return f"{sec // size}{unit}"
+    return f"{sec}s"
+
+
+def _health_text(h, auto_named):
+    ctx = "unknown" if h["context_tokens"] is None else f"{h['context_tokens'] // 1000}k tokens"
+    comp = "unknown" if h["compactions"] is None else str(h["compactions"])
+    who = ("possibly another Claude session (its name was generated)" if auto_named
+           else "a person (it was named by one)")
+    retval = (f"context {ctx}, compactions {comp}, up {_span(h['age_s'])}, "
+              + ("last active unknown" if h["idle_s"] is None else f"last active {_span(h['idle_s'])} ago")
+              + f", started by {who}")
+    return retval
+
+
 def sessions():
     """Live sessions that speak the protocol, as dicts: name, status, cwd,
     socket. Sorted by name; unnamed sessions are left out, since nothing can
@@ -117,7 +199,7 @@ def sessions():
         # was generated with. A hint, so it labels and refuses nothing.
         retval.append({"name": name, "status": rec.get("status") or "unknown",
                        "cwd": rec.get("cwd") or "", "socket": sock,
-                       "auto_named": rec.get("nameSource") == "auto"})
+                       "auto_named": rec.get("nameSource") == "auto", "record": rec})
     retval.sort(key=lambda r: r["name"])
     return retval
 
@@ -168,6 +250,7 @@ def listing(channel):
     live = sessions()
     lines = [f"- {s['name']} ({s['status']}, {s['cwd']}): "
              + ("granted" if s["name"] in granted else "not granted")
+             + "; " + _health_text(health(s["record"]), s["auto_named"])
              + (" -- possibly started by another Claude session (its name was generated, not given "
                 "by a person). If it is a worker, message the session that started it instead: "
                 "the parent may be waiting on its result, and a worker's task changes through "

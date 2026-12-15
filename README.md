@@ -783,6 +783,15 @@ machine's channel layout is versioned separately from the token/key config:
     session (#588): if it is a worker, message the session that started it,
     since a worker's task changes through its parent. The session registry
     records no parent, so this is a hint and refuses nothing.
+    Each line also shows the session's health (#600): context tokens in use
+    (the last assistant turn's input, cache-read and cache-creation tokens),
+    compactions so far, how long it has been up, when it was last active, and
+    whether a person or possibly another Claude session started it. They come
+    from the session's registry record (`startedAt`, `updatedAt`) and its
+    transcript under `~/.claude/projects/<cwd with / and . as ->/<sessionId>.jsonl`
+    (`message.usage`, `"subtype":"compact_boundary"`), counted and never
+    read as text. A figure that cannot be read shows as unknown, never 0.
+    None of these is a published Claude Code format.
     Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,

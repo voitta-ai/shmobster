@@ -784,7 +784,14 @@ machine's channel layout is versioned separately from the token/key config:
     and whether the person who asked is a trusted user there, is not, or is
     no human at all (a reply turn, a bot, an app posting as a person). The
     receiving session acts with the operator's permissions, so it should treat
-    anything not from a trusted user as a request from someone else. The
+    anything not from a trusted user as a request from someone else. The line
+    carries the shmobster version, and a message an app posted as a person
+    under `agents_as_users` reads `asked by <user> via an app
+    (agents_as_users)`. Each message ends with a short rules block built from
+    the channel's policy at send time (#599): how to reach the agent, whether
+    a typed approve or deny from the session is refused or accepted, and who
+    the approvers are. Nobody has to post those rules to a session by hand,
+    and they change when the policy does. The
     session's reply arrives later in the same
     thread as a new turn with no asker, so it can never satisfy a trusted-user
     check; five reply turns in a row without a human message in between stop
@@ -802,6 +809,18 @@ machine's channel layout is versioned separately from the token/key config:
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a
     restart: a reply that arrives after one is dropped and logged.
+
+  - `agents_as_users` -- `true` makes a message an app posts with a person's
+    own Slack token (a Claude session through the claude.ai connector) count
+    as that person in this channel, with their trust, typed approvals
+    included (#598). Off, the default, such a message has no asker and cannot
+    approve (see "An agent posting as a person is not that person" under
+    Approving mutating commands). **A deliberate widening for a controlled
+    deployment**, where the operator writes the policy and knows whose agents
+    post in the channel: the agent that asked for a command can then approve
+    it in that person's name. The turn, thread history and every message to a
+    Claude session still say the message came through an app. Policy-file
+    only, and every boot logs which channels have it.
 
   - `show_usage` -- `true` ends every answer in this channel with one line
     naming the model(s) that answered and what the turn spent, e.g.
@@ -1335,6 +1354,10 @@ command cannot also approve it. The person's own click on the card works as
 before: a connector cannot press a button. The one sender this cannot see is a
 script driving the Slack web client's own session token, which Slack records as
 the client typing.
+A channel can choose the opposite with `agents_as_users` (#598): there such a
+message counts as the token's owner, typed approvals included. That is for a
+controlled deployment where the operator knows whose agents post in the
+channel; the default stays off.
 
 The in-flight hold is ownership, not a flag (#105): the moment any surface --
 a button click or a typed `approve <id>` -- takes a request, it leaves the

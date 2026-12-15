@@ -846,7 +846,18 @@ def _turn(event, say, client, logger):
     # it can ask for anything an untrusted message can, and nothing that needs
     # a trusted user. The person's own click on a card still works, because a
     # button press comes from a human in a Slack client.
-    if identity.posted_by_app(event):
+    # A channel whose policy sets `agents_as_users` (#598) has chosen the
+    # opposite for a controlled deployment: there the person's agent acts as
+    # the person, trust included. The turn and anything sent to a session still
+    # say it was an app, so the record never reads as the person's typing.
+    via_app = identity.posted_by_app(event)
+    if via_app and policy_mod.agents_as_users(channel):
+        logging.info("slack: message in %s was posted by app %s with user %s's token; served as that user "
+                     "(agents_as_users)", channel, event.get("app_id"), event.get("user"))
+        text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
+                f"{event.get('user')}'s token: it is their agent, and this channel's policy sets "
+                "agents_as_users, so it counts as them, with their trust]\n" + text)
+    elif via_app:
         logging.info("slack: message in %s was posted by app %s with user %s's token; served with no asker",
                      channel, event.get("app_id"), event.get("user"))
         text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
@@ -858,7 +869,7 @@ def _turn(event, say, client, logger):
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client), attachments=parts,
-                               earlier_images=_earlier_images(msgs, event.get("ts")))
+                               earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app)
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is
@@ -1185,6 +1196,10 @@ def main():
 
     gateway_app.start(slack_post=_mirror_post)
     # Replies from Claude sessions (#542), only when some channel may send.
+    _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
+    if _as_users:
+        logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
+                        "person, typed approvals included (#598)", _as_users)
     _peer_channels = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("claude_sessions"))
     if _peer_channels:
         peers.start(_peer_reply)

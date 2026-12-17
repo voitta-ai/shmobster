@@ -125,34 +125,58 @@ def health(rec, now=None):
         return out
     try:
         with open(path, "rb") as f:
-            count, carry = 0, b""
-            while True:
-                chunk = f.read(1024 * 1024)
-                if not chunk:
-                    break
-                buf = carry + chunk
-                count += buf.count(_COMPACT)
-                # keep a pattern's worth minus one, so a match split across two
-                # reads is counted once and a whole match is never counted twice
-                carry = buf[-(len(_COMPACT) - 1):]
-            out["compactions"] = count
+            out["compactions"] = _compactions(path, f)
             size = f.seek(0, os.SEEK_END)
             f.seek(max(0, size - _TAIL))
             tail = f.read().splitlines()
     except OSError:
         return out
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
     for line in reversed(tail):
         if b'"usage"' not in line:
             continue
+        # Valid JSON of another shape is skipped like broken JSON: one odd
+        # record must not take the whole listing down.
         try:
-            usage = (json.loads(line).get("message") or {}).get("usage") or {}
+            rec_ = json.loads(line)
         except ValueError:
             continue
-        keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
-        if any(isinstance(usage.get(k), int) for k in keys):
-            out["context_tokens"] = sum(usage.get(k) or 0 for k in keys)
+        msg = rec_.get("message") if isinstance(rec_, dict) else None
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        vals = [usage.get(k) for k in keys]
+        if all(v is None or (isinstance(v, int) and not isinstance(v, bool)) for v in vals) \
+                and any(v is not None for v in vals):
+            out["context_tokens"] = sum(v or 0 for v in vals)
             break
     return out
+
+
+# path -> (bytes counted, compactions in them, trailing bytes kept), so a
+# listing reads only what was appended since the last one. A transcript only
+# grows; a smaller file than recorded is a new file and is counted afresh.
+_COUNTED = {}
+
+
+def _compactions(path, f):
+    done, count, carry = _COUNTED.get(path, (0, 0, b""))
+    size = f.seek(0, os.SEEK_END)
+    if size < done:
+        done, count, carry = 0, 0, b""
+    f.seek(done)
+    while True:
+        chunk = f.read(1024 * 1024)
+        if not chunk:
+            break
+        buf = carry + chunk
+        count += buf.count(_COMPACT)
+        # keep a pattern's worth minus one, so a match split across two reads
+        # is counted once and a whole match is never counted twice
+        carry = buf[-(len(_COMPACT) - 1):]
+        done += len(chunk)
+    _COUNTED[path] = (done, count, carry)
+    return count
 
 
 def _span(sec):

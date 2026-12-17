@@ -243,9 +243,8 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     rpath = _reply_path(channel, thread_ts)
     key = (sock, rpath)
     with _LOCK:
-        cur = _PENDING.get(key)
-        if cur and now - cur["at"] >= _WINDOW:
-            cur = None
+        prev = _PENDING.get(key)
+        cur = prev if prev and now - prev["at"] < _WINDOW else None
         hops = 0 if from_human or not cur else cur["hops"] + 1
         if hops > MAX_HOPS:
             return (f"REFUSED: {MAX_HOPS} replies from '{name}' have already started turns here without "
@@ -255,7 +254,8 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
         except OSError as exc:
             logging.warning("peers: could not open a reply socket: %s", exc)
             return f"FAILED: could not open a socket for the reply ({exc.__class__.__name__})"
-        _PENDING[key] = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
+        mine = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
+        _PENDING[key] = mine
     msg_id = str(uuid.uuid4())
     line = json.dumps({
         "msgV": 1, "msg_id": msg_id, "type": "user", "priority": "next", "from": "uds:" + rpath,
@@ -267,9 +267,14 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
             s.connect(sock)
             s.sendall(line.encode("utf-8"))
     except OSError as exc:
+        # Undo only our own entry: an earlier send's may still be owed a reply
+        # within the day (#614), and a later send or a revoke must not be undone.
         with _LOCK:
-            if cur is None:
-                _PENDING.pop(key, None)
+            if _PENDING.get(key) is mine:
+                if prev is not None and time.time() - prev["at"] < _REPLY_WINDOW:
+                    _PENDING[key] = prev
+                else:
+                    del _PENDING[key]
         logging.warning("peers: could not message %r: %s", name, exc)
         return f"FAILED: could not reach session '{name}' ({exc.__class__.__name__})"
     logging.info("peers: sent [%s] from %s to %r (%d chars)", msg_id, channel, name, len(text))

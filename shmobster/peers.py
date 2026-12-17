@@ -30,10 +30,11 @@ Decisions, recorded in #542:
    Before this, one socket served every thread, a reply carried only the
    session's own address, and to keep replies out of the wrong thread a session
    talking to one thread refused every other thread for an hour. A thread's
-   socket closes an hour after its last send. None is registered under
+   socket closes a day after its last send (an hour until #614, which lost a
+   busy session's late answer). None is registered under
    `~/.claude/sessions`, so no session lists them, and a message is accepted
-   only from a session that thread wrote to within the last hour. Anything else
-   is dropped and logged.
+   only from a session that thread wrote to within the last day. Anything else
+   is dropped and logged. A restart still closes every socket.
 
 What the receiving end can assume: each socket is mode 0600 in a 0700 directory,
 so only this OS user reaches it -- the same boundary every Claude session's own
@@ -67,7 +68,12 @@ SOCK_DIR = os.path.expanduser("~/.shmobster/peers")   # every reply socket lives
 CLAUDE_SOCK_DIRS = ("/tmp/cc-socks", f"/tmp/cc-socks-{os.getuid()}")
 _STATE_KEY = "peer_grants"
 _PROTOCOL = 1
-_WINDOW = 3600          # seconds a sent message keeps the thread open to replies
+_WINDOW = 3600          # seconds a reply chain counts as one, for MAX_HOPS
+# Seconds a sent message keeps the thread open to its reply. A session answers
+# when it gets to it: one busy with its own task replied after an hour, found
+# the socket closed, and the answer was lost (#614). An idle listener is one
+# file descriptor, so a day costs nothing.
+_REPLY_WINDOW = 86400
 MAX_HOPS = 5            # reply turns one human message may set going
 _MAX_TEXT = 20000       # characters of a reply passed on
 _LINE_MAX = 2_000_000   # bytes read from one connection
@@ -195,11 +201,11 @@ def _listen(path, now):
 
 def _close_idle(now):
     """Close each reply socket with nothing pending on it and no send in the
-    last hour. Under _LOCK."""
-    for key in [k for k, p in _PENDING.items() if now - p["at"] >= _WINDOW]:
+    last day. Under _LOCK."""
+    for key in [k for k, p in _PENDING.items() if now - p["at"] >= _REPLY_WINDOW]:
         del _PENDING[key]
     busy = {rpath for _, rpath in _PENDING}
-    for path in [p for p, l in _LISTENERS.items() if p not in busy and now - l["at"] >= _WINDOW]:
+    for path in [p for p, l in _LISTENERS.items() if p not in busy and now - l["at"] >= _REPLY_WINDOW]:
         srv = _LISTENERS.pop(path)["srv"]
         try:
             _SEL.unregister(srv)
@@ -308,7 +314,7 @@ def _received(line, rpath):
     key = (src[4:], rpath)
     with _LOCK:
         pend = _PENDING.get(key)
-        if pend and time.time() - pend["at"] >= _WINDOW:
+        if pend and time.time() - pend["at"] >= _REPLY_WINDOW:
             del _PENDING[key]
             pend = None
         if pend:

@@ -804,7 +804,8 @@ machine's channel layout is versioned separately from the token/key config:
     binds for each thread under `~/.shmobster/peers/`, which no session lists,
     so several threads can talk to one session at once and each reply lands in
     the thread it answers. A reply is accepted only from a session that thread
-    wrote to in the last hour. Every channel's
+    wrote to in the last day, so a session busy with its own work can still
+    answer late (#614). Every channel's
     sandbox, this one included, is denied connections to those sockets and to
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a

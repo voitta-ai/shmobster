@@ -778,7 +778,21 @@ machine's channel layout is versioned separately from the token/key config:
     (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the
     state file, so they survive a restart, and are keyed by session name: keep
     names stable (for example `<workspace>:<tab>`), and know that a session can
-    rename itself. Once granted, anyone in the channel can have the agent
+    rename itself. The listing marks a session whose name was generated
+    rather than given by a person as possibly started by another Claude
+    session (#588): if it is a worker, message the session that started it,
+    since a worker's task changes through its parent. The session registry
+    records no parent, so this is a hint and refuses nothing.
+    Each line also shows the session's health (#600): context tokens in use
+    (the last assistant turn's input, cache-read and cache-creation tokens),
+    compactions so far, how long it has been up, when it was last active, and
+    whether a person or possibly another Claude session started it. They come
+    from the session's registry record (`startedAt`, `updatedAt`) and its
+    transcript under `~/.claude/projects/<cwd with / and . as ->/<sessionId>.jsonl`
+    (`message.usage`, `"subtype":"compact_boundary"`), counted and never
+    read as text. A figure that cannot be read shows as unknown, never 0.
+    None of these is a published Claude Code format.
+    Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,
     and whether the person who asked is a trusted user there, is not, or is
@@ -804,7 +818,8 @@ machine's channel layout is versioned separately from the token/key config:
     binds for each thread under `~/.shmobster/peers/`, which no session lists,
     so several threads can talk to one session at once and each reply lands in
     the thread it answers. A reply is accepted only from a session that thread
-    wrote to in the last hour. Every channel's
+    wrote to in the last day, so a session busy with its own work can still
+    answer late (#614). Every channel's
     sandbox, this one included, is denied connections to those sockets and to
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a

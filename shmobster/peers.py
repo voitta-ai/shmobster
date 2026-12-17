@@ -30,10 +30,11 @@ Decisions, recorded in #542:
    Before this, one socket served every thread, a reply carried only the
    session's own address, and to keep replies out of the wrong thread a session
    talking to one thread refused every other thread for an hour. A thread's
-   socket closes an hour after its last send. None is registered under
+   socket closes a day after its last send (an hour until #614, which lost a
+   busy session's late answer). None is registered under
    `~/.claude/sessions`, so no session lists them, and a message is accepted
-   only from a session that thread wrote to within the last hour. Anything else
-   is dropped and logged.
+   only from a session that thread wrote to within the last day. Anything else
+   is dropped and logged. A restart still closes every socket.
 
 What the receiving end can assume: each socket is mode 0600 in a 0700 directory,
 so only this OS user reaches it -- the same boundary every Claude session's own
@@ -60,6 +61,9 @@ import uuid
 from . import redact, state
 
 _SESSIONS = os.path.expanduser("~/.claude/sessions")
+_PROJECTS = os.path.expanduser("~/.claude/projects")
+_COMPACT = b'"subtype":"compact_boundary"'
+_TAIL = 4 * 1024 * 1024        # the last assistant turn is near the end; 4 MiB is many turns
 SOCK_DIR = os.path.expanduser("~/.shmobster/peers")   # every reply socket lives here
 # Claude Code's own socket directories: the default and its per-user fallback.
 # The sandbox denies channels both, and the realpath of each (`/tmp` is
@@ -67,7 +71,12 @@ SOCK_DIR = os.path.expanduser("~/.shmobster/peers")   # every reply socket lives
 CLAUDE_SOCK_DIRS = ("/tmp/cc-socks", f"/tmp/cc-socks-{os.getuid()}")
 _STATE_KEY = "peer_grants"
 _PROTOCOL = 1
-_WINDOW = 3600          # seconds a sent message keeps the thread open to replies
+_WINDOW = 3600          # seconds a reply chain counts as one, for MAX_HOPS
+# Seconds a sent message keeps the thread open to its reply. A session answers
+# when it gets to it: one busy with its own task replied after an hour, found
+# the socket closed, and the answer was lost (#614). An idle listener is one
+# file descriptor, so a day costs nothing.
+_REPLY_WINDOW = 86400
 MAX_HOPS = 5            # reply turns one human message may set going
 _MAX_TEXT = 20000       # characters of a reply passed on
 _LINE_MAX = 2_000_000   # bytes read from one connection
@@ -94,6 +103,109 @@ def _alive(pid):
     return True
 
 
+def _transcript(rec):
+    """Where Claude Code keeps this session's transcript: under the projects
+    directory, in a folder named for the cwd with every '/' and '.' made '-',
+    as <sessionId>.jsonl. Not a published layout (#600)."""
+    sid, cwd = rec.get("sessionId"), rec.get("cwd")
+    if not sid or not cwd or "/" in sid:
+        return None
+    retval = os.path.join(_PROJECTS, re.sub(r"[/.]", "-", cwd), sid + ".jsonl")
+    return retval
+
+
+def health(rec, now=None):
+    """Counts about a session, read from its registry record and transcript,
+    never the transcript's text (#600): context tokens in use (the last
+    assistant turn's input, cache-read and cache-creation tokens), compactions
+    so far, age, and time since its last activity. A figure that cannot be read
+    is None, which the listing shows as unknown, never as 0."""
+    now = time.time() if now is None else now
+    out = {"context_tokens": None, "compactions": None, "age_s": None, "idle_s": None}
+    if isinstance(rec.get("startedAt"), (int, float)):
+        out["age_s"] = max(0, now - rec["startedAt"] / 1000)
+    if isinstance(rec.get("updatedAt"), (int, float)):
+        out["idle_s"] = max(0, now - rec["updatedAt"] / 1000)
+    path = _transcript(rec)
+    if not path:
+        return out
+    try:
+        with open(path, "rb") as f:
+            out["compactions"] = _compactions(path, f)
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - _TAIL))
+            tail = f.read().splitlines()
+    except OSError:
+        return out
+    keys = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    for line in reversed(tail):
+        if b'"usage"' not in line:
+            continue
+        # Valid JSON of another shape is skipped like broken JSON: one odd
+        # record must not take the whole listing down.
+        try:
+            rec_ = json.loads(line)
+        except ValueError:
+            continue
+        msg = rec_.get("message") if isinstance(rec_, dict) else None
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        vals = [usage.get(k) for k in keys]
+        if all(v is None or (isinstance(v, int) and not isinstance(v, bool)) for v in vals) \
+                and any(v is not None for v in vals):
+            out["context_tokens"] = sum(v or 0 for v in vals)
+            break
+    return out
+
+
+# path -> (bytes counted, compactions in them, trailing bytes kept), so a
+# listing reads only what was appended since the last one. A transcript only
+# grows; a smaller file than recorded is a new file and is counted afresh.
+_COUNTED = {}
+
+
+def _compactions(path, f):
+    done, count, carry = _COUNTED.get(path, (0, 0, b""))
+    size = f.seek(0, os.SEEK_END)
+    if size < done:
+        done, count, carry = 0, 0, b""
+    f.seek(done)
+    while True:
+        chunk = f.read(1024 * 1024)
+        if not chunk:
+            break
+        buf = carry + chunk
+        count += buf.count(_COMPACT)
+        # keep a pattern's worth minus one, so a match split across two reads
+        # is counted once and a whole match is never counted twice
+        carry = buf[-(len(_COMPACT) - 1):]
+        done += len(chunk)
+    _COUNTED[path] = (done, count, carry)
+    return count
+
+
+def _span(sec):
+    if sec is None:
+        return "unknown"
+    sec = int(sec)
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if sec >= size:
+            return f"{sec // size}{unit}"
+    return f"{sec}s"
+
+
+def _health_text(h, auto_named):
+    ctx = "unknown" if h["context_tokens"] is None else f"{h['context_tokens'] // 1000}k tokens"
+    comp = "unknown" if h["compactions"] is None else str(h["compactions"])
+    who = ("possibly another Claude session (its name was generated)" if auto_named
+           else "a person (it was named by one)")
+    retval = (f"context {ctx}, compactions {comp}, up {_span(h['age_s'])}, "
+              + ("last active unknown" if h["idle_s"] is None else f"last active {_span(h['idle_s'])} ago")
+              + f", started by {who}")
+    return retval
+
+
 def sessions():
     """Live sessions that speak the protocol, as dicts: name, status, cwd,
     socket. Sorted by name; unnamed sessions are left out, since nothing can
@@ -110,8 +222,14 @@ def sessions():
         name, sock = rec.get("name"), rec.get("messagingSocketPath")
         if not name or not sock or rec.get("peerProtocol") != _PROTOCOL or not _alive(rec.get("pid")):
             continue
+        # The registry records no parent for a session (#588): every record on
+        # a CLI host reads kind=interactive, entrypoint=cli. The one hint is a
+        # generated name. A person names the sessions they work in; a session
+        # another Claude session started, a worker, usually keeps the name it
+        # was generated with. A hint, so it labels and refuses nothing.
         retval.append({"name": name, "status": rec.get("status") or "unknown",
-                       "cwd": rec.get("cwd") or "", "socket": sock})
+                       "cwd": rec.get("cwd") or "", "socket": sock,
+                       "auto_named": rec.get("nameSource") == "auto", "record": rec})
     retval.sort(key=lambda r: r["name"])
     return retval
 
@@ -161,7 +279,13 @@ def listing(channel):
     granted = set(grants(channel))
     live = sessions()
     lines = [f"- {s['name']} ({s['status']}, {s['cwd']}): "
-             + ("granted" if s["name"] in granted else "not granted") for s in live]
+             + ("granted" if s["name"] in granted else "not granted")
+             + "; " + _health_text(health(s["record"]), s["auto_named"])
+             + (" -- possibly started by another Claude session (its name was generated, not given "
+                "by a person). If it is a worker, message the session that started it instead: "
+                "the parent may be waiting on its result, and a worker's task changes through "
+                "its parent" if s["auto_named"] else "")
+             for s in live]
     gone = sorted(granted - {s["name"] for s in live})
     lines += [f"- {n}: granted, not running" for n in gone]
     retval = "\n".join(lines) if lines else "no Claude sessions are running on this host"
@@ -195,11 +319,11 @@ def _listen(path, now):
 
 def _close_idle(now):
     """Close each reply socket with nothing pending on it and no send in the
-    last hour. Under _LOCK."""
-    for key in [k for k, p in _PENDING.items() if now - p["at"] >= _WINDOW]:
+    last day. Under _LOCK."""
+    for key in [k for k, p in _PENDING.items() if now - p["at"] >= _REPLY_WINDOW]:
         del _PENDING[key]
     busy = {rpath for _, rpath in _PENDING}
-    for path in [p for p, l in _LISTENERS.items() if p not in busy and now - l["at"] >= _WINDOW]:
+    for path in [p for p, l in _LISTENERS.items() if p not in busy and now - l["at"] >= _REPLY_WINDOW]:
         srv = _LISTENERS.pop(path)["srv"]
         try:
             _SEL.unregister(srv)
@@ -237,9 +361,8 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     rpath = _reply_path(channel, thread_ts)
     key = (sock, rpath)
     with _LOCK:
-        cur = _PENDING.get(key)
-        if cur and now - cur["at"] >= _WINDOW:
-            cur = None
+        prev = _PENDING.get(key)
+        cur = prev if prev and now - prev["at"] < _WINDOW else None
         hops = 0 if from_human or not cur else cur["hops"] + 1
         if hops > MAX_HOPS:
             return (f"REFUSED: {MAX_HOPS} replies from '{name}' have already started turns here without "
@@ -249,7 +372,8 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
         except OSError as exc:
             logging.warning("peers: could not open a reply socket: %s", exc)
             return f"FAILED: could not open a socket for the reply ({exc.__class__.__name__})"
-        _PENDING[key] = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
+        mine = {"name": name, "channel": channel, "thread_ts": thread_ts, "at": now, "hops": hops}
+        _PENDING[key] = mine
     msg_id = str(uuid.uuid4())
     line = json.dumps({
         "msgV": 1, "msg_id": msg_id, "type": "user", "priority": "next", "from": "uds:" + rpath,
@@ -261,9 +385,14 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
             s.connect(sock)
             s.sendall(line.encode("utf-8"))
     except OSError as exc:
+        # Undo only our own entry: an earlier send's may still be owed a reply
+        # within the day (#614), and a later send or a revoke must not be undone.
         with _LOCK:
-            if cur is None:
-                _PENDING.pop(key, None)
+            if _PENDING.get(key) is mine:
+                if prev is not None and time.time() - prev["at"] < _REPLY_WINDOW:
+                    _PENDING[key] = prev
+                else:
+                    del _PENDING[key]
         logging.warning("peers: could not message %r: %s", name, exc)
         return f"FAILED: could not reach session '{name}' ({exc.__class__.__name__})"
     logging.info("peers: sent [%s] from %s to %r (%d chars)", msg_id, channel, name, len(text))
@@ -308,7 +437,7 @@ def _received(line, rpath):
     key = (src[4:], rpath)
     with _LOCK:
         pend = _PENDING.get(key)
-        if pend and time.time() - pend["at"] >= _WINDOW:
+        if pend and time.time() - pend["at"] >= _REPLY_WINDOW:
             del _PENDING[key]
             pend = None
         if pend:

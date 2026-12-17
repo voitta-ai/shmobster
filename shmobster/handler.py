@@ -252,6 +252,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
+    # Identifies this turn to tools that must tell a later turn from this one
+    # (#601: "send anyway" counts only in a turn after the warning).
+    turn_token = object()
     # Resolved for the asker (#338): with `user_env`, the credentials a command
     # runs with are that person's, not the channel's.
     policy = policy_mod.resolve(channel, user_id)
@@ -483,7 +486,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     result = peers.dispatch(name, args, {
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
                         "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
-                        "via_app": via_app})
+                        "via_app": via_app, "policy": policy, "turn": turn_token})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

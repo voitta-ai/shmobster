@@ -792,6 +792,15 @@ machine's channel layout is versioned separately from the token/key config:
     (`message.usage`, `"subtype":"compact_boundary"`), counted and never
     read as text. A figure that cannot be read shows as unknown, never 0.
     None of these is a published Claude Code format.
+    A message to an overloaded session is held, not sent (#601). A session is
+    overloaded when its context is over `claude_session_max_context` tokens
+    (default 200000) or it has compacted more than
+    `claude_session_max_compactions` times (off by default). Set either key to
+    0 or null to turn it off. The agent tells the thread the figures and two
+    choices: start a fresh session from a handoff, or send anyway. "Send anyway"
+    counts only from a trusted user, in a message after the warning, within an
+    hour, and the agent says in the thread that they chose it. A figure that
+    cannot be read never holds a message.
     Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,

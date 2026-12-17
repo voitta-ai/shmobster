@@ -19,7 +19,9 @@ Back to the [README](../README.md).
   says which thread an edit is in and which agent sent each of the account's messages, and
   0.6.3 fills `attachment_id` in history, without which a file from earlier in a room cannot
   be attached again (before it, every such file reads as missing). Files received before the
-  gateway ran 0.6.3 stay missing. With an
+  gateway ran 0.6.3 stay missing. Upgrade the gateway first, then shmobster: a shmobster
+  that needs a newer gateway than the one running stops serving every gateway medium until
+  the gateway is upgraded. With an
   older gateway it serves nothing and logs why once an hour.
 - **Policy.** A room is the channel `matrix:<label>`, where `<label>` is its name under the
   gateway's `conversations`, not the room's name in Element. Give it a policy under that key,

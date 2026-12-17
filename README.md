@@ -1213,7 +1213,11 @@ room ([docs/matrix.md](docs/matrix.md)). It also refuses one whose
 privacy it cannot read, and says why there at most once an hour. DMs pass. A
 refused channel gets no turns, no upgrade announcement, no mirror and no post
 from the agent's Slack tools; a task whose channel is opened mid-approval stops
-at the approval.
+at the approval. On Slack a failed privacy read is retried twice, after 1 s and 3 s, before
+it counts as unreadable; an error that is an answer (a missing scope, a channel
+not found) is not retried. A turn whose channel stays unreadable at delivery
+posts nothing, but its cards are left for the next turn to show rather than withdrawn
+as if the channel had opened (#626).
 
 The operator may serve specific open conversations anyway, by id, in the config
 file:

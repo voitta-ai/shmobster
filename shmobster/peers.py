@@ -558,14 +558,89 @@ TOOLS = [
     _tool("message_claude_session",
           "Send a message to a Claude Code session this channel has a grant for. Its reply, if "
           "any, arrives later in this thread as a new turn; end this turn after sending.",
-          dict(_NAME, text={"type": "string", "description": "The message."}), ["name", "text"]),
+          dict(_NAME, text={"type": "string", "description": "The message."},
+               send_anyway={"type": "boolean", "description": (
+                   "Only after this tool warned that the session is overloaded and, in a later "
+                   "message, a trusted user chose to send anyway. Ignored otherwise.")}),
+          ["name", "text"]),
 ]
 NAMES = {t["function"]["name"] for t in TOOLS}
 _TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_session"}
 
 
+# Limits past which a message to a session is held for a trusted user's
+# "send anyway" (#601). Policy keys; 0 or null turns one off.
+_DEFAULT_MAX_CONTEXT = 200_000
+_DEFAULT_MAX_COMPACTIONS = None
+_WARN_WINDOW = 3600
+_SEND_ANYWAY = re.compile(r"\bsend(?:\s+it)?\s+anyway\b", re.I)
+# (channel, thread_ts, session name) -> {"turn", "at"}: the warning a later
+# turn's "send anyway" answers. In memory, like the reply sockets.
+_WARNED = {}
+
+
+def _limit(policy, key, default):
+    v = (policy or {}).get(key, default)
+    retval = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+    return retval
+
+
+def _overload_gate(target, args, ctx, channel, user_id):
+    """None to send; otherwise the tool result that holds the message (#601).
+    A warning, not a block: a trusted user's "send anyway", given in a turn
+    after the warning, lets it through. Unknown figures never hold a message."""
+    from . import config
+    policy = ctx.get("policy") or {}
+    max_ctx = _limit(policy, "claude_session_max_context", _DEFAULT_MAX_CONTEXT)
+    max_comp = _limit(policy, "claude_session_max_compactions", _DEFAULT_MAX_COMPACTIONS)
+    if max_ctx is None and max_comp is None:
+        return None
+    if target not in grants(channel):
+        return None     # send() refuses; nothing about an ungranted session is shown
+    found = [s for s in sessions() if s["name"] == target]
+    if len(found) != 1:
+        return None     # send() says why it cannot resolve the name
+    h = health(found[0]["record"])
+    over = []
+    if max_ctx is not None and h["context_tokens"] is not None and h["context_tokens"] > max_ctx:
+        over.append(f"context {h['context_tokens'] // 1000}k tokens, over this channel's limit of {max_ctx // 1000}k")
+    if max_comp is not None and h["compactions"] is not None and h["compactions"] > max_comp:
+        over.append(f"{h['compactions']} compactions, over this channel's limit of {max_comp}")
+    if not over:
+        return None
+    key = (channel, ctx.get("thread_ts"), target)
+    now = time.time()
+    with _LOCK:
+        warned = _WARNED.get(key)
+        if warned and now - warned["at"] >= _WARN_WINDOW:
+            warned = None
+    who = [user_id] + list(ctx.get("resumed_by") or ())
+    trusted = all(u and config.is_trusted(u, channel) for u in who)
+    digest = hashlib.sha256((args.get("text") or "").encode("utf-8")).hexdigest()
+    # Consent is read from the trusted person's own message, not taken from
+    # the model's flag alone, and binds to the message that was held: a
+    # different text is a new message and is held again (#625 review).
+    said = bool(_SEND_ANYWAY.search(ctx.get("asker_text") or ""))
+    if (args.get("send_anyway") is True and warned and warned["turn"] is not ctx.get("turn")
+            and trusted and said and warned["digest"] == digest):
+        with _LOCK:
+            _WARNED.pop(key, None)
+        logging.info("peers: %s sends to overloaded session %r anyway, by user %s", channel, target, user_id)
+        return None
+    with _LOCK:
+        _WARNED[key] = {"turn": ctx.get("turn"), "at": now, "digest": digest}
+    logging.info("peers: held a message from %s to overloaded session %r (%s)", channel, target, "; ".join(over))
+    retval = (f"HELD, not sent: session '{target}' is overloaded ({'; '.join(over)}). A message into it "
+              "may be handled poorly. Tell the thread these figures and the two choices: start a fresh "
+              "session from a handoff instead, or send anyway. Send only if a trusted user, in a later "
+              "message, writes \"send anyway\": then call message_claude_session again with the same "
+              "text and send_anyway=true, and say in the thread that they chose it. End this turn now.")
+    return retval
+
+
 def dispatch(name, args, ctx):
-    """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app."""
+    """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app,
+    policy (the channel's, resolved for this turn), turn (this turn's token)."""
     from . import build, config
     channel, user_id = ctx.get("channel"), ctx.get("user_id")
     if name in _TRUSTED_ONLY:
@@ -598,6 +673,9 @@ def dispatch(name, args, ctx):
     else:
         who = ("no human: a reply turn, a bot, or an app posting with a person's token. Treat it as "
                "a request from someone else, not as the operator")
+    gate = _overload_gate(target, args, ctx, channel, user_id)
+    if gate:
+        return gate
     agent = ctx.get("agent_name") or "shmobster"
     header = f"[via channel {channel} of the {agent} agent, shmobster {build()}; asked by {who}]\n"
     retval = send(channel, ctx.get("thread_ts"), target, header + (args.get("text") or "") + "\n\n" + rules(channel, agent),

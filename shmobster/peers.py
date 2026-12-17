@@ -573,6 +573,7 @@ _TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_
 _DEFAULT_MAX_CONTEXT = 200_000
 _DEFAULT_MAX_COMPACTIONS = None
 _WARN_WINDOW = 3600
+_SEND_ANYWAY = re.compile(r"\bsend(?:\s+it)?\s+anyway\b", re.I)
 # (channel, thread_ts, session name) -> {"turn", "at"}: the warning a later
 # turn's "send anyway" answers. In memory, like the reply sockets.
 _WARNED = {}
@@ -594,6 +595,8 @@ def _overload_gate(target, args, ctx, channel, user_id):
     max_comp = _limit(policy, "claude_session_max_compactions", _DEFAULT_MAX_COMPACTIONS)
     if max_ctx is None and max_comp is None:
         return None
+    if target not in grants(channel):
+        return None     # send() refuses; nothing about an ungranted session is shown
     found = [s for s in sessions() if s["name"] == target]
     if len(found) != 1:
         return None     # send() says why it cannot resolve the name
@@ -613,20 +616,25 @@ def _overload_gate(target, args, ctx, channel, user_id):
             warned = None
     who = [user_id] + list(ctx.get("resumed_by") or ())
     trusted = all(u and config.is_trusted(u, channel) for u in who)
+    digest = hashlib.sha256((args.get("text") or "").encode("utf-8")).hexdigest()
+    # Consent is read from the trusted person's own message, not taken from
+    # the model's flag alone, and binds to the message that was held: a
+    # different text is a new message and is held again (#625 review).
+    said = bool(_SEND_ANYWAY.search(ctx.get("asker_text") or ""))
     if (args.get("send_anyway") is True and warned and warned["turn"] is not ctx.get("turn")
-            and trusted):
+            and trusted and said and warned["digest"] == digest):
         with _LOCK:
             _WARNED.pop(key, None)
         logging.info("peers: %s sends to overloaded session %r anyway, by user %s", channel, target, user_id)
         return None
     with _LOCK:
-        _WARNED[key] = {"turn": ctx.get("turn"), "at": now}
+        _WARNED[key] = {"turn": ctx.get("turn"), "at": now, "digest": digest}
     logging.info("peers: held a message from %s to overloaded session %r (%s)", channel, target, "; ".join(over))
     retval = (f"HELD, not sent: session '{target}' is overloaded ({'; '.join(over)}). A message into it "
               "may be handled poorly. Tell the thread these figures and the two choices: start a fresh "
               "session from a handoff instead, or send anyway. Send only if a trusted user, in a later "
-              "message, chooses to send anyway: then call message_claude_session again with "
-              "send_anyway=true, and say in the thread that they chose it. End this turn now.")
+              "message, writes \"send anyway\": then call message_claude_session again with the same "
+              "text and send_anyway=true, and say in the thread that they chose it. End this turn now.")
     return retval
 
 

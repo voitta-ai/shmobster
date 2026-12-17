@@ -486,7 +486,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     result = peers.dispatch(name, args, {
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
                         "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
-                        "via_app": via_app, "policy": policy, "turn": turn_token})
+                        "via_app": via_app, "policy": policy, "turn": turn_token,
+                        "asker_text": text})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

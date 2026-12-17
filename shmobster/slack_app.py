@@ -409,6 +409,12 @@ def _deliverable(client, channel, thread_ts):
     if why is None:
         return True
     logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
+    if why == [slack_privacy.UNREADABLE]:
+        # Not known to be open, only unread after retrying (#626): leave the
+        # cards unclaimed, so the next turn in the thread shows them, instead
+        # of destroying valid requests on a blip and calling the channel open.
+        # Not unsurface(): that counts a card-post failure and delays the retry.
+        return False
     for req_id, _req in approvals.claim_unsurfaced(channel, thread_ts):
         approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
     for key, _prop in proposals.claim_unsurfaced(channel, thread_ts):

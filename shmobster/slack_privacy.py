@@ -27,16 +27,30 @@ _LOCK = threading.Lock()
 _REFUSED = {}      # channel -> when the refusal was last said there
 
 
+# Pauses between attempts to read a channel's privacy (#626). One timeout used
+# to cost a finished turn its reply; a blip passes within seconds.
+_RETRY_PAUSES = (1, 3)
+# Errors that are answers, not blips: retrying them changes nothing.
+_FINAL_ERRORS = frozenset(("channel_not_found", "missing_scope", "not_in_channel", "invalid_auth",
+                           "account_inactive", "token_revoked", "not_authed"))
+
+
 def _read(client, channel):
     """The reasons `channel` is open, None when it is private, or a reason list
     saying it could not be read."""
-    try:
-        info = (client.conversations_info(channel=channel) or {}).get("channel") or {}
-    except Exception as exc:  # noqa: BLE001 -- fail closed, say which error
-        err = getattr(exc, "response", {})
-        err = err.get("error", "") if hasattr(err, "get") else ""
-        logging.warning("slack: cannot read whether %s is private (%s)", channel, err or type(exc).__name__)
-        return [UNREADABLE]
+    for attempt in range(len(_RETRY_PAUSES) + 1):
+        try:
+            info = (client.conversations_info(channel=channel) or {}).get("channel") or {}
+            break
+        except Exception as exc:  # noqa: BLE001 -- fail closed, say which error
+            err = getattr(exc, "response", {})
+            err = err.get("error", "") if hasattr(err, "get") else ""
+            if err in _FINAL_ERRORS or attempt == len(_RETRY_PAUSES):
+                logging.warning("slack: cannot read whether %s is private (%s)", channel,
+                                err or type(exc).__name__)
+                return [UNREADABLE]
+            logging.info("slack: retrying the privacy read of %s (%s)", channel, err or type(exc).__name__)
+            time.sleep(_RETRY_PAUSES[attempt])
     if info.get("is_im"):
         return None
     reasons = []

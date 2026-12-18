@@ -760,7 +760,7 @@ machine's channel layout is versioned separately from the token/key config:
     make. A `gh` command whose output goes to a file (`gh pr diff 5 > x`, `gh
     api repos/o/r/tarball/sha > x.tgz`) runs too, as `cat > x` does (#617):
     the target must be a literal path, and the sandbox holds the write. A `gh
-    api` endpoint may carry an unquoted `?` or `*` (`...contents/p?ref=sha`)
+    api` endpoint may carry an unquoted `?` (`...contents/p?ref=sha`)
     when `repos/OWNER/REPO/` is literal and the glob is in the last segment,
     which may not start with a dot, so no expansion can name another repo.
 

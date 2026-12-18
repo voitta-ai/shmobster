@@ -591,7 +591,7 @@ def _archive_read(verb, args, src):
     that run programs, so a deny list would be a guess. Every word must be a
     literal. tar's archive also may not hold a `:`, which GNU tar reads as
     `host:path` and fetches over rsh."""
-    words = [_literal_word(a, src) for a in args]
+    words = [_literal_word(a, src) if _static(a) else None for a in args]
     if not words or None in words:
         return None
     retval = None
@@ -920,8 +920,8 @@ GH_VALUE_FLAGS = frozenset(("-R", "--repo", "--hostname"))
 
 
 def _api_endpoint_glob(word):
-    """True for a `gh api` endpoint whose unquoted `?` or `*` cannot change
-    which repo it names (#617). `repos/o/r/contents/p?ref=sha` is how an agent
+    """True for a `gh api` endpoint whose unquoted `?` cannot change which
+    repo it names (#617). `repos/o/r/contents/p?ref=sha` is how an agent
     writes a ref query, and sh leaves it as written unless a file in the
     working directory happens to match it.
 
@@ -930,10 +930,11 @@ def _api_endpoint_glob(word):
     literal and comes before the first glob character, and the glob sits in
     the last path segment, which must not start with a dot. That last rule is
     the traversal: macOS /bin/sh is bash 3.2, where `.?` matches `..`, and
-    `repos/o/r/.?/.?/x/y` would reach x/y. `[` is refused outright rather than
-    reasoned about."""
+    `repos/o/r/.?/.?/x/y` would reach x/y. `*`, `[` and `{` (sh expands
+    `a{b,c}`) are refused outright rather than reasoned about: the ref query
+    needs only `?`."""
     first = _GLOB_CHARS.search(word or "")
-    if first is None or "[" in word or "\\" in word:
+    if first is None or any(c in word for c in "*[{\\"):
         return False
     head, tail = word[:first.start()], word[first.start():]
     m = policy_mod._GH_API_PATH.match(head)
@@ -2537,7 +2538,9 @@ class _Walker:
         """`gh <noun> <action>` when both only read. None otherwise, which falls
         through to YOLT -- and at 2.0.x that means the command parks."""
         words = self._words(args, GH_VALUE_FLAGS)
-        if words is None:
+        if words is None and self.unattended:
+            # Unattended only: elsewhere `gh api` is a GitHub write at most
+            # (github_write_free), and its scoping is not this issue's.
             words = self._gh_api_words(args)
         retval = None
         # Output to a file is a write. An unattended channel already writes

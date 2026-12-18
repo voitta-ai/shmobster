@@ -574,6 +574,41 @@ def _brew_versions(args, src):
     return retval
 
 
+# `tar` asked to list one archive: `-t`, `-f`, and nothing that runs a program
+# or picks a different archive. Letters only from this set, so
+# `--use-compress-program`, `--to-command` and `--checkpoint-action` never
+# appear; `z`/`j`/`J` name a fixed decompressor.
+_TAR_LIST = re.compile(r"-?t[vzjJ]*f")
+_UNZIP_OPTS = frozenset(("-l", "-p", "-q"))
+
+
+def _archive_read(verb, args, src):
+    """The mode of an `unzip -l`/`unzip -p` or a `tar -tf` that only lists or
+    prints an archive, else None (#617). Extracting writes, so `-d`, `-o`,
+    `-x` and every other option keep the command on the ordinary path.
+
+    An allowlist of one shape each, like `_brew_versions`: tar has options
+    that run programs, so a deny list would be a guess. Every word must be a
+    literal. tar's archive also may not hold a `:`, which GNU tar reads as
+    `host:path` and fetches over rsh."""
+    words = [_literal_word(a, src) for a in args]
+    if not words or None in words:
+        return None
+    retval = None
+    if verb == "unzip":
+        opts = [w for w in words if w.startswith("-")]
+        modes = set(opts) & {"-l", "-p"}
+        if (all(w in _UNZIP_OPTS for w in opts) and len(modes) == 1
+                and len(opts) < len(words)):
+            retval = modes.pop()
+    elif verb == "tar":
+        if (_TAR_LIST.fullmatch(words[0]) and len(words) >= 2
+                and ":" not in words[1] and not words[1].startswith("-")
+                and not any(w.startswith("-") for w in words[2:])):
+            retval = "-tf"
+    return retval
+
+
 # Fetch verbs this layer can vouch for when the host is already allow-listed
 # (#239). Only `curl`, which writes to stdout unless told otherwise; see
 # `Walker.fetch` for why `wget` is not here.
@@ -882,6 +917,29 @@ AWS_RETURNS_SECRET = frozenset((
 # read, so the common ones are named. An unknown flag still misparses and still
 # parks, which is why this list only ever adds working commands.
 GH_VALUE_FLAGS = frozenset(("-R", "--repo", "--hostname"))
+
+
+def _api_endpoint_glob(word):
+    """True for a `gh api` endpoint whose unquoted `?` or `*` cannot change
+    which repo it names (#617). `repos/o/r/contents/p?ref=sha` is how an agent
+    writes a ref query, and sh leaves it as written unless a file in the
+    working directory happens to match it.
+
+    A match is possible, and a channel can plant one, so the word is held to
+    shapes where every expansion names the same repo: `repos/OWNER/REPO/` is
+    literal and comes before the first glob character, and the glob sits in
+    the last path segment, which must not start with a dot. That last rule is
+    the traversal: macOS /bin/sh is bash 3.2, where `.?` matches `..`, and
+    `repos/o/r/.?/.?/x/y` would reach x/y. `[` is refused outright rather than
+    reasoned about."""
+    first = _GLOB_CHARS.search(word or "")
+    if first is None or "[" in word or "\\" in word:
+        return False
+    head, tail = word[:first.start()], word[first.start():]
+    m = policy_mod._GH_API_PATH.match(head)
+    retval = (m is not None and m.group(0).endswith("/") and "/" not in tail
+              and not (head.rsplit("/", 1)[1] + tail).startswith("."))
+    return retval
 
 # `npm` subcommands that only read, and read only locally: `ls` walks the
 # node_modules tree, no network, no scripts. `view`/`outdated` are absent on
@@ -1919,6 +1977,9 @@ class _Walker:
             retval = (True, "node --check: read-only")
         elif verb == "brew" and not self.writes_file and _brew_versions(args, self.src):
             retval = (True, "brew list --versions: read-only")
+        elif (verb in ("unzip", "tar") and not self.writes_file
+              and (mode := _archive_read(verb, args, self.src))):
+            retval = (True, f"{verb} {mode}: read-only")
         elif verb in FLAG_CHECKED_READS and not self.writes_file:
             retval = self.flag_checked(verb, args)
         elif self.unattended and verb in READ_VERBS:
@@ -2448,15 +2509,55 @@ class _Walker:
                 retval.append(t)
         return retval
 
+    def _gh_api_words(self, args):
+        """`_words` for a `gh api` whose endpoint carries a glob
+        `_api_endpoint_glob` accepts, else None (#617). Only that word may be
+        unreadable as a literal; any other keeps the command parked."""
+        retval = []
+        skip = False
+        for a in args:
+            t = _literal_word(a, self.src) if _static(a) else None
+            if t is None:
+                if retval != ["api"] or skip or not _static(a):
+                    return None
+                t = _glob_text(a, self.src)
+                if not _api_endpoint_glob(t):
+                    return None
+            if skip:
+                skip = False
+                continue
+            if t in GH_VALUE_FLAGS:
+                skip = True
+                continue
+            if not t.startswith("-"):
+                retval.append(t)
+        return retval
+
     def gh(self, args):
         """`gh <noun> <action>` when both only read. None otherwise, which falls
         through to YOLT -- and at 2.0.x that means the command parks."""
         words = self._words(args, GH_VALUE_FLAGS)
+        if words is None:
+            words = self._gh_api_words(args)
         retval = None
-        if words is None or self.writes_file:
+        # Output to a file is a write. An unattended channel already writes
+        # its tree without a card, so there the redirect changes nothing (as
+        # for `cat > f`, #617): `redirect_write` has held the target to a
+        # literal path and the sandbox holds the write to the tree. Anywhere
+        # else it parks, as before.
+        if words is None or (self.writes_file and not self.unattended):
             return retval
-        if len(words) >= 2 and words[0] in GH_READ_NOUNS and words[1] in GH_READ_ACTIONS:
+        if (not self.writes_file and len(args) == 1
+                and _literal_word(args[0], self.src) == "--version"):
+            # Prints gh's version and exits; no subcommand, so nothing else
+            # runs (#617).
+            retval = (True, "gh --version: read-only")
+        elif (not self.writes_file and len(words) >= 2 and words[0] in GH_READ_NOUNS
+              and words[1] in GH_READ_ACTIONS):
             retval = (True, f"gh {words[0]} {words[1]}: read-only")
+        elif self.writes_file and not (words and words[0] in _UNATTENDED_GH_NOUNS):
+            # The rules below never took a redirect; they still do not.
+            return retval
         elif self.unattended and words and words[0] in _UNATTENDED_GH_NOUNS:
             texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
             if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):

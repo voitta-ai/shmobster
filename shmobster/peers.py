@@ -657,6 +657,11 @@ PLAN_KIND = "plan"
 _VERDICTS = {"approved": "APPROVED", "change": "CHANGE REQUESTED", "rejected": "REJECTED"}
 
 
+def _plan_digest(plan):
+    retval = hashlib.sha256(plan.encode("utf-8")).hexdigest()[:12]
+    return retval
+
+
 def _plan_card(target, ctx):
     """Park the session's latest reply in this thread as a plan card (#603)."""
     channel, thread_ts = ctx.get("channel"), ctx.get("thread_ts")
@@ -668,11 +673,12 @@ def _plan_card(target, ctx):
         return (f"REFUSED: session '{target}' has not replied in this thread since I started, so there "
                 "is no plan of its to put on a card. Ask it to send the plan as a reply here.")
     from . import approvals
+    digest = _plan_digest(plan)
     plan = plan[:_PLAN_MAX]
     key = approvals.add(
         f"Plan from Claude session '{target}':\n{plan}", channel,
         f"a plan from Claude session '{target}'", requester=ctx.get("user_id"), thread_ts=thread_ts,
-        payload={"kind": PLAN_KIND, "session": target})
+        payload={"kind": PLAN_KIND, "session": target, "plan_sha": digest})
     retval = (f"Plan card [{key}] parked for session '{target}'. A trusted user decides it: Approve, "
               "Change or Reject, with a note; the decision goes to the session directly. End this turn now.")
     return retval
@@ -686,13 +692,27 @@ def decide(req, verdict, note, ctx):
     Not subject to the overload hold (#601): the session asked for this answer."""
     from . import build, config, identity
     channel, user_id = ctx.get("channel"), ctx.get("user_id")
-    target = (req.get("payload") or {}).get("session") or ""
+    payload = req.get("payload") or {}
+    target = payload.get("session") or ""
     word = _VERDICTS[verdict]
+    # The decision is about the plan the card shows (#632 review). If the
+    # session has replied in this thread since, the card is stale: its answer
+    # could be read as approving a newer plan nobody reviewed.
+    with _LOCK:
+        latest = _LAST_REPLY.get((channel, ctx.get("thread_ts"), target))
+    if latest is None or _plan_digest(latest) != payload.get("plan_sha"):
+        logging.info("peers: plan decision for %r in %s not sent: superseded card", target, channel)
+        retval = (f"PLAN card NOT decided: session '{target}' has replied in this thread since this "
+                  "card was made (or I restarted), so the card may not show its current plan. "
+                  "Nothing was sent. Ask for a new plan card.")
+        return retval
+    first = (latest.strip().splitlines() or [""])[0][:200]
     agent = config.AGENT_LABEL or "shmobster"
     who = identity.mention(user_id, channel)
     body = (f"[via channel {channel} of the {agent} agent, shmobster {build()}; decided by user {user_id}, "
             "a trusted user of this channel, on a plan card]\n"
-            f"Your plan was {word}." + (f" Their note, as they wrote it:\n<note>\n{note}\n</note>" if note else
+            f"Your plan (plan id {payload.get('plan_sha')}, the reply that began: \"{first}\") was {word}."
+            + (f" Their note, as they wrote it:\n<note>\n{note}\n</note>" if note else
                                         " They added no note.")
             + "\n\n" + rules(channel, agent))
     out = send(channel, ctx.get("thread_ts"), target, body, agent, from_human=True)

@@ -812,7 +812,11 @@ machine's channel layout is versioned separately from the token/key config:
     to the session, written by shmobster, not by the model. The note goes as it
     was typed, after the usual redaction of credentials. The typed twins are
     `approve <id> [note]`, `change <id> <note>` and `reject <id> <note>`
-    (`deny` works too), and the note is read from the person's own message.
+    (`deny` works too). A typed decision counts only when the person's own
+    message has the verb and the card's id, and the note is read from that
+    message. Each decision names the plan it answers, by an id and its first
+    line. A card goes stale once the session replies again in the thread:
+    deciding it sends nothing and asks for a new card.
 
     A plan card is an ordinary parked request. It uses the same ids, holds the
     thread's resume like any other card, and is dropped by a restart. The

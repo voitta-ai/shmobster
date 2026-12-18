@@ -189,6 +189,21 @@ def typed_note(text, req_id):
     return retval
 
 
+def _typed_plan_ok(ctx, key, verbs):
+    """A typed decision on a plan card counts only when the person's own
+    message says it: one of `verbs` followed by this card's id (#632 review).
+    A button press carries its note in ctx and is the press itself."""
+    if isinstance(ctx.get("note"), str) or not _is_plan(approvals.peek(key, ctx.get("channel"))):
+        return True
+    text = ctx.get("asker_text") or ""
+    retval = bool(re.search(r"\b(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key), text, re.I))
+    return retval
+
+
+_PLAN_ASK = ("This is a plan card: it is decided only by a trusted user typing '{verb} {key} <note>' "
+             "themselves, or by its buttons. Nothing was decided.")
+
+
 def _note(ctx, req_id):
     retval = ctx["note"].strip() if isinstance(ctx.get("note"), str) else typed_note(ctx.get("asker_text"), req_id)
     return retval
@@ -241,6 +256,9 @@ def change_plan(request_id, ctx):
     if req is not None and not _is_plan(req):
         retval = f"[{key}] is not a plan card: approve or deny it instead."
         return retval
+    if not _typed_plan_ok(ctx, key, ("change",)):
+        retval = _PLAN_ASK.format(verb="change", key=key)
+        return retval
     if not _note(ctx, key):
         retval = (f"Change needs a note: ask them to type 'change {key} <what to change>' in one "
                   "message.")
@@ -265,6 +283,9 @@ def deny(request_id, ctx):
         return retval
     channel = ctx.get("channel")
     key = approvals.canonical(request_id)
+    if not _typed_plan_ok(ctx, key, ("reject", "deny")):
+        retval = _PLAN_ASK.format(verb="reject", key=key)
+        return retval
     if _is_plan(approvals.peek(key, channel)) and not _note(ctx, key):
         retval = (f"Rejecting a plan needs a note: ask them to type 'reject {key} <why>' in one "
                   "message.")
@@ -585,6 +606,9 @@ def run_approved(request_id, req, ctx):
 def _approve_command(args, ctx):
     channel = ctx.get("channel")
     req_id = approvals.canonical(args.get("request_id", ""))
+    if not _typed_plan_ok(ctx, req_id, ("approve", "approved")):
+        retval = _PLAN_ASK.format(verb="approve", key=req_id)
+        return retval
     req = approvals.acquire(req_id, channel)
     if req is None and approvals.status(req_id, channel)[0] == "held":
         retval = _held_answer("request", req_id, channel, approvals)

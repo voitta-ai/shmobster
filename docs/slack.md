@@ -87,20 +87,28 @@ only to `app_mention`, not `message.im`. Two things follow:
 
 That is a fine setup for a deployment that works only in channels: DMs would
 fall back to `default_policy`, not to a channel's policy, and nobody else would
-see them. To turn DMs on, add this to the manifest (or the same settings in the
-app) and **reinstall**:
+see them. To turn DMs on, make two edits to the manifest's existing sections (or
+the same settings in the app), then **reinstall**. Do not paste a second
+`features:` or `settings:` block: the manifest already has both, and a duplicate
+key is either rejected or silently replaces the existing block, dropping
+`socket_mode_enabled` and `interactivity`.
 
-```yaml
-features:
-  app_home:
-    home_tab_enabled: false
-    messages_tab_enabled: true
-    messages_tab_read_only_enabled: false
-settings:
-  event_subscriptions:
-    bot_events:
-      - app_mention
-      - message.im
+```diff
+ features:
+   bot_user:
+     display_name: Shmobster
+     always_online: true
++  app_home:
++    home_tab_enabled: false
++    messages_tab_enabled: true
++    messages_tab_read_only_enabled: false
+ ...
+ settings:
+   ...
+   event_subscriptions:
+     bot_events:
+       - app_mention
++      - message.im
 ```
 
 Then give the DM channel (`D...`) a policy, or accept `default_policy`.

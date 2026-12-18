@@ -8,6 +8,7 @@ the trusted_users list itself (that stays file-only, to prevent escalation).
 approve_command grants *permission* for one already-parked command; the channel
 policy still bounds its scope when it runs, and deny_command drops one unrun. reload_skills re-reads the skills
 catalog (#74) -- gated too, since it changes which instructions I will follow."""
+import re
 from . import approvals, config, identity, learning, mcp, policy as policy_mod, proposals, redact, skills, slack_blocks, tools
 
 TOOLS = [
@@ -131,6 +132,26 @@ _LEARNING_TOOLS = [
 ]
 TOOLS = TOOLS + _LEARNING_TOOLS
 
+TOOLS.append({
+    "type": "function",
+    "function": {
+        "name": "change_plan",
+        "description": (
+            "Answer a plan card with Change: the session is told to revise its plan, with the "
+            "trusted user's note. ONLY trusted users may -- use when a trusted user types "
+            "'change <id> <what to change>'. Approve and Reject of a plan card are "
+            "approve_command and deny_command. The note is read from their own message, not "
+            "from you."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "request_id": {"type": "string", "description": "The plan card's id, in full."},
+            },
+            "required": ["request_id"],
+        },
+    },
+})
 NAMES = {t["function"]["name"] for t in TOOLS}
 
 
@@ -149,7 +170,28 @@ def is_operator(user_id):
 
 # What a channel-trusted user may do through dispatch (#519). Everything else
 # there changes the deployment, not the conversation.
-_CHANNEL_TOOLS = {"approve_command", "deny_command"}
+_CHANNEL_TOOLS = {"approve_command", "deny_command", "change_plan"}
+
+
+def _is_plan(req):
+    retval = ((req or {}).get("payload") or {}).get("kind") == "plan"
+    return retval
+
+
+def typed_note(text, req_id):
+    """The note a person typed after a plan card's id (#603): everything after
+    `<verb> <id>` in their own message, or "". Read here, from what they wrote,
+    so the session gets their words and not the model's retelling."""
+    if not text or not req_id:
+        return ""
+    m = re.search(r"\[?" + re.escape(req_id) + r"\]?[\s:,-]*(.*)", text, re.S)
+    retval = m.group(1).strip() if m else ""
+    return retval
+
+
+def _note(ctx, req_id):
+    retval = ctx["note"].strip() if isinstance(ctx.get("note"), str) else typed_note(ctx.get("asker_text"), req_id)
+    return retval
 
 
 def _held_answer(kind, key, channel, queue):
@@ -174,7 +216,43 @@ def run_denied(request_id, req, ctx):
     it and report. The button path acquires in _resolve; the text path in
     deny()."""
     approvals.finish(request_id)
+    if _is_plan(req):
+        from . import peers
+        retval = peers.decide(req, "rejected", _note(ctx, request_id), ctx)
+        return retval
     retval = f"DENIED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}, not run: {req['command']}"
+    return retval
+
+
+def run_changed(request_id, req, ctx):
+    """Change on a plan card (#603): the session is asked to revise, with the
+    person's note. Only a plan card has it."""
+    approvals.finish(request_id)
+    from . import peers
+    retval = peers.decide(req, "change", _note(ctx, request_id), ctx)
+    return retval
+
+
+def change_plan(request_id, ctx):
+    """The typed Change (#603), trust-gated like deny()."""
+    channel = ctx.get("channel")
+    key = approvals.canonical(request_id)
+    req = approvals.peek(key, channel)
+    if req is not None and not _is_plan(req):
+        retval = f"[{key}] is not a plan card: approve or deny it instead."
+        return retval
+    if not _note(ctx, key):
+        retval = (f"Change needs a note: ask them to type 'change {key} <what to change>' in one "
+                  "message.")
+        return retval
+    req = approvals.acquire(key, channel)
+    if req is None:
+        retval = _held_answer("request", key, channel, approvals)
+        return retval
+    try:
+        retval = run_changed(key, req, ctx)
+    finally:
+        approvals.release(key)
     return retval
 
 
@@ -187,6 +265,10 @@ def deny(request_id, ctx):
         return retval
     channel = ctx.get("channel")
     key = approvals.canonical(request_id)
+    if _is_plan(approvals.peek(key, channel)) and not _note(ctx, key):
+        retval = (f"Rejecting a plan needs a note: ask them to type 'reject {key} <why>' in one "
+                  "message.")
+        return retval
     req = approvals.acquire(key, channel)
     if req is None:
         retval = _held_answer("request", key, channel, approvals)
@@ -274,7 +356,7 @@ def _refuse(ctx, what, operators=False):
 
 
 _CLICK_LABELS = {
-    "approve_command": "Approve", "deny_command": "Deny",
+    "approve_command": "Approve", "deny_command": "Deny", "change_plan": "Change",
     "open_skill_pr": "Open PR", "decline_skill": "Decline",
 }
 _QUEUES = {"open_skill_pr": proposals, "decline_skill": proposals}
@@ -479,6 +561,12 @@ def run_approved(request_id, req, ctx):
     always), run it under the channel policy, report."""
     approvals.finish(request_id)
     payload = req.get("payload")
+    if _is_plan(req):
+        # A plan card (#603): approving it sends the decision to the session.
+        # Nothing runs here, whatever the card's text says.
+        from . import peers
+        retval = peers.decide(req, "approved", _note(ctx, request_id), ctx)
+        return retval
     if payload and payload.get("kind") == "mcp":
         # A non-shell approval (#299): route on the payload kind rather than
         # running the display string as a command. mcp.run_payload re-reads the
@@ -544,6 +632,7 @@ def dispatch(name, args, ctx):
             "propose_skill": "open a skill PR",
             "decline_skill": "decline a skill proposal",
             "deny_command": "deny a mutating command",
+            "change_plan": "answer a plan card",
         }.get(name, "approve a mutating command")
         return _refuse(ctx, what, operators=name not in _CHANNEL_TOOLS)
     if name == "reload_skills":
@@ -554,6 +643,9 @@ def dispatch(name, args, ctx):
         return retval
     if name == "deny_command":
         retval = deny(args.get("request_id", ""), ctx)
+        return retval
+    if name == "change_plan":
+        retval = change_plan(args.get("request_id", ""), ctx)
         return retval
     if name == "propose_skill":
         retval = learning.propose(args.get("request_id", ""), ctx, scope=args.get("scope"))

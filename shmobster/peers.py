@@ -88,6 +88,11 @@ _PENDING = {}
 # reply socket path -> {"srv", "at"}: the listening socket of each thread that
 # messaged a session in the last hour.
 _LISTENERS = {}
+# (channel, thread_ts, session name) -> the session's latest reply in that
+# thread, kept so a plan card quotes what the session sent, not the model's
+# retelling of it (#603). In memory, like the rest.
+_LAST_REPLY = {}
+_PLAN_MAX = 20000
 _LOCK = threading.Lock()
 _SEL = None
 _deliver = None
@@ -454,6 +459,8 @@ def _received(line, rpath):
     m = _BODY.match(content.strip())
     body = (m.group(1) if m else content)[:_MAX_TEXT]
     logging.info("peers: reply from %r for %s (%d chars)", pend["name"], pend["channel"], len(body))
+    with _LOCK:
+        _LAST_REPLY[(pend["channel"], pend["thread_ts"], pend["name"])] = body
     threading.Thread(target=_safe_deliver, args=(pend["channel"], pend["thread_ts"], pend["name"], body),
                      daemon=True).start()
 
@@ -564,6 +571,13 @@ TOOLS = [
                    "message, a trusted user chose to send anyway. Ignored otherwise.")}),
           ["name", "text"]),
 ]
+TOOLS.append(_tool(
+    "request_plan_approval",
+    "When a Claude session this channel messages has replied with a plan and asks for approval, "
+    "put that reply on an approval card: Approve, Change or Reject, decided by a trusted user. "
+    "The card quotes the session's latest reply in this thread exactly; you do not pass the plan. "
+    "The decision and the person's note go to the session directly. End this turn after calling it.",
+    _NAME, ["name"]))
 NAMES = {t["function"]["name"] for t in TOOLS}
 _TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_session"}
 
@@ -638,6 +652,60 @@ def _overload_gate(target, args, ctx, channel, user_id):
     return retval
 
 
+PLAN_KIND = "plan"
+# What each decision says to the session, and the receipt's verb.
+_VERDICTS = {"approved": "APPROVED", "change": "CHANGE REQUESTED", "rejected": "REJECTED"}
+
+
+def _plan_card(target, ctx):
+    """Park the session's latest reply in this thread as a plan card (#603)."""
+    channel, thread_ts = ctx.get("channel"), ctx.get("thread_ts")
+    if target not in grants(channel):
+        return (f"REFUSED: this channel has no grant for session '{target}'.")
+    with _LOCK:
+        plan = _LAST_REPLY.get((channel, thread_ts, target))
+    if not plan:
+        return (f"REFUSED: session '{target}' has not replied in this thread since I started, so there "
+                "is no plan of its to put on a card. Ask it to send the plan as a reply here.")
+    from . import approvals
+    plan = plan[:_PLAN_MAX]
+    key = approvals.add(
+        f"Plan from Claude session '{target}':\n{plan}", channel,
+        f"a plan from Claude session '{target}'", requester=ctx.get("user_id"), thread_ts=thread_ts,
+        payload={"kind": PLAN_KIND, "session": target})
+    retval = (f"Plan card [{key}] parked for session '{target}'. A trusted user decides it: Approve, "
+              "Change or Reject, with a note; the decision goes to the session directly. End this turn now.")
+    return retval
+
+
+def decide(req, verdict, note, ctx):
+    """Send a trusted human's decision on a plan card to its session (#603).
+    Written by this code from the click or the person's own typing, never by
+    the model; the note goes as they wrote it (after the usual redaction).
+    Returns the receipt, which says plainly when the session was not reached.
+    Not subject to the overload hold (#601): the session asked for this answer."""
+    from . import build, config, identity
+    channel, user_id = ctx.get("channel"), ctx.get("user_id")
+    target = (req.get("payload") or {}).get("session") or ""
+    word = _VERDICTS[verdict]
+    agent = config.AGENT_LABEL or "shmobster"
+    who = identity.mention(user_id, channel)
+    body = (f"[via channel {channel} of the {agent} agent, shmobster {build()}; decided by user {user_id}, "
+            "a trusted user of this channel, on a plan card]\n"
+            f"Your plan was {word}." + (f" Their note, as they wrote it:\n<note>\n{note}\n</note>" if note else
+                                        " They added no note.")
+            + "\n\n" + rules(channel, agent))
+    out = send(channel, ctx.get("thread_ts"), target, body, agent, from_human=True)
+    if out.startswith("sent"):
+        retval = f"PLAN {word} by {who}; sent to session '{target}'" + (f" with the note: {note}" if note else "")
+    else:
+        retval = (f"PLAN {word} by {who}, but NOT delivered to session '{target}': {out}. Tell the "
+                  "session by hand, or ask it to send the plan again.")
+    logging.info("peers: plan decision %s for %r in %s: %s", word, target, channel,
+                 "delivered" if out.startswith("sent") else "not delivered")
+    return retval
+
+
 def dispatch(name, args, ctx):
     """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app,
     policy (the channel's, resolved for this turn), turn (this turn's token)."""
@@ -652,6 +720,8 @@ def dispatch(name, args, ctx):
     target = (args.get("name") or "").strip()
     if not target:
         return "REFUSED: name a session"
+    if name == "request_plan_approval":
+        return _plan_card(target, ctx)
     if name == "grant_claude_session":
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"

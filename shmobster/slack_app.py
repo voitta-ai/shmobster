@@ -519,6 +519,19 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         admin_tools.refuse_click(action["value"], ctx, action.get("action_id"))
         return
     req_id = action["value"]
+    # A plan card (#603): the note box's text rides the press, and goes to the
+    # session as written. Change and Reject need one; without it the press
+    # does nothing to the card, and the thread is told why.
+    if queue is approvals and (((approvals.peek(req_id, channel) or {}).get("payload") or {}).get("kind")) == "plan":
+        ctx["note"] = slack_blocks.plan_note(body, req_id)
+        if not ctx["note"] and action.get("action_id") in ("change_plan", "deny_command"):
+            try:
+                client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=ctx["user_id"],
+                                          text=f"[{req_id}]: write a note for the session in the box first, "
+                                               "then press the button again.")
+            except Exception:  # noqa: BLE001 -- the card is untouched either way
+                logging.exception("could not ask for a plan note")
+            return
     # Take the request before touching the card. Two deliveries of one press
     # land on two Bolt threads, and the loser -- whose pop finds nothing --
     # would otherwise overwrite the winner's output with "no pending request"
@@ -643,7 +656,8 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # stop meaning that once the answer is on the card. Denial is not failure,
     # so it gets its own mark rather than the one that reads as an error.
     slack_tools.react(client, channel, message_ts, remove="eyes",
-           add="white_check_mark" if action.get("action_id") == "approve_command" else "no_entry_sign")
+           add={"approve_command": "white_check_mark", "change_plan": "pencil2"}.get(
+               action.get("action_id"), "no_entry_sign"))
     if queue is approvals:
         _resume_thread(client, channel, thread_ts, req_id, req,
                        approved=action.get("action_id") == "approve_command",
@@ -763,6 +777,11 @@ def _peer_reply(channel, thread_ts, name, body):
 @app.action("approve_command")
 def on_approve(ack, body, client, action):
     _resolve(ack, body, client, action, admin_tools.run_approved)
+
+
+@app.action("change_plan")
+def on_change_plan(ack, body, client, action):
+    _resolve(ack, body, client, action, admin_tools.run_changed)
 
 
 @app.action("deny_command")

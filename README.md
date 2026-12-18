@@ -803,6 +803,21 @@ machine's channel layout is versioned separately from the token/key config:
     agent says in the thread that they chose it. Nothing is said about a session
     this channel has no grant for. A figure that
     cannot be read never holds a message.
+    **Plan cards (#603, Slack).** When a session replies with a plan and asks
+    for approval, the agent can call `request_plan_approval` with the session's
+    name. The card quotes the session's latest reply in this thread exactly. It
+    does not quote the model's retelling of it. The card has a note box and
+    three buttons: Approve, Change and Reject. Change and Reject need a note.
+    Only a trusted user's press decides. The decision and the note go straight
+    to the session, written by shmobster, not by the model. The note goes as it
+    was typed, after the usual redaction of credentials. The typed twins are
+    `approve <id> [note]`, `change <id> <note>` and `reject <id> <note>`
+    (`deny` works too), and the note is read from the person's own message.
+
+    A plan card is an ordinary parked request. It uses the same ids, holds the
+    thread's resume like any other card, and is dropped by a restart. The
+    receipt says when the decision could not reach the session. A decision is
+    not held for an overloaded session (#601), since the session asked for it.
     Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,

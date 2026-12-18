@@ -761,6 +761,13 @@ def _peer_reply(channel, thread_ts, name, body):
         logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
         return
     context = _thread_context(client, channel, thread_ts, None)
+    # peers._received checked the key when the reply arrived; checked again
+    # here, after the Slack reads, so a reload that turned it off meanwhile
+    # starts no turn (#607 review).
+    if not policy_mod.claude_sessions(channel):
+        logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
+                        name, channel)
+        return
     try:
         reply = handler.handle(peers.reply_turn_text(name, body), thread_context=context,
                                channel=channel, thread_ts=thread_ts, user_id=None,
@@ -1225,7 +1232,7 @@ def main():
     if _as_users:
         logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
                         "person, typed approvals included (#598)", _as_users)
-    _peer_channels = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("claude_sessions"))
+    _peer_channels = sorted(c for c in config.CHANNEL_POLICIES if policy_mod.claude_sessions(c))
     if _peer_channels:
         peers.start(_peer_reply)
         logging.warning("Claude sessions on this host can be messaged from %s, with a trusted "

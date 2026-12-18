@@ -5778,4 +5778,48 @@ _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])
 _gw566._TEXT_LIMITS.clear(); _gw566._TEXT_LIMITS.update(_saved566b[3])
 handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME = _saved566b[4:]
 
+# --- #607: Claude-session clearance is the policy key, enforced by the gate ---
+from shmobster import peers as _peers607  # noqa: E402
+_saved607 = (dict(config.CHANNEL_POLICIES), config.DEFAULT_POLICY, llm.complete, _peers607._deliver)
+config.CHANNEL_POLICIES["C607ON"] = {"cwd": _sk_cwd, "claude_sessions": True}
+config.CHANNEL_POLICIES["C607STR"] = {"cwd": _sk_cwd, "claude_sessions": "yes"}
+config.CHANNEL_POLICIES["C607OFF"] = {"cwd": _sk_cwd}
+config.DEFAULT_POLICY = {**(config.DEFAULT_POLICY or {}), "claude_sessions": True}
+assert policy.claude_sessions("C607ON"), "boolean true on the channel's own entry: on"
+assert not policy.claude_sessions("C607STR"), "a truthy non-boolean is not true"
+assert not policy.claude_sessions("C607OFF"), "unset on the channel: off"
+assert not policy.claude_sessions("C607NONE"), "default_policy never turns it on"
+# the send is the gate, so a plan decision is refused too
+assert _peers607.send("C607OFF", "1.1", "ws:tab", "hi", "Ada", True) == _peers607.OFF
+_peers607._deliver = None
+assert _peers607.send("C607ON", "1.1", "ws:tab", "hi", "Ada", True) != _peers607.OFF, "on: past the key"
+# a late reply into a channel whose key is off is dropped before it is recorded
+_peers607._PENDING[("/s607", "/r607")] = {"at": time.time(), "channel": "C607OFF", "thread_ts": "1.1",
+                                          "name": "ws:tab", "hops": 0}
+_peers607._received(json.dumps({"msgV": 1, "from": "uds:/s607", "message": {"content": "plan"}}), "/r607")
+assert ("C607OFF", "1.1", "ws:tab") not in _peers607._LAST_REPLY, "off: the reply is not recorded"
+del _peers607._PENDING[("/s607", "/r607")]
+# describe_capabilities and the rules block say what the policy says
+assert "(claude_sessions): off" in tools.capabilities(policy.resolve("C607OFF"), "C607OFF")
+assert "(claude_sessions): on" in tools.capabilities(policy.resolve("C607ON"), "C607ON")
+assert "claude_sessions here: off" in _peers607.rules("C607OFF", "Ada")
+assert "claude_sessions here: on" in _peers607.rules("C607ON", "Ada")
+# a call made anyway, with the key off, is refused by the key's name
+_seen607 = []
+
+
+def _peer_call607(messages, tools=None):
+    done = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
+    if done:
+        _seen607.append(done[-1]["content"])
+        return _FakeMsg(content="reported")
+    return _FakeMsg(tool_calls=[_FakeCall("p1", "message_claude_session", '{"name": "ws:tab", "text": "hi"}')])
+
+
+llm.complete = _peer_call607
+handler.handle("ask the session", channel="C607OFF", thread_ts="1.1", user_id="U0TRUSTED")
+assert _seen607 and _seen607[-1] == _peers607.OFF, _seen607
+config.CHANNEL_POLICIES.clear(); config.CHANNEL_POLICIES.update(_saved607[0])
+config.DEFAULT_POLICY, llm.complete, _peers607._deliver = _saved607[1:]
+
 print(f"selfcheck OK -- shmobster {_b}")

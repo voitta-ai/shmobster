@@ -773,6 +773,15 @@ machine's channel layout is versioned separately from the token/key config:
     outside shmobster's sandbox, so give it only to a channel whose people you
     would hand your terminal. Policy-file only; Slack channels only.
 
+    Only the boolean `true` in the channel's own entry turns it on (#607):
+    `default_policy` never does, so a channel without a policy and a DM stay
+    off, and `"yes"` or `1` is off. The key is the whole of the clearance. With
+    it off, the session tools are not offered, a call made anyway is refused
+    with a line naming the key, a plan decision is not sent, and a reply that
+    arrives after the key was turned off starts no turn. `describe_capabilities`
+    and the rules block a session receives both show the key's value, so the
+    agent reports what the policy says, never a clearance of its own.
+
     A trusted user lists the host's sessions with each one's grant
     (`list_claude_sessions`) and grants or revokes a session by name
     (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the

@@ -799,10 +799,12 @@ machine's channel layout is versioned separately from the token/key config:
     0 or null to turn it off. The agent tells the thread the figures and two
     choices: start a fresh session from a handoff, or send anyway. It counts
     only when a trusted user's own message, after the warning and within an
-    hour, says "send anyway", and only for the same text that was held; the
-    agent says in the thread that they chose it. Nothing is said about a session
-    this channel has no grant for. A figure that
-    cannot be read never holds a message.
+    hour, says "send anyway"; what goes out is the message that was held, as it
+    was held, and the agent says in the thread that they chose it. When a
+    figure cannot be read, the message is sent and the thread is told it was
+    not checked. Nothing is said about a session this channel has no grant
+    for.
+
     **Plan cards (#603, Slack).** When a session replies with a plan and asks
     for approval, the agent can call `request_plan_approval` with the session's
     name. The card quotes the session's latest reply in this thread exactly. It

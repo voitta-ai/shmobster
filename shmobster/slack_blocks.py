@@ -154,6 +154,9 @@ def approval(req_id, req):
     message that outlives the process, and both ways of acting on it -- the
     button and a human typing the id -- must resolve to nothing after a restart
     rather than to whichever request inherited its number."""
+    if ((req.get("payload") or {}).get("kind")) == "plan":
+        retval = _plan(req_id, req)
+        return retval
     reason = escape(redact.scrub(req["reason"]))
     warning = policy.tree_warning(req["command"])
     retval = [
@@ -201,6 +204,40 @@ def approval(req_id, req):
             ],
         },
     ]
+    return retval
+
+
+PLAN_NOTE = "plan_note"
+
+
+def _plan(req_id, req):
+    """A plan card (#603): the session's plan, inert, a note box, and Approve,
+    Change, Reject. The note is read from the box when a button is pressed and
+    goes to the session as written; Change and Reject need one."""
+    session = escape(redact.scrub((req.get("payload") or {}).get("session") or ""))
+    retval = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": (
+            f":clipboard: *Plan for approval* [{req_id}] from Claude session `{session}`\n"
+            + _command(req))}},
+        {"type": "input", "block_id": f"{PLAN_NOTE}_{req_id}", "optional": True,
+         "label": {"type": "plain_text", "text": "Note to the session (needed for Change and Reject)"},
+         "element": {"type": "plain_text_input", "action_id": PLAN_NOTE, "multiline": True}},
+        {"type": "actions", "block_id": f"approval_{req_id}", "elements": [
+            {"type": "button", "action_id": "approve_command", "style": "primary",
+             "text": {"type": "plain_text", "text": "Approve"}, "value": req_id},
+            {"type": "button", "action_id": "change_plan",
+             "text": {"type": "plain_text", "text": "Change"}, "value": req_id},
+            {"type": "button", "action_id": "deny_command", "style": "danger",
+             "text": {"type": "plain_text", "text": "Reject"}, "value": req_id},
+        ]},
+    ]
+    return retval
+
+
+def plan_note(body, req_id):
+    """The note typed into a plan card's box, from a button press's state."""
+    vals = (((body or {}).get("state") or {}).get("values") or {}).get(f"{PLAN_NOTE}_{req_id}") or {}
+    retval = ((vals.get(PLAN_NOTE) or {}).get("value") or "").strip()
     return retval
 
 
@@ -284,7 +321,7 @@ def receipt(result):
     return retval
 
 
-_CLAIMED_VERB = {"approve_command": "Approving", "deny_command": "Denying"}
+_CLAIMED_VERB = {"approve_command": "Approving", "deny_command": "Denying", "change_plan": "Sending changes for"}
 
 
 def claimed(action_id, req_id, user_id, req):

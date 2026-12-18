@@ -199,7 +199,10 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # (#233). A failure that printed something read exactly like a success, and
     # the turn carried on from it -- which is how a turn ends up reporting what
     # a command "found" when the command was declining to run at all.
-    if not approved:
+    if result.startswith("PLAN "):
+        # A plan card (#603): nothing ran; the decision went to the session.
+        body = f"it was a plan card, and nothing ran. The decision went to the session:\n{redact.scrub(result)}"
+    elif not approved:
         body = "it did not run."
     else:
         # The exit code and stderr are in the output (#528); point at them, so
@@ -475,7 +478,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 name = call.function.name
                 if name in admin_tools.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
-                           "resumed_by": resumed_by}
+                           "resumed_by": resumed_by,
+                           # A plan card's note is read from the person's own
+                           # message (#603); a resumed turn's text is ours.
+                           "asker_text": "" if resumed_by else text}
                     result = admin_tools.dispatch(name, args, ctx)
                     # An admin tool (set_policy) may have just changed this channel's
                     # policy; re-resolve so the rest of THIS turn's tool calls see the

@@ -296,7 +296,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     tool_schemas += mcp.tool_schemas(channel, policy)
     # Claude sessions on the host (#542): a Slack thread only, since a reply
     # comes back as a turn the Slack ingest runs there.
-    if policy.get("claude_sessions") and surface is not None and surface.client is not None:
+    if policy_mod.claude_sessions(channel) and surface is not None and surface.client is not None:
         tool_schemas += peers.TOOLS
     system = _system_prompt()
     if skill_menu:
@@ -488,12 +488,17 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # new scope instead of the stale dict from turn start (#58).
                     policy = policy_mod.resolve(channel, user_id)
                     spend.begin(channel, policy)
-                elif name in peers.NAMES and policy.get("claude_sessions"):
+                elif name in peers.NAMES and policy_mod.claude_sessions(channel):
                     result = peers.dispatch(name, args, {
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
                         "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
                         "via_app": via_app, "policy": policy, "turn": turn_token,
                         "asker_text": text})
+                elif name in peers.NAMES:
+                    # The gate, not the prompt (#607): the tools are not offered
+                    # here, and a call made anyway is refused by the key's name,
+                    # so the agent has the policy's answer to repeat.
+                    result = peers.OFF
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

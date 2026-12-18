@@ -635,6 +635,12 @@ def capabilities(policy, channel=None):
     lines.append("- skills loadable here: " + _listed(skills.names(channel), "none"))
     lines.append("- MCP tools here (read runs; mutate parks for approval): "
                  + _listed(mcp.configured_tools(policy), "none"))
+    # Read from the key, so "may I talk to another agent?" has the policy's
+    # answer and never the agent's own (#607).
+    lines.append("- messaging Claude sessions on this host (claude_sessions): " + (
+        "on, to each session a trusted user has granted; the session runs outside the sandbox"
+        if policy_mod.claude_sessions(channel) else
+        "off; only the operator can turn it on, in the policy file, and no approval in a channel can"))
     if policy.get("unattended"):
         # Say it here rather than leaving it to be discovered: a channel where
         # nothing parks looks identical to a channel nobody has asked anything

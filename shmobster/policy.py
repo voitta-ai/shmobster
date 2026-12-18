@@ -41,6 +41,19 @@ def agents_as_users(channel):
     return retval
 
 
+def claude_sessions(channel):
+    """Whether this channel itself sets `claude_sessions` to true (#542, #607).
+
+    The one answer to "may this channel talk to Claude sessions": the tools,
+    the gate, a late reply, describe_capabilities and the rules block all read
+    it here, so an agent's own account of its clearance can only repeat it.
+    Read like agents_as_users: the channel's own entry, never default_policy,
+    and only the boolean true counts."""
+    channel = linked(channel) or channel
+    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("claude_sessions") is True
+    return retval
+
+
 USER_DEFAULT = "*"
 
 

@@ -756,6 +756,12 @@ def _peer_reply(channel, thread_ts, name, body):
     as a turn there and post the answer, as a resume does. The turn has no
     asker, so nothing in the reply satisfies a trusted-user check."""
     client = app.client
+    # A reply socket outlives a policy reload by up to a day, so a channel
+    # whose key was turned off since it sent gets no turn from the answer (#607).
+    if not policy_mod.claude_sessions(channel):
+        logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
+                        name, channel)
+        return
     why = slack_privacy.closed(client, channel)
     if why is not None:
         logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
@@ -1225,7 +1231,7 @@ def main():
     if _as_users:
         logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
                         "person, typed approvals included (#598)", _as_users)
-    _peer_channels = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("claude_sessions"))
+    _peer_channels = sorted(c for c in config.CHANNEL_POLICIES if policy_mod.claude_sessions(c))
     if _peer_channels:
         peers.start(_peer_reply)
         logging.warning("Claude sessions on this host can be messaged from %s, with a trusted "

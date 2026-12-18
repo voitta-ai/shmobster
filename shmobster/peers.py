@@ -605,6 +605,19 @@ def _overload_gate(target, args, ctx, channel, user_id):
     found = [s for s in sessions() if s["name"] == target]
     if len(found) != 1:
         return (None, text, "")     # send() says why it cannot resolve the name
+    key = (channel, ctx.get("thread_ts"), target)
+    now = time.time()
+    with _LOCK:
+        warned = _WARNED.get(key)
+        if warned and now - warned["at"] >= _WARN_WINDOW:
+            warned = None
+    # A send-anyway call answers a held message, whatever the figures read
+    # now: if the session recovered (or its figures became unreadable) since
+    # the warning, what goes out is still the held text, never the model's
+    # placeholder for it (#631 review). Once it no longer needs the override,
+    # it needs no consent either.
+    if args.get("send_anyway") is True and warned:
+        text = warned["text"]
     h = health(found[0]["record"])
     over, unknown = [], []
     if max_ctx is not None:
@@ -620,13 +633,11 @@ def _overload_gate(target, args, ctx, channel, user_id):
     if not over:
         note = (f" Its {' and '.join(unknown)} could not be read, so it was not checked against "
                 "this channel's limits; say so in the thread." if unknown else "")
+        if args.get("send_anyway") is True and warned:
+            with _LOCK:
+                _WARNED.pop(key, None)
+            note += " This sent the message that was held earlier, as it was held."
         return (None, text, note)
-    key = (channel, ctx.get("thread_ts"), target)
-    now = time.time()
-    with _LOCK:
-        warned = _WARNED.get(key)
-        if warned and now - warned["at"] >= _WARN_WINDOW:
-            warned = None
     who = [user_id] + list(ctx.get("resumed_by") or ())
     trusted = all(u and config.is_trusted(u, channel) for u in who)
     # Consent is read from the trusted person's own message, not taken from

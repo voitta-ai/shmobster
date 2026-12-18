@@ -469,6 +469,13 @@ def _received(line, rpath):
     if not isinstance(content, str):
         logging.warning("peers: dropped a message from %r with no text", pend["name"])
         return
+    from . import policy as policy_mod
+    # Turned off since the thread sent: the reply is dropped before it is
+    # recorded, so it cannot supersede an open plan card either (#607 review).
+    if not policy_mod.claude_sessions(pend["channel"]):
+        logging.warning("peers: dropped a reply from %r for %s: claude_sessions is off there",
+                        pend["name"], pend["channel"])
+        return
     m = _BODY.match(content.strip())
     body = (m.group(1) if m else content)[:_MAX_TEXT]
     logging.info("peers: reply from %r for %s (%d chars)", pend["name"], pend["channel"], len(body))

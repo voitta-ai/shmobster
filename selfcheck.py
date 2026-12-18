@@ -5793,6 +5793,12 @@ assert not policy.claude_sessions("C607NONE"), "default_policy never turns it on
 assert _peers607.send("C607OFF", "1.1", "ws:tab", "hi", "Ada", True) == _peers607.OFF
 _peers607._deliver = None
 assert _peers607.send("C607ON", "1.1", "ws:tab", "hi", "Ada", True) != _peers607.OFF, "on: past the key"
+# a late reply into a channel whose key is off is dropped before it is recorded
+_peers607._PENDING[("/s607", "/r607")] = {"at": time.time(), "channel": "C607OFF", "thread_ts": "1.1",
+                                          "name": "ws:tab", "hops": 0}
+_peers607._received(json.dumps({"msgV": 1, "from": "uds:/s607", "message": {"content": "plan"}}), "/r607")
+assert ("C607OFF", "1.1", "ws:tab") not in _peers607._LAST_REPLY, "off: the reply is not recorded"
+del _peers607._PENDING[("/s607", "/r607")]
 # describe_capabilities and the rules block say what the policy says
 assert "(claude_sessions): off" in tools.capabilities(policy.resolve("C607OFF"), "C607OFF")
 assert "(claude_sessions): on" in tools.capabilities(policy.resolve("C607ON"), "C607ON")

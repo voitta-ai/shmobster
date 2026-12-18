@@ -756,17 +756,18 @@ def _peer_reply(channel, thread_ts, name, body):
     as a turn there and post the answer, as a resume does. The turn has no
     asker, so nothing in the reply satisfies a trusted-user check."""
     client = app.client
-    # A reply socket outlives a policy reload by up to a day, so a channel
-    # whose key was turned off since it sent gets no turn from the answer (#607).
-    if not policy_mod.claude_sessions(channel):
-        logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
-                        name, channel)
-        return
     why = slack_privacy.closed(client, channel)
     if why is not None:
         logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
         return
     context = _thread_context(client, channel, thread_ts, None)
+    # peers._received checked the key when the reply arrived; checked again
+    # here, after the Slack reads, so a reload that turned it off meanwhile
+    # starts no turn (#607 review).
+    if not policy_mod.claude_sessions(channel):
+        logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
+                        name, channel)
+        return
     try:
         reply = handler.handle(peers.reply_turn_text(name, body), thread_context=context,
                                channel=channel, thread_ts=thread_ts, user_id=None,

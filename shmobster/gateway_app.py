@@ -1933,10 +1933,20 @@ def _approval(data):
     bare = None if m else approvals.bare_decision(text)
     if (m is None and bare is None) or not admin_tools.is_trusted(user, channel_of(data)) or _tool(data):
         return None
-    if m is None and not approvals.pending_ids(channel_of(data), _thread(data)):
-        return None       # nothing open to answer: an ordinary message, for the model
+    req_id = m.group(2) if m else None
+    if m is None:
+        # Which card a bare word means is read now, as it arrives, not when its
+        # lane gets to it: a card parked in between is not one they could mean
+        # (#620 review). One open card, not a plan (#632), is that card; with
+        # several the lane only replies.
+        ids = approvals.pending_ids(channel_of(data), _thread(data))
+        if not ids:
+            return None       # nothing open to answer: an ordinary message, for the model
+        sole = approvals.peek(ids[0], channel_of(data)) if len(ids) == 1 else None
+        if sole is not None and ((sole.get("payload") or {}).get("kind")) != "plan":
+            req_id = ids[0]
     approved = m.group(1).lower() == "approve" if m else bare
-    retval = (approved, m.group(2) if m else None, channel_of(data), user, GatewaySurface(medium),
+    retval = (approved, req_id, channel_of(data), user, GatewaySurface(medium),
               _thread(data), data.get("message_id"))
     return retval
 
@@ -2075,34 +2085,18 @@ def _run_acquired(approved, req_id, req, channel, user, surface):
 
 
 def _resolve_bare(approved, channel, user, surface, said_in, mid):
-    """A trusted user's bare `approve` / `deny` (#620): the one card open in the
-    thread it was said in, or a reply naming the open ones. Never a silent
-    miss, and with several open never a guess -- nor all of them. While it is
-    handled no turn may withdraw a card here."""
+    """A trusted user's bare `approve` / `deny` (#620) that did not name one
+    card as it arrived: a reply naming the open ones. Never a silent miss, and
+    never a guess -- nor all of them. It decides nothing: a card it picked here
+    could be one parked after they typed."""
     verb = "approve" if approved else "deny"
-    req, plan = None, False
-    token = approvals.begin_answer(channel, said_in)
-    try:
-        ids = approvals.pending_ids(channel, said_in)
-        # Taken while the hold is on, so the card cannot be withdrawn between
-        # being counted and being taken; run after it is off, so the turn it
-        # resumes may withdraw what it supersedes.
-        sole = approvals.peek(ids[0], channel) if len(ids) == 1 else None
-        # A plan card is decided only by its id typed (#632), never by a bare word.
-        plan = ((sole or {}).get("payload") or {}).get("kind") == "plan"
-        req = approvals.acquire(ids[0], channel, by=user) if sole is not None and not plan else None
-    finally:
-        approvals.end_answer(channel, said_in, token)
-    if req is not None:
-        _run_acquired(approved, ids[0], req, channel, user, surface)
-        return
-    if len(ids) == 1 and plan:
-        text = f"[{ids[0]}] is a plan card: reply `{verb} {ids[0]}` to decide it."
-    elif len(ids) > 1:
+    ids = approvals.pending_ids(channel, said_in)
+    if len(ids) == 1:
+        text = (f"[{ids[0]}] is open here; it is a plan card or appeared after your message. "
+                f"Reply `{verb} {ids[0]}` to decide it.")
+    elif ids:
         text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
                 f"Reply `{verb} <id>` for the one you mean.")
-    elif ids:
-        text = f"[{ids[0]}] is already being acted on."
     else:
         text = f"No card is open here to {verb}."
     send(channel, text, reply_to=mid if said_in != _THREAD else None, thread=said_in)

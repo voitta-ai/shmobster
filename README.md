@@ -1446,8 +1446,10 @@ message names the card (`approve <id>`), or when it is only `approve` or
 `deny` and exactly one card is open in that thread. Anything else is refused
 with the open ids, and the agent asks which one is meant. "Looks fine,
 approve" with three cards open approves none of them. On the gateway a bare
-`approve` or `deny` is answered without a model turn: it decides the one open
-card, or replies with the open ids. While a trusted person's message that answers cards (it says
+`approve` or `deny` is answered without a model turn: it decides the card
+that was the one open when the message arrived, or replies with the open ids.
+A typed decision opens the message (after any mention or the agent's name):
+"do not approve <id>" names no decision. While a trusted person's message that answers cards (it says
 approve or deny) is being handled, from the moment it arrives, the agent
 cannot withdraw a card parked in that thread before it: a concurrent turn once
 withdrew the card a person had just typed "Approve" for. Cards parked after it

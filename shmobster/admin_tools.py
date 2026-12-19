@@ -202,9 +202,15 @@ def _typed_plan_ok(ctx, key, verbs):
 
 
 def _names_card(ctx, key, verbs):
-    """Whether the person's own message is one of `verbs` followed by `key`."""
+    """Whether the person's own message is a decision on `key`: it opens, after
+    any mentions and this agent's name, with one of `verbs` and then the id.
+    The verb anywhere would let "do not approve <id>" count as approving it
+    (#620 review)."""
     text = ctx.get("asker_text") or ""
-    retval = bool(re.search(r"\b(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key) + r"(?![\w-])", text, re.I))
+    label = re.escape(config.AGENT_LABEL) if config.AGENT_LABEL else r"(?!)"
+    lead = r"^\s*(?:(?:<@\w+>|@?" + label + r")[\s,:]*)*"
+    retval = bool(re.match(lead + r"(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key) + r"(?![\w-])",
+                           text, re.I))
     return retval
 
 

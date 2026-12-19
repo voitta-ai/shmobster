@@ -65,7 +65,7 @@ files:
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v2.18.0   # a clone, not a package: exec classifier + secret_redact; boot refuses < 2.0.1
+  - voitta-ai/voitta-yolt, pinned at v3.0.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -1096,7 +1096,7 @@ and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
 X" means their `git pull`, not this repo's. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v2.18.0   # yolt_gate.YOLT_PIN
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.0.0   # yolt_gate.YOLT_PIN
     git -C /path/to/skillz pull            # and each other skills.paths entry
     git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
     git pull && .venv/bin/pip install --require-hashes -r requirements.txt
@@ -1181,6 +1181,7 @@ A command has to clear all of these. The model's opinion is not one of them.
 | Gate | Question it answers | Lives in |
 |---|---|---|
 | YOLT verdict | does this mutate anything? (YOLT's rules only, #148) | `yolt_gate.py` -> voitta-yolt |
+| Rewrite (#647) | ...or is it a shape nobody can read reliably? | `tools.run_shell` -- back to the agent, no card |
 | Refusal (#172) | ...or did the classifier refuse it outright? | `tools.run_shell` -- skips the grant layer |
 | Self-modification | is it the deployment's own config (#147), its standing prompt (#174), or git's own directory (#184)? | `policy.py` + the sandbox profile |
 | Egress (#149) | ...or reach a host this channel was not given? | `policy.check_egress` |
@@ -1208,6 +1209,26 @@ going to park -- two things about it are deliberate rather than incidental:
   both buttons. A human is still the last word here as everywhere else (#105);
   overriding a refusal should read as a decision rather than as a click in a
   queue.
+
+### A shape nobody can read is rewritten, not carded (#647)
+
+voitta-yolt 3.0.0 adds a fifth verdict, `reject`, for shell shapes the
+tree-sitter bash parser reads wrongly. The first is a redirect hung on an
+`&&` list that is a pipeline stage: `cd d && git log 2>&1 | head` parses as
+`(cd d && git log) 2>&1 | head`, so a `cd` that bash runs lands inside a
+pipeline stage that moves nothing (#620). The grant layer reads the same
+tree, so a reject is final in every channel, unattended included, and never
+reaches it.
+
+It is a request to the agent, not a question for a person. The command does
+not run, nothing parks, and the agent gets `NOT RUN -- rewrite needed (n of
+3)` with YOLT's reason, which names the simpler form (`git -C d log 2>&1 |
+head`, or `cd d` on its own line). The third reject in one turn parks a card
+marked as a classifier refusal, so a loop ends with a person deciding.
+
+The boot checks that the classifier really rejects such a shape, rather than
+trusting its version: an older one answers something else, and every such
+command would then fall through to the grant layer again.
 
 ### After an approval, the turn carries on (#169)
 

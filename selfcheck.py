@@ -975,7 +975,7 @@ policy.resolve = lambda ch, user_id=None: _pols.get(ch, {})
 _seen_pol = []
 
 
-def _rec_tools(name, args, pol, channel=None, thread_ts=None, user_id=None):
+def _rec_tools(name, args, pol, channel=None, thread_ts=None, user_id=None, turn=None):
     _seen_pol.append(pol)
     return "ok"
 
@@ -1202,7 +1202,7 @@ if True:
         _leaked.append(json.dumps(messages))
         return _FakeMsg(content="done")
 
-    tools.dispatch = lambda name, args, pol, channel=None, thread_ts=None, user_id=None: _akia
+    tools.dispatch = lambda name, args, pol, channel=None, thread_ts=None, user_id=None, turn=None: _akia
     llm.complete = lambda messages, tools=None: (
         _FakeMsg(tool_calls=[_FakeCall("t", "run_shell", '{"command":"env"}')])
         if not _leaked and _cap_tool(messages, tools) else _FakeMsg(content="done")
@@ -2002,7 +2002,8 @@ _ya_good = _yolt_stub("good.py", (
     "flag = '--no-user-allow' in sys.argv[1:]\n"
     "cmd = sys.argv[-1]\n"
     "mutating = cmd.split(' ')[0] in ('rm', 'git')\n"
-    "print(json.dumps({'decision': 'unsafe' if mutating else 'unknown',\n"
+    "verdict = 'reject' if '2>&1 |' in cmd else 'unsafe' if mutating else 'unknown'\n"
+    "print(json.dumps({'decision': verdict,\n"
     "                  'reason': ' '.join(sys.argv[1:-1]),\n"
     "                  'allow_patterns': 0 if flag else 106}))\n"
 ))
@@ -5198,6 +5199,8 @@ try:
     _calls = {"n": 0}
 
     def _flaky(command, flags=(yolt_gate._NO_USER_ALLOW,), cwd=None):
+        if command == yolt_gate._REJECT_PROBE:
+            return ({"decision": "reject"}, None)
         _calls["n"] += 1
         if _calls["n"] < 3:
             return (None, "yolt error: [Errno 35] Resource temporarily unavailable")

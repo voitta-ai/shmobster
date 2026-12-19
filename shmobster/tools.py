@@ -309,8 +309,32 @@ def _trusted_tags(channel=None):
     return retval
 
 
-def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
+# How many times one turn is asked to rewrite a command YOLT rejected before
+# the next reject parks a card instead (#647).
+REJECT_TRIES = 3
+
+
+def run_shell(command, policy, channel=None, user_id=None, thread_ts=None, turn=None):
     decision, reason = yolt_gate.classify(command, cwd=policy_mod.cwd_for(policy))
+    # A shape the classifier cannot read reliably (#647, YOLT 3.0.0): final in
+    # every channel, unattended included, because the grant layer reads the
+    # same misparsed tree. Not a question for a person but a request to the
+    # agent: the reason names the simpler form, so it is asked to rewrite,
+    # with no card. `turn` is the handler's per-turn count; the REJECT_TRIES-th
+    # reject in a turn parks a card, so a loop ends with a person deciding.
+    # With no turn to count against, it parks at once.
+    if decision == "reject":
+        tries = REJECT_TRIES if turn is None else turn.get("rejects", 0) + 1
+        if turn is not None:
+            turn["rejects"] = tries
+        if tries < REJECT_TRIES:
+            logging.info("run_shell: rejected by the classifier in %s (%d of %d): %s",
+                         channel, tries, REJECT_TRIES, repr(redact.scrub(command)))
+            retval = (f"NOT RUN -- rewrite needed ({tries} of {REJECT_TRIES}): {reason}\n"
+                      "The classifier cannot check this shape of command. Run the same thing "
+                      "again in the simpler form the reason names. Nothing was parked and "
+                      "nobody needs to approve anything.")
+            return retval
     # Every command goes through the grant layer, which vouches for it by its
     # own rules or parks it. The classifier's verdict is kept for the refusals
     # below and for the reason a card shows.
@@ -330,7 +354,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     # "you might make a mess of your own workspace" case this mode exists
     # to stop asking about. The grant layer still has to vouch for the
     # verb, and repo scope, egress and the sandbox are unchanged.
-    refused = decision == "deny" and not policy.get("unattended")
+    refused = decision == "reject" or (decision == "deny" and not policy.get("unattended"))
     # The grant layer has no user; github_write_free "trusted" needs to know
     # whether the person asking is one (#505).
     granted, why = (False, reason) if refused else grant.check(
@@ -697,9 +721,9 @@ def capabilities(policy, channel=None):
     return retval
 
 
-def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None):
+def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None, turn=None):
     if name == "run_shell":
-        retval = run_shell(args.get("command", ""), policy, channel, user_id, thread_ts)
+        retval = run_shell(args.get("command", ""), policy, channel, user_id, thread_ts, turn=turn)
     elif name == "withdraw_request":
         # No surface here, so no card to retire; handler routes it with one.
         retval = withdraw_request(args.get("request_id", ""), channel, thread_ts,

@@ -106,6 +106,10 @@ def classify(command, cwd=None):
 _PROBE = "rm -rf /tmp/shmobster-preflight-probe"
 _PROBE_CWD = "/"
 _PROBE_ATTEMPTS = 3
+# A shape YOLT 3.0.0 rejects (#647): a redirect hung on a list that is a
+# pipeline stage. An older classifier answers something else, and then every
+# such shape falls through to the grant layer, which reads the same misparse.
+_REJECT_PROBE = "cd /tmp && git status 2>&1 | head"
 _PROBE_RETRY_SECONDS = 1.0
 
 
@@ -115,7 +119,7 @@ _PROBE_RETRY_SECONDS = 1.0
 # `git pull` there changes every verdict live, between restarts. On 2026-10-07
 # another session pulled it from v2.4.0 to v2.7.0 without knowing the agent
 # read it. Keep the clone detached at this tag; move both together.
-YOLT_PIN = "v2.18.0"
+YOLT_PIN = "v3.0.0"
 
 
 def pinned_version():
@@ -161,12 +165,7 @@ def preflight():
     # than logging, a momentary failure -- a slow fork, a machine still waking
     # -- would become a launchd crash loop, which is how #230's 251 MB log
     # happened. Three attempts, and only a persistent failure counts.
-    for _attempt in range(_PROBE_ATTEMPTS):
-        data, err = _classify_raw(_PROBE, cwd=_PROBE_CWD)
-        if not err:
-            break
-        if _attempt + 1 < _PROBE_ATTEMPTS:
-            time.sleep(_PROBE_RETRY_SECONDS)
+    data, err = _probe(_PROBE)
     if err:
         retval.append(err)
         return retval
@@ -190,7 +189,25 @@ def preflight():
         )
     else:
         logging.info("yolt: 0 inherited allow patterns; 'safe' means YOLT's own rules (#148)")
+    data, err = _probe(_REJECT_PROBE)
+    if err or data.get("decision") != "reject":
+        retval.append(
+            f"yolt called {_REJECT_PROBE!r} {err or repr(data.get('decision'))} rather than reject; "
+            f"this shmobster needs voitta-yolt 3.0.0+ ({YOLT_PIN}), which rejects the shell shapes "
+            f"the parser cannot read (#647)"
+        )
     return retval
+
+
+def _probe(command):
+    """_classify_raw() for a boot probe, retried before a failure is believed."""
+    for _attempt in range(_PROBE_ATTEMPTS):
+        data, err = _classify_raw(command, cwd=_PROBE_CWD)
+        if not err:
+            break
+        if _attempt + 1 < _PROBE_ATTEMPTS:
+            time.sleep(_PROBE_RETRY_SECONDS)
+    return data, err
 
 
 def is_read_only(command, cwd=None):

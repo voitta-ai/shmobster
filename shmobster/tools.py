@@ -332,8 +332,9 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None, turn=
                          channel, tries, REJECT_TRIES, repr(redact.scrub(command)))
             retval = (f"NOT RUN -- rewrite needed ({tries} of {REJECT_TRIES}): {reason}\n"
                       "The classifier cannot check this shape of command. Run the same thing "
-                      "again in the simpler form the reason names. Nothing was parked and "
-                      "nobody needs to approve anything.")
+                      "again in a simpler form: `git -C <dir> ...`, or `cd <dir>` on its own "
+                      "line. Not a `{ ...; }` group: those park for approval here. Nothing was "
+                      "parked and nobody needs to approve anything.")
             return retval
     # Every command goes through the grant layer, which vouches for it by its
     # own rules or parks it. The classifier's verdict is kept for the refusals

@@ -1472,6 +1472,8 @@ class _Walker:
         self.dirs = [start_dir]
         self.and_chain = True
         self.in_pipeline = False
+        # in_pipeline as it stood outside the pipeline being walked (#620).
+        self.outside_pipeline = False
         self.policy = policy or {}
         # File-only channel opt-in (#253), read once per walk. Not settable
         # through `set_policy`, so a channel cannot talk itself into it.
@@ -1636,6 +1638,8 @@ class _Walker:
                     self.and_chain = False
                 continue
             saved = self.in_pipeline
+            saved_outside = self.outside_pipeline
+            self.outside_pipeline = saved
             self.in_pipeline = saved or node_type == "pipeline"
             # Whatever precedes `&` runs in a subshell of its own: a `cd`
             # in it moves the rest of that job, and nothing after it.
@@ -1645,6 +1649,7 @@ class _Walker:
             if dirs is not None:
                 self.dirs = dirs
             self.in_pipeline = saved
+            self.outside_pipeline = saved_outside
             if not retval[0]:
                 break
         return retval
@@ -1754,7 +1759,23 @@ class _Walker:
         last = None
         if listed is not None and listed.children and listed.children[-1].type in ("command", "pipeline"):
             last = listed.children[-1]
-            head = self._walk_children("list", listed.children[:-1])
+            # The same misparse puts `cd d && git log 2>&1 | head` in a
+            # pipeline as `(cd d && git log) 2>&1 | head`, but bash runs
+            # `cd d && (git log 2>&1 | head)`: when this is a pipeline's first
+            # stage, the list's head runs in the shell outside the pipeline,
+            # so its `cd` moves the directory git is judged in (#620). Judged
+            # as a pipeline stage instead, the `cd` moved nothing and git was
+            # pinned to the channel's checkout, not where it runs.
+            parent = node.parent
+            first_stage = (parent is not None and parent.type == "pipeline"
+                           and parent.named_children and parent.named_children[0].id == node.id)
+            saved = self.in_pipeline
+            if first_stage:
+                self.in_pipeline = self.outside_pipeline
+            try:
+                head = self._walk_children("list", listed.children[:-1])
+            finally:
+                self.in_pipeline = saved
             if not head[0]:
                 return head
         for c in node.children:

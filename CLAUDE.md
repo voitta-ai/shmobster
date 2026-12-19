@@ -35,6 +35,14 @@ does:
   resume from `approvals.take_deferred(channel, thread_ts)` if it returns an
   outcome. A parked request no human can see still counts as parked, and holds
   the thread's resume forever.
+- **Answers to cards hold them (#620)** -- the moment a message arrives,
+  before reading history or files, call `handler.answer_hold(text, channel,
+  thread_ts, user_id, via_app)` and pass what it returns to
+  `handler.end_answer_hold()` once that message's turn is over. While it holds,
+  no turn can withdraw a card the person may be answering. Skipping it does not
+  look broken: a concurrent turn can withdraw the card a trusted person just
+  typed "approve" for, and the card they meant is gone when their turn reads
+  the thread.
 - **Skill proposals (#129)** -- after a turn, render `proposals.claim_unsurfaced(channel)`
   the way you render `approvals.claim_unsurfaced`: a card or a line naming the id,
   and a way for a trusted user to answer by id (`propose_skill` / `decline_skill`).

@@ -1926,11 +1926,37 @@ def _approval(data):
     user's `approve <id>` / `deny <id>`, else None."""
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
-    m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
+    text = _unaddressed(_text(data, names=False))
+    m = _APPROVAL.match(text)
+    # Only `approve` / `deny` (#620): its own lane too, which answers the one
+    # open card or asks which, rather than leaving it to the model to pick.
+    bare = None if m else approvals.bare_decision(text)
+    if (m is None and bare is None) or not admin_tools.is_trusted(user, channel_of(data)) or _tool(data):
         return None
-    retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium),
+    req_id = m.group(2) if m else None
+    if m is None:
+        # Which card a bare word means is read now, as it arrives, not when its
+        # lane gets to it: a card parked in between is not one they could mean
+        # (#620 review). One open card, not a plan (#632), is that card; with
+        # several the lane only replies.
+        ids = approvals.pending_ids(channel_of(data), _thread(data))
+        if not ids:
+            return None       # nothing open to answer: an ordinary message, for the model
+        sole = approvals.peek(ids[0], channel_of(data)) if len(ids) == 1 else None
+        if sole is not None and ((sole.get("payload") or {}).get("kind")) != "plan":
+            req_id = ids[0]
+    approved = m.group(1).lower() == "approve" if m else bare
+    retval = (approved, req_id, channel_of(data), user, GatewaySurface(medium),
               _thread(data), data.get("message_id"))
+    return retval
+
+
+def _answer_hold(data):
+    """handler.answer_hold() for a message as the gateway receives it."""
+    medium = data.get("channel", "gateway")
+    user = f"{medium}:{(data.get('sender') or {}).get('id')}"
+    retval = None if _tool(data) else handler.answer_hold(
+        _unaddressed(_text(data, names=False)), channel_of(data), _thread(data), user)
     return retval
 
 
@@ -2012,6 +2038,9 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
     Answered in the thread it was said in; the request's outcome, and the turn
     it resumes, go to the thread that parked it (#566: on Matrix those can differ)."""
     _anchor(channel, said_in, mid)
+    if req_id is None:
+        _resolve_bare(approved, channel, user, surface, said_in, mid)
+        return
     req_id = approvals.canonical(req_id)
     req = approvals.acquire(req_id, channel, by=user)
     if req is None:
@@ -2020,6 +2049,11 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                           "before a restart, or it belongs to another conversation.",
                  reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
+    _run_acquired(approved, req_id, req, channel, user, surface)
+
+
+def _run_acquired(approved, req_id, req, channel, user, surface):
+    """Run or drop a request this ingest acquired, report it, and resume."""
     thread = req.get("thread_ts") or _THREAD
     _pin(channel, thread)
     try:
@@ -2048,6 +2082,24 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
         _resume(channel, req_id, req, approved, result, user, surface)
     finally:
         _pin(channel, thread, -1)
+
+
+def _resolve_bare(approved, channel, user, surface, said_in, mid):
+    """A trusted user's bare `approve` / `deny` (#620) that did not name one
+    card as it arrived: a reply naming the open ones. Never a silent miss, and
+    never a guess -- nor all of them. It decides nothing: a card it picked here
+    could be one parked after they typed."""
+    verb = "approve" if approved else "deny"
+    ids = approvals.pending_ids(channel, said_in)
+    if len(ids) == 1:
+        text = (f"[{ids[0]}] is open here; it is a plan card or appeared after your message. "
+                f"Reply `{verb} {ids[0]}` to decide it.")
+    elif ids:
+        text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
+                f"Reply `{verb} <id>` for the one you mean.")
+    else:
+        text = f"No card is open here to {verb}."
+    send(channel, text, reply_to=mid if said_in != _THREAD else None, thread=said_in)
 
 
 def _resume(channel, req_id, req, approved, result, user, surface):
@@ -2636,7 +2688,13 @@ def _loop():
                         fut = _continued(data, started)
                     else:
                         data, folded = _fold_poll_edits(data, poll_edits.get(mid) or [], started)
+                        # Held from arrival, not from when the turn gets going (#620).
+                        hold = _answer_hold(data)
                         fut = _submit_turn(mid, started, data, folded)
+                        if hold is not None and fut is not None:
+                            fut.add_done_callback(lambda _f, h=hold: handler.end_answer_hold(h))
+                        else:
+                            handler.end_answer_hold(hold)
                         folded_into.update(dict.fromkeys(folded, fut))
                 elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
                         and mid in started and mid in _running() and _first_time(mid)):

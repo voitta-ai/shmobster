@@ -1440,6 +1440,22 @@ did run -- two surfaces telling the thread opposite stories about one
 execution. Exactly one consumer ever gets a request; a surface that fails
 mid-flight puts it back pending rather than consuming it.
 
+**A typed decision names its card (#620).** The model never chooses which card
+a person's words approve. A typed approve or deny counts when the person's own
+message names the card (`approve <id>`), or when it is only `approve` or
+`deny` and exactly one card is open in that thread. Anything else is refused
+with the open ids, and the agent asks which one is meant. "Looks fine,
+approve" with three cards open approves none of them. On the gateway a bare
+`approve` or `deny` is answered without a model turn: it decides the card
+that was the one open when the message arrived, or replies with the open ids.
+A typed decision opens the message (after any mention or the agent's name):
+"do not approve <id>" names no decision. While a trusted person's message that answers cards (it says
+approve or deny) is being handled, from the moment it arrives, the agent
+cannot withdraw a card parked in that thread before it: a concurrent turn once
+withdrew the card a person had just typed "Approve" for. Cards parked after it
+can still be withdrawn, so the person's own turn may replace one it
+supersedes.
+
 Buttons need **Interactivity** enabled on the Slack app. Apps created from the
 current [`deploy/slack-app-manifest.yaml`](deploy/slack-app-manifest.yaml) get it;
 an older app needs **Interactivity & Shortcuts** -> toggle on -> reinstall.
@@ -1478,7 +1494,11 @@ A mutating command runs without a card when **every** segment is one of:
 
 The command is walked as a bash AST, and a literal `cd` moves the directory the
 `git commit` predicates are asked about; `cd "$DIR"` makes every later commit
-ungrantable rather than judged against the wrong tree. Anything the walker does
+ungrantable rather than judged against the wrong tree. tree-sitter-bash reads
+`cd d && git log 2>&1 | head` as `(cd d && git log) 2>&1 | head`; bash runs
+`cd d && (git log 2>&1 | head)`, so that `cd` moves the directory git is
+judged in, as it does without the `2>&1` (#620). A `cd` inside a pipeline
+stage (`ls | cd d`) still moves nothing. Anything the walker does
 not model -- a subshell, `$(...)` in an allowlisted verb's arguments, `FOO=1
 cmd`, `for`/`if` -- is refused, not guessed at.
 

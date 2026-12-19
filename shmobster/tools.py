@@ -755,7 +755,10 @@ def withdraw_request(request_id, channel, thread_ts, surface=None, replaced_by=N
                              requester=None if trusted else user_id)
     if req is None:
         state, held = approvals.status(key, channel)
-        if (state == "pending" and held.get("thread_ts") == thread_ts
+        if state == "pending" and held.get("thread_ts") == thread_ts and approvals.answering(key, channel):
+            retval = (f"[{key}] was not withdrawn: a trusted user's answer to the cards in this thread "
+                      "is being handled right now (#620). Leave it to them.")
+        elif (state == "pending" and held.get("thread_ts") == thread_ts
                 and held.get("requester") != user_id):
             retval = (f"[{key}] is someone else's request, so only they or a trusted user "
                       f"can have it withdrawn ({_trusted_tags(channel)}). Nothing was changed.")

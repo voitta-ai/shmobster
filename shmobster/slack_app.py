@@ -815,6 +815,20 @@ def on_decline_skill(ack, body, client, action):
 
 
 def _turn(event, say, client, logger):
+    """_serve() with a trusted person's answer to the thread's cards held from
+    the moment it arrives (#620): reading the thread and its files comes first,
+    and a concurrent turn must not withdraw the card they mean meanwhile."""
+    channel = event.get("channel")
+    via_app = identity.posted_by_app(event) and not policy_mod.agents_as_users(channel)
+    hold = handler.answer_hold(event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
+                               None if event.get("bot_id") else event.get("user"), via_app=via_app)
+    try:
+        _serve(event, say, client, logger)
+    finally:
+        handler.end_answer_hold(hold)
+
+
+def _serve(event, say, client, logger):
     """One turn, from whichever Slack event carried it.
 
     A mention in a channel and a direct message are the same turn: the same

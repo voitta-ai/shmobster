@@ -975,7 +975,7 @@ policy.resolve = lambda ch, user_id=None: _pols.get(ch, {})
 _seen_pol = []
 
 
-def _rec_tools(name, args, pol, channel=None, thread_ts=None, user_id=None, turn=None):
+def _rec_tools(name, args, pol, channel=None, thread_ts=None, user_id=None):
     _seen_pol.append(pol)
     return "ok"
 
@@ -1202,7 +1202,7 @@ if True:
         _leaked.append(json.dumps(messages))
         return _FakeMsg(content="done")
 
-    tools.dispatch = lambda name, args, pol, channel=None, thread_ts=None, user_id=None, turn=None: _akia
+    tools.dispatch = lambda name, args, pol, channel=None, thread_ts=None, user_id=None: _akia
     llm.complete = lambda messages, tools=None: (
         _FakeMsg(tool_calls=[_FakeCall("t", "run_shell", '{"command":"env"}')])
         if not _leaked and _cap_tool(messages, tools) else _FakeMsg(content="done")

@@ -277,8 +277,6 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # Identifies this turn to tools that must tell a later turn from this one
     # (#601: "send anyway" counts only in a turn after the warning).
     turn_token = object()
-    # This turn's own counts that tools keep across its calls (#647: rejects).
-    turn_counts = {}
     # Resolved for the asker (#338): with `user_env`, the credentials a command
     # runs with are that person's, not the channel's.
     policy = policy_mod.resolve(channel, user_id)
@@ -548,7 +546,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                                                     surface=surface, replaced_by=args.get("replaced_by"),
                                                     user_id=user_id)
                 else:
-                    result = tools.dispatch(name, args, policy, channel, thread_ts, user_id, turn=turn_counts)
+                    result = tools.dispatch(name, args, policy, channel, thread_ts, user_id)
                 # A tool can hand back pixels (view_image): {"text", "images"}. A
                 # tool message carries text only on most vendors, so the images
                 # follow as a user message the model reads next, labelled as the

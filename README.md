@@ -1181,7 +1181,6 @@ A command has to clear all of these. The model's opinion is not one of them.
 | Gate | Question it answers | Lives in |
 |---|---|---|
 | YOLT verdict | does this mutate anything? (YOLT's rules only, #148) | `yolt_gate.py` -> voitta-yolt |
-| Rewrite (#647) | ...or is it a shape nobody can read reliably? | `tools.run_shell` -- back to the agent, no card |
 | Refusal (#172) | ...or did the classifier refuse it outright? | `tools.run_shell` -- skips the grant layer |
 | Self-modification | is it the deployment's own config (#147), its standing prompt (#174), or git's own directory (#184)? | `policy.py` + the sandbox profile |
 | Egress (#149) | ...or reach a host this channel was not given? | `policy.check_egress` |
@@ -1210,25 +1209,25 @@ going to park -- two things about it are deliberate rather than incidental:
   overriding a refusal should read as a decision rather than as a click in a
   queue.
 
-### A shape nobody can read is rewritten, not carded (#647)
+### A shape the classifier will not judge (#647)
 
 voitta-yolt 3.0.0 adds a fifth verdict, `reject`, for shell shapes the
 tree-sitter bash parser reads wrongly. The first is a redirect hung on an
 `&&` list that is a pipeline stage: `cd d && git log 2>&1 | head` parses as
-`(cd d && git log) 2>&1 | head`, so a `cd` that bash runs lands inside a
-pipeline stage that moves nothing (#620). The grant layer reads the same
-tree, so a reject is final in every channel, unattended included, and never
-reaches it.
+`(cd d && git log) 2>&1 | head`, while bash runs `cd d && (git log 2>&1 |
+head)` (#620).
 
-It is a request to the agent, not a question for a person. The command does
-not run, nothing parks, and the agent gets `NOT RUN -- rewrite needed (n of
-3)` with YOLT's reason, which names the simpler form (`git -C d log 2>&1 |
-head`, or `cd d` on its own line). The third reject in one turn parks a card
-marked as a classifier refusal, so a loop ends with a person deciding.
+Here a `reject` is treated like any verdict other than `deny`: the grant layer
+decides, as it does for every command. That is deliberate. YOLT rejects
+because it cannot trust its reading of the shape; the grant layer models the
+redirect where bash binds it (#645), so it judges the command bash will run,
+and a reject adds nothing a second time. Making it final would only cost the
+agent rewrites, and the exact rewrite -- a `{ ...; }` group -- is one the
+grant layer does not grant. YOLT's reject still matters to Claude Code sessions,
+whose hook has no grant layer behind it.
 
-The boot checks that the classifier really rejects such a shape, rather than
-trusting its version: an older one answers something else, and every such
-command would then fall through to the grant layer again.
+What the pin buys is a tested classifier: the boot asks it about such a shape
+and requires `reject`, rather than trusting the tag the clone is on.
 
 ### After an approval, the turn carries on (#169)
 

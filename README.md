@@ -1448,9 +1448,11 @@ with the open ids, and the agent asks which one is meant. "Looks fine,
 approve" with three cards open approves none of them. On the gateway a bare
 `approve` or `deny` is answered without a model turn: it decides the one open
 card, or replies with the open ids. While a trusted person's message that answers cards (it says
-approve or deny) is being handled, the agent cannot withdraw a card in that
-thread: a concurrent turn once withdrew the card a person had just typed
-"Approve" for.
+approve or deny) is being handled, from the moment it arrives, the agent
+cannot withdraw a card parked in that thread before it: a concurrent turn once
+withdrew the card a person had just typed "Approve" for. Cards parked after it
+can still be withdrawn, so the person's own turn may replace one it
+supersedes.
 
 Buttons need **Interactivity** enabled on the Slack app. Apps created from the
 current [`deploy/slack-app-manifest.yaml`](deploy/slack-app-manifest.yaml) get it;

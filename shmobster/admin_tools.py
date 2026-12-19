@@ -204,7 +204,7 @@ def _typed_plan_ok(ctx, key, verbs):
 def _names_card(ctx, key, verbs):
     """Whether the person's own message is one of `verbs` followed by `key`."""
     text = ctx.get("asker_text") or ""
-    retval = bool(re.search(r"\b(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key), text, re.I))
+    retval = bool(re.search(r"\b(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key) + r"(?![\w-])", text, re.I))
     return retval
 
 

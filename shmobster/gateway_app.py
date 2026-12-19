@@ -1933,9 +1933,20 @@ def _approval(data):
     bare = None if m else approvals.bare_decision(text)
     if (m is None and bare is None) or not admin_tools.is_trusted(user, channel_of(data)) or _tool(data):
         return None
+    if m is None and not approvals.pending_ids(channel_of(data), _thread(data)):
+        return None       # nothing open to answer: an ordinary message, for the model
     approved = m.group(1).lower() == "approve" if m else bare
     retval = (approved, m.group(2) if m else None, channel_of(data), user, GatewaySurface(medium),
               _thread(data), data.get("message_id"))
+    return retval
+
+
+def _answer_hold(data):
+    """handler.answer_hold() for a message as the gateway receives it."""
+    medium = data.get("channel", "gateway")
+    user = f"{medium}:{(data.get('sender') or {}).get('id')}"
+    retval = None if _tool(data) else handler.answer_hold(
+        _unaddressed(_text(data, names=False)), channel_of(data), _thread(data), user)
     return retval
 
 
@@ -2069,20 +2080,25 @@ def _resolve_bare(approved, channel, user, surface, said_in, mid):
     miss, and with several open never a guess -- nor all of them. While it is
     handled no turn may withdraw a card here."""
     verb = "approve" if approved else "deny"
-    req = None
-    approvals.begin_answer(channel, said_in)
+    req, plan = None, False
+    token = approvals.begin_answer(channel, said_in)
     try:
         ids = approvals.pending_ids(channel, said_in)
         # Taken while the hold is on, so the card cannot be withdrawn between
         # being counted and being taken; run after it is off, so the turn it
         # resumes may withdraw what it supersedes.
-        req = approvals.acquire(ids[0], channel, by=user) if len(ids) == 1 else None
+        sole = approvals.peek(ids[0], channel) if len(ids) == 1 else None
+        # A plan card is decided only by its id typed (#632), never by a bare word.
+        plan = ((sole or {}).get("payload") or {}).get("kind") == "plan"
+        req = approvals.acquire(ids[0], channel, by=user) if sole is not None and not plan else None
     finally:
-        approvals.end_answer(channel, said_in)
+        approvals.end_answer(channel, said_in, token)
     if req is not None:
         _run_acquired(approved, ids[0], req, channel, user, surface)
         return
-    if len(ids) > 1:
+    if len(ids) == 1 and plan:
+        text = f"[{ids[0]}] is a plan card: reply `{verb} {ids[0]}` to decide it."
+    elif len(ids) > 1:
         text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
                 f"Reply `{verb} <id>` for the one you mean.")
     elif ids:
@@ -2678,7 +2694,13 @@ def _loop():
                         fut = _continued(data, started)
                     else:
                         data, folded = _fold_poll_edits(data, poll_edits.get(mid) or [], started)
+                        # Held from arrival, not from when the turn gets going (#620).
+                        hold = _answer_hold(data)
                         fut = _submit_turn(mid, started, data, folded)
+                        if hold is not None and fut is not None:
+                            fut.add_done_callback(lambda _f, h=hold: handler.end_answer_hold(h))
+                        else:
+                            handler.end_answer_hold(hold)
                         folded_into.update(dict.fromkeys(folded, fut))
                 elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
                         and mid in started and mid in _running() and _first_time(mid)):

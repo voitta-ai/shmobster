@@ -233,9 +233,9 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
 # have ever resumed -- a thread resumes once per round of parks, and there are
 # many rounds.
 _RESUMING = set()
-# (channel, thread_ts) -> how many trusted people's answers to that thread's
-# cards are being handled right now (#620). withdraw() leaves the thread's
-# requests alone while it is nonzero.
+# (channel, thread_ts) -> {token: when it began}: trusted people's answers to
+# that thread's cards being handled right now (#620). withdraw() leaves alone
+# a request parked before any of them began.
 _ANSWERING = {}
 
 # A message that is nothing but a decision (#620): `approve`, `deny`, ignoring
@@ -261,30 +261,42 @@ def answers_cards(text):
 
 
 def begin_answer(channel, thread_ts):
-    """A trusted person's answer to this thread's cards is being handled: until
-    end_answer(), the agent cannot withdraw a request here (#620). In one
-    incident a concurrent turn withdrew a card 1.8 s after the person's
-    "Approve" arrived; the card they meant was gone before their turn read it."""
+    """A trusted person's answer to this thread's cards has arrived: until
+    end_answer(token), the agent cannot withdraw a request here that was parked
+    before it (#620). In one incident a concurrent turn withdrew a card 1.8 s
+    after the person's "Approve" arrived; the card they meant was gone before
+    their turn read it. Cards parked after it are not ones they could mean, so
+    their own turn may still withdraw a request it supersedes (#350)."""
+    token = object()
     with _LOCK:
-        k = (channel, thread_ts)
-        _ANSWERING[k] = _ANSWERING.get(k, 0) + 1
+        _ANSWERING.setdefault((channel, thread_ts), {})[token] = _wall()
+    return token
 
 
-def end_answer(channel, thread_ts):
+def end_answer(channel, thread_ts, token):
     with _LOCK:
-        k = (channel, thread_ts)
-        n = _ANSWERING.get(k, 0) - 1
-        if n > 0:
-            _ANSWERING[k] = n
-        else:
-            _ANSWERING.pop(k, None)
+        held = _ANSWERING.get((channel, thread_ts), {})
+        held.pop(token, None)
+        if not held:
+            _ANSWERING.pop((channel, thread_ts), None)
 
 
-def answering(channel, thread_ts):
-    """Whether a trusted person's answer to this thread's cards is in flight."""
-    with _LOCK:
-        retval = (channel, thread_ts) in _ANSWERING
+def _answered(req):
+    """Whether an answer that began after `req` was parked is in flight in its
+    thread. Caller holds _LOCK."""
+    began = _ANSWERING.get((req.get("channel"), req.get("thread_ts")), {}).values()
+    retval = any(t >= req.get("parked_at", 0) for t in began)
     return retval
+
+
+def answering(key, channel):
+    """Whether withdraw() would leave this request for a person's answer."""
+    with _LOCK:
+        req = _PENDING.get(canonical(key))
+        retval = req is not None and req.get("channel") == channel and _answered(req)
+    return retval
+
+
 # The latest outcome per thread that was refused a resume because other
 # requests were still parked (#356). Normally the last of those resolving
 # resumes the thread and this is simply dropped. It is kept for the one case
@@ -463,9 +475,12 @@ def pending_ids(channel, thread_ts):
     """The ids of the requests parked in exactly this thread, oldest first
     (#350). For the note a human reads when a resolved request is still
     waiting on others: a count alone could not show that the one left is a
-    request the agent already abandoned. Not for the model's tool loop -- an
-    id it was never shown is an id it could act on without a human having
-    quoted it (#109).
+    request the agent already abandoned. #109 kept these out of the model's
+    tool loop: an id it was never shown was an id it could approve without a
+    human having quoted it. Since #620 a typed decision counts only when the
+    person's own message names the id (or is a bare verb with that one card
+    open), so admin_tools may now list them when it refuses, for the person
+    to pick from; nothing the model does with one approves it.
 
     A request with no thread is counted by pending_in() but not named here
     (#350 review): it would be named in every thread of the channel, and
@@ -610,9 +625,10 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
     one does. That caller passes `channel` and `thread_ts`, and only a request
     parked in that very thread is withdrawn -- not another thread's, and not
     one with no thread, which counts against every thread in the channel and
-    so belongs to none of them in particular. Nor while a trusted person's
-    answer to that thread's cards is being handled (begin_answer, #620). `requester`, when given, must be
-    whose task the request is: an untrusted participant could otherwise drop
+    so belongs to none of them in particular. Nor one parked before a trusted
+    person's answer to that thread's cards arrived, while it is handled
+    (begin_answer, #620). `requester`, when given, must be whose task the
+    request is: an untrusted participant could otherwise drop
     someone else's request, which is a deny without the trusted-user gate
     deny_command has (#350 review). The caller passes None for a trusted user.
     Checked here, under the lock, with the rest of the match."""
@@ -623,7 +639,7 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
                 req.get("channel") != channel or req.get("thread_ts") is None
                 or req.get("thread_ts") != thread_ts
                 or (requester is not None and req.get("requester") != requester)
-                or (channel, thread_ts) in _ANSWERING):
+                or _answered(req)):
             req = None
         if req is None:
             retval = None

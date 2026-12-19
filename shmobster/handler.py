@@ -242,22 +242,31 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
            resumed_by=None, earlier_images=None, via_app=False):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
-    # A trusted person answering this thread's cards (#620): while their turn
-    # runs, no turn here may withdraw a card they could mean. An app's post
-    # is never a person's answer (#592).
-    answering = bool(not resumed_by and not via_app and channel and approvals.answers_cards(text)
-                     and admin_tools.is_trusted(user_id, channel)
-                     and approvals.pending_in(channel, thread_ts))
-    if answering:
-        approvals.begin_answer(channel, thread_ts)
     try:
         retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
                          earlier_images, via_app)
     finally:
-        if answering:
-            approvals.end_answer(channel, thread_ts)
         spend.end()
     return retval
+
+
+def answer_hold(text, channel, thread_ts, user_id, via_app=False):
+    """Called by an ingest the moment a message arrives, before anything slow
+    (#620): when it is a trusted person answering this thread's cards (it says
+    approve or deny, and cards are open), no turn may withdraw a card parked
+    before it until end_answer_hold(). Returns the hold, or None. An app's post
+    is never a person's answer (#592)."""
+    retval = None
+    if (not via_app and channel and approvals.answers_cards(text)
+            and admin_tools.is_trusted(user_id, channel) and approvals.pending_in(channel, thread_ts)):
+        retval = (channel, thread_ts, approvals.begin_answer(channel, thread_ts))
+    return retval
+
+
+def end_answer_hold(hold):
+    """End what answer_hold() began, once that message's turn is over."""
+    if hold is not None:
+        approvals.end_answer(*hold)
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,

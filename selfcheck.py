@@ -2898,6 +2898,52 @@ try:
     _offpol = dict(_un, cwd=_off)
     _ok, _why = grant.check("git push", _offpol)
     assert not _ok and "elsewhere.test" in _why, (_ok, _why)
+
+    # 35b) read-only gh, unzip and tar (#617), the shapes an unattended
+    # channel parked over three days. gh output to a file gets the verdict
+    # it gets without the redirect there, as `cat > f` does; a ref query's
+    # unquoted `?` is read when it cannot name another repo.
+    _att = dict(_un, unattended=False)
+    for _c in ("gh --version && gh pr view 5 --json title",
+               "gh pr diff 5 > /tmp/x", "gh run view 1 --log > out.txt",
+               "gh api repos/o/r/tarball/abc > out.tgz",
+               "gh api repos/o/r/contents/p?ref=abc --jq .sha",
+               "unzip -l f.zip", "unzip -p f.zip a/b.xml | grep x",
+               "tar -tf f.tar | head", "tar tvzf f.tgz"):
+        _ok, _why = grant.check(_c, _un)
+        assert _ok, (_c, _ok, _why)
+    # Elsewhere the redirect and the glob still park; the version and the
+    # archive listings are reads everywhere.
+    for _c in ("gh pr diff 5 > /tmp/x", "gh api repos/o/r/contents/p?ref=abc"):
+        _ok, _why = grant.check(_c, _att)
+        assert not _ok, (_c, _ok, _why)
+        _ok, _why = grant.check(_c, dict(_att, github_write_free="all", github_write=["o/r"]))
+        assert not _ok, ("github_write_free", _c, _ok, _why)
+    for _c in ("gh --version", "unzip -l f.zip", "tar -tf f.tar"):
+        _ok, _why = grant.check(_c, _att)
+        assert _ok and _why.endswith("read-only"), (_c, _ok, _why)
+    for _c in (
+            # a glob that could name another repo or leave this one: bash 3.2,
+            # macOS /bin/sh, matches `.?` against `..`
+            "gh api repos/o/r/.?/.?/x/y", "gh api repos/o/r?/x",
+            "gh api repos/o/r/a?b/c", "gh api repos/o/r/contents/.?ref=x",
+            "gh api repos/o/r/contents/p*", "gh api repos/o/r/contents/p[a]x",
+            "gh api repos/o/r/{x,../../a/b}?",
+            # extraction, and options that run a program or reach a host
+            "unzip f.zip", "unzip -o f.zip -d out", "unzip -p f.zip -d out",
+            "unzip -l $F", "tar -xf f.tar", "tar -tf host:f.tar",
+            "tar -tf f.tar --to-command=sh", "tar --use-compress-program=sh -tf f.tar",
+            "tar -tf $F", "for f in 'a.tar --to-command=sh'; do tar -tf $f; done",
+            # the redirect target rules are the ones `cat > f` answers to, and
+            # the gh refusals are unchanged by a redirect
+            "gh pr diff 5 > $F", "gh pr diff 5 > /dev/disk0",
+            "gh --hostname h.test pr diff 1 > /tmp/x", "gh auth token > /tmp/t",
+            "gh extension exec x > /tmp/x"):
+        _ok, _why = grant.check(_c, _un)
+        assert not _ok, (_c, _ok, _why)
+    _dots = subprocess.run(["/bin/sh", "-c", "echo .?"], capture_output=True, text=True,
+                           cwd=tempfile.mkdtemp()).stdout.split()
+    assert ".." in _dots, ("the dot-led segment rule guards against this", _dots)
     _ok, _why = grant.check("git push origin master", _offpol)
     assert not _ok and "elsewhere.test" in _why, (_ok, _why)
     _ok, _why = grant.check("git push nosuchremote", _offpol)

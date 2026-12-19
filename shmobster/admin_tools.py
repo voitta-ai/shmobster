@@ -56,8 +56,10 @@ TOOLS = [
             "name": "approve_command",
             "description": (
                 "Approve and run a mutating command that run_shell parked for "
-                "approval. ONLY trusted users may -- use when a trusted user okays "
-                "a pending request id (e.g. 'approve a1b2c3d4e5f60718-3', 'go ahead')."
+                "approval. ONLY trusted users may, and only for the card their own "
+                "message names ('approve a1b2c3d4e5f60718-3'), or for the one card "
+                "open in this thread when their message is just 'approve'. Never "
+                "pick an id for them: if they did not name one, ask which."
             ),
             "parameters": {
                 "type": "object",
@@ -195,8 +197,50 @@ def _typed_plan_ok(ctx, key, verbs):
     A button press carries its note in ctx and is the press itself."""
     if isinstance(ctx.get("note"), str) or not _is_plan(approvals.peek(key, ctx.get("channel"))):
         return True
+    retval = _names_card(ctx, key, verbs)
+    return retval
+
+
+def _names_card(ctx, key, verbs):
+    """Whether the person's own message is one of `verbs` followed by `key`."""
     text = ctx.get("asker_text") or ""
     retval = bool(re.search(r"\b(?:" + "|".join(verbs) + r")\b[\s:,]*\[?" + re.escape(key), text, re.I))
+    return retval
+
+
+def _typed_command_ok(ctx, key, approve):
+    """A typed decision on a command card is the person's, not the model's
+    (#620): their own message names the card (`approve <id>`), or is only
+    `approve` / `deny` while this is the one card open in the thread.
+
+    The model used to pass whatever id it chose. In one incident a trusted
+    user's "... you should be able to read any public repo!!!! Approve", with
+    three cards open, had the card they likely meant withdrawn under them; the
+    model then approved the other two, and both ran as that person's
+    approval."""
+    verbs = ("approve", "approved") if approve else ("deny", "denied", "reject")
+    if _names_card(ctx, key, verbs):
+        return True
+    bare = approvals.bare_decision(ctx.get("asker_text"))
+    retval = (bare is approve
+              and approvals.pending_ids(ctx.get("channel"), ctx.get("thread_ts")) == [key])
+    return retval
+
+
+def _which_card(ctx, key, verb):
+    """What the model is told when a typed decision named no card it may act on
+    (#620). The open ids are listed: with the check above, the model cannot act
+    on one the person did not type, so naming them only helps the person pick."""
+    ids = approvals.pending_ids(ctx.get("channel"), ctx.get("thread_ts"))
+    shown = ", ".join(f"[{k}]" for k in ids)
+    if ids:
+        open_ = f" The cards open in this thread are {shown}."
+    else:
+        open_ = " No card is open in this thread."
+    done = {"approve": "approved", "deny": "denied"}[verb]
+    retval = (f"Nothing was {done} for [{key}]: a typed {verb} counts only when the person's own "
+              f"message names the card ('{verb} <id>'), or is just '{verb}' while one card is open "
+              f"here.{open_} Ask them which one they mean; do not choose for them.")
     return retval
 
 
@@ -285,6 +329,10 @@ def deny(request_id, ctx):
     key = approvals.canonical(request_id)
     if not _typed_plan_ok(ctx, key, ("reject", "deny")):
         retval = _PLAN_ASK.format(verb="reject", key=key)
+        return retval
+    peeked = approvals.peek(key, channel)
+    if peeked is not None and not _is_plan(peeked) and not _typed_command_ok(ctx, key, False):
+        retval = _which_card(ctx, key, "deny")
         return retval
     if _is_plan(approvals.peek(key, channel)) and not _note(ctx, key):
         retval = (f"Rejecting a plan needs a note: ask them to type 'reject {key} <why>' in one "
@@ -608,6 +656,10 @@ def _approve_command(args, ctx):
     req_id = approvals.canonical(args.get("request_id", ""))
     if not _typed_plan_ok(ctx, req_id, ("approve", "approved")):
         retval = _PLAN_ASK.format(verb="approve", key=req_id)
+        return retval
+    if (not _is_plan(approvals.peek(req_id, channel)) and approvals.peek(req_id, channel) is not None
+            and not _typed_command_ok(ctx, req_id, True)):
+        retval = _which_card(ctx, req_id, "approve")
         return retval
     req = approvals.acquire(req_id, channel)
     if req is None and approvals.status(req_id, channel)[0] == "held":

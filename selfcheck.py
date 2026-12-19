@@ -660,7 +660,7 @@ assert "no pending request" in _other, _other
 # trusted, same channel -> runs, and the request is consumed
 _ran = admin_tools.dispatch(
     "approve_command", {"request_id": _req},
-    {"user_id": "U_TRUSTED", "channel": "C1", "surface": None},
+    {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"approve {_req}"},
 )
 assert "approved_marker_456" in _ran, _ran
 assert approvals.ids("C1") == [], approvals.ids("C1")
@@ -678,7 +678,7 @@ _dref = admin_tools.deny(_req2, {"user_id": "U_STRANGER", "channel": "C1", "surf
 assert _dref.startswith("REFUSED"), _dref
 assert approvals.ids("C1") == [_key2], approvals.ids("C1")
 
-_den = admin_tools.deny(_req2, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+_den = admin_tools.deny(_req2, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"deny {_req2}"})
 assert _den.startswith("DENIED"), _den
 assert approvals.ids("C1") == [], approvals.ids("C1")
 
@@ -808,7 +808,7 @@ approvals.pop(_dup, "C_DUP")
 # #59's, for the model path, and a button press has exactly one possible actor.
 assert "my own" not in _posted["text"], _posted
 
-_den3 = admin_tools.deny(_req3, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+_den3 = admin_tools.deny(_req3, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"deny {_req3}"})
 assert _den3.startswith("DENIED"), _den3
 assert approvals.ids("C1") == [], approvals.ids("C1")
 
@@ -840,7 +840,8 @@ assert approvals.status(_race, "C1")[0] == "absent" and approvals.ids("C1") == [
 # and a text approval that wins cleanly still works end to end
 _race2 = approvals.add("echo race2_marker", "C1", "mutating")
 _ans = admin_tools.dispatch("approve_command", {"request_id": _race2},
-                            {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+                            {"user_id": "U_TRUSTED", "channel": "C1", "surface": None,
+                             "asker_text": f"approve {_race2}"})
 assert "race2_marker" in _ans and approvals.ids("C1") == [], _ans
 
 # a click on a stale card -- the request already claimed, denied, or cleared by
@@ -952,12 +953,13 @@ assert approvals.peek(f"[{_after}]", "C_BOOT") is not None, "a quoted id still r
 assert approvals.peek("[1]", "C_BOOT") is None, "brackets do not complete a bare number"
 _bracketed = admin_tools.dispatch(
     "approve_command", {"request_id": f"[{_after}]"},
-    {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None},
+    {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None, "asker_text": f"approve [{_after}]"},
 )
 assert "different_command" in _bracketed, _bracketed
 _denyable = approvals.add("echo never_runs_at_all", "C_BOOT", "mutating")
 assert admin_tools.deny(
-    f"[{_denyable}]", {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None},
+    f"[{_denyable}]", {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None,
+                       "asker_text": f"deny [{_denyable}]"},
 ).startswith("DENIED"), "deny takes a quoted id too"
 assert approvals.ids("C_BOOT") == [], approvals.ids("C_BOOT")
 

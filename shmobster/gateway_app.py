@@ -1926,10 +1926,15 @@ def _approval(data):
     user's `approve <id>` / `deny <id>`, else None."""
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
-    m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
+    text = _unaddressed(_text(data, names=False))
+    m = _APPROVAL.match(text)
+    # Only `approve` / `deny` (#620): its own lane too, which answers the one
+    # open card or asks which, rather than leaving it to the model to pick.
+    bare = None if m else approvals.bare_decision(text)
+    if (m is None and bare is None) or not admin_tools.is_trusted(user, channel_of(data)) or _tool(data):
         return None
-    retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium),
+    approved = m.group(1).lower() == "approve" if m else bare
+    retval = (approved, m.group(2) if m else None, channel_of(data), user, GatewaySurface(medium),
               _thread(data), data.get("message_id"))
     return retval
 
@@ -2012,6 +2017,9 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
     Answered in the thread it was said in; the request's outcome, and the turn
     it resumes, go to the thread that parked it (#566: on Matrix those can differ)."""
     _anchor(channel, said_in, mid)
+    if req_id is None:
+        _resolve_bare(approved, channel, user, surface, said_in, mid)
+        return
     req_id = approvals.canonical(req_id)
     req = approvals.acquire(req_id, channel, by=user)
     if req is None:
@@ -2020,6 +2028,11 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                           "before a restart, or it belongs to another conversation.",
                  reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
+    _run_acquired(approved, req_id, req, channel, user, surface)
+
+
+def _run_acquired(approved, req_id, req, channel, user, surface):
+    """Run or drop a request this ingest acquired, report it, and resume."""
     thread = req.get("thread_ts") or _THREAD
     _pin(channel, thread)
     try:
@@ -2048,6 +2061,35 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
         _resume(channel, req_id, req, approved, result, user, surface)
     finally:
         _pin(channel, thread, -1)
+
+
+def _resolve_bare(approved, channel, user, surface, said_in, mid):
+    """A trusted user's bare `approve` / `deny` (#620): the one card open in the
+    thread it was said in, or a reply naming the open ones. Never a silent
+    miss, and with several open never a guess -- nor all of them. While it is
+    handled no turn may withdraw a card here."""
+    verb = "approve" if approved else "deny"
+    req = None
+    approvals.begin_answer(channel, said_in)
+    try:
+        ids = approvals.pending_ids(channel, said_in)
+        # Taken while the hold is on, so the card cannot be withdrawn between
+        # being counted and being taken; run after it is off, so the turn it
+        # resumes may withdraw what it supersedes.
+        req = approvals.acquire(ids[0], channel, by=user) if len(ids) == 1 else None
+    finally:
+        approvals.end_answer(channel, said_in)
+    if req is not None:
+        _run_acquired(approved, ids[0], req, channel, user, surface)
+        return
+    if len(ids) > 1:
+        text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
+                f"Reply `{verb} <id>` for the one you mean.")
+    elif ids:
+        text = f"[{ids[0]}] is already being acted on."
+    else:
+        text = f"No card is open here to {verb}."
+    send(channel, text, reply_to=mid if said_in != _THREAD else None, thread=said_in)
 
 
 def _resume(channel, req_id, req, approved, result, user, surface):

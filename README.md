@@ -443,6 +443,13 @@ One JSON config, no `.env`. Copy the example and fill it in:
   `allow_domains`; install/ci/run/exec/publish and all of `npx` park. `vercel`
   parks entirely until it is a per-channel, project-scoped grant.
 
+  Archives are read in one shape each (#617): `unzip -l` or `unzip -p` (with
+  `-q` at most), and `tar -tf` (letters `t`, `v`, `z`, `j`, `J`, `f` only,
+  archive name with no `:`, which GNU tar fetches over rsh). Every word must be
+  a literal. Anything else -- `-d`, `-o`, `tar -x`, `--to-command`,
+  `--use-compress-program` -- extracts or runs something and parks. `gh
+  --version` alone is a read too.
+
   Two more classes are excluded although they never mutate. AWS operations that
   write a local file (`s3api get-object` and kin) are excluded because the CLI
   spells that destination as a bare trailing positional, with no option name to
@@ -750,7 +757,12 @@ machine's channel layout is versioned separately from the token/key config:
     --force`, `gh pr merge`, `gh api -X POST`. It is for a channel that exists
     to work on one or two repos, where the people in it are being enabled
     rather than supervised, and a mess in their own workspace is theirs to
-    make.
+    make. A `gh` command whose output goes to a file (`gh pr diff 5 > x`, `gh
+    api repos/o/r/tarball/sha > x.tgz`) runs too, as `cat > x` does (#617):
+    the target must be a literal path, and the sandbox holds the write. A `gh
+    api` endpoint may carry an unquoted `?` (`...contents/p?ref=sha`)
+    when `repos/OWNER/REPO/` is literal and the glob is in the last segment,
+    which may not start with a dot, so no expansion can name another repo.
 
     What it does not change, because each of these leaves that workspace:
     `github_repos` still decides which repo a `git`/`gh` command may name,

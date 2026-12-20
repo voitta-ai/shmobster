@@ -101,8 +101,9 @@ def tail(text, budget):
 
 def command_fits(command):
     """Whether a command can go on a card whole. Measured after scrubbing and
-    encoding, because that is the text the card actually carries."""
-    retval = len(_inert(redact.scrub(command))) <= CARD_COMMAND_MAX
+    encoding, and after a control-bearing command is escaped, because that is
+    the text the card actually carries."""
+    retval = len(_inert(policy.show_controls(redact.scrub(command)))) <= CARD_COMMAND_MAX
     return retval
 
 
@@ -113,7 +114,8 @@ def _command(req):
     Scrubbed before it is cut, not after: cutting first could split a
     credential so the redactor no longer recognizes either half. Encoded after
     it is cut, so the cut is measured in the characters Slack counts."""
-    cmd = redact.scrub(req["command"])
+    raw = redact.scrub(req["command"])
+    cmd = policy.show_controls(raw)
     link = req.get("full_link")
     if command_fits(cmd):
         changed = altered(cmd)
@@ -125,7 +127,10 @@ def _command(req):
                  f"full command ({len(cmd)} chars) could not be linked -- "
                  f"look for it just above in this thread")
         retval = f"```{_inert(first)}\n...\n{_inert(last)}```\n{where}"
-    if changed:
+    if cmd != raw:
+        # Shown escaped: no copy of the card or the reply is the command.
+        retval += f"\n_{policy.CONTROL_NOTICE}_"
+    elif changed:
         # A zero-width space went into the shown text, and a copy carries it
         # (#376): say so, and point at the reply that copies exactly.
         reply = f"<{link}|the full-command reply>" if link else "the full-command reply in this thread"
@@ -141,7 +146,7 @@ def approval_text(req_id, req):
     cmd = redact.scrub(req["command"])
     if not command_fits(cmd):
         cmd = cmd[:200] + " ..."
-    retval = f"Needs approval [{req_id}]: {escape(cmd)}"
+    retval = f"Needs approval [{req_id}]: {escape(policy.show_controls(cmd))}"
     return retval
 
 

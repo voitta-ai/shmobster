@@ -3067,6 +3067,16 @@ def _vercel_deployment_project(target, names, team):
 def check(command, policy, channel=None, thread_ts=None):
     """(granted, reason). `reason` lists every segment's grounds when granted,
     or the first refusal when not."""
+    # The parser and bash must split the text into the same commands, and a
+    # control character is where they part. tree-sitter-bash reads a backslash
+    # before CR LF as a line continuation; bash reads the backslash as escaping
+    # the CR, ends the command at the LF, and runs the next line as a second
+    # command this check never judged. Nothing a channel runs needs one, so it
+    # is refused outright rather than modelled.
+    bad = policy_mod.CONTROL.search(command)
+    if bad:
+        return (False, f"the command contains control character {bad.group()!r}, "
+                       "which the shell and this check may read differently")
     src = command.encode("utf-8")
     tree = tree_sitter.Parser(_LANG).parse(src)
     if tree.root_node.has_error:

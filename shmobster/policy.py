@@ -641,6 +641,24 @@ def changes_tree(command):
     return retval
 
 
+# Every ASCII control character but tab and newline. The grant layer never
+# grants a command that holds one (grant.check), and a card shows such a
+# command escaped, so an approver sees every byte of it.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+CONTROL_NOTICE = ("This command contains control characters, so it is shown as an escaped "
+                  "string literal (\\r is a carriage return, \\x1b an escape, \\\\ a "
+                  "backslash). Read it on the host before approving.")
+
+
+def show_controls(text):
+    """`text` as a card shows it. Unchanged unless it holds a CONTROL
+    character; then the whole of it as a Python string literal, where every
+    control byte, backslash and invisible character is spelled out, so no two
+    different commands can look alike. Only the display changes."""
+    retval = repr(text) if CONTROL.search(text) else text
+    return retval
+
 def tree_warning(command):
     """One plain sentence for an approval card when `command` changes files in
     the folder it runs in, else None (#540). Written for an approver who does

@@ -1192,6 +1192,15 @@ A command has to clear all of these. The model's opinion is not one of them.
 Everything the agent then says is scrubbed on the way out
 ([Credential redaction](#credential-redaction-72)).
 
+The grant layer vouches only for text it parsed the way the shell will run it.
+A command that contains an ASCII control character other than tab and newline
+(a carriage return, an escape, a NUL) is never granted: around such a byte the
+parser and the shell can split the text into different commands. It parks for
+a card, whose reason names the character. The card, its full-command reply and
+the gateway card show such a command as an escaped string literal (`\r`,
+`\x1b`, `\\`) under a notice saying so, so no control byte is hidden and no
+two commands look alike; read it on the host before approving.
+
 ### A refusal is not a question (#172)
 
 voitta-yolt 2.0.0 adds a fourth verdict, `deny`: an already-mutating command

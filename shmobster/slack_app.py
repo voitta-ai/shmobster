@@ -273,7 +273,8 @@ def _post_full_command(client, channel, thread_ts, req_id, command):
     off instead. Slack shows and copies an escaped `&lt;` as `<`, and with
     mrkdwn off a backtick is just a backtick, so what is copied is exactly the
     command, at the cost of monospace."""
-    cmd = redact.scrub(command)
+    raw = redact.scrub(command)
+    cmd = policy_mod.show_controls(raw)
     shown = slack_blocks.head(cmd, _FULL_COMMAND_MAX)
     if len(shown) < len(cmd):
         label = (f"Command for [{req_id}], TRUNCATED: only the first {len(shown)} of its "
@@ -281,7 +282,10 @@ def _post_full_command(client, channel, thread_ts, req_id, command):
                  "on the host before approving.")
     else:
         label = f"Full command for [{req_id}]:"
-    if slack_blocks.altered(shown):
+    if cmd != raw:
+        message = {"text": (f"{label} {policy_mod.CONTROL_NOTICE}\n"
+                            f"{slack_blocks.code_block(shown)}")}
+    elif slack_blocks.altered(shown):
         message = {"text": (f"{label} (plain text, so it copies exactly)\n"
                             f"{slack_blocks.escape(shown)}"), "mrkdwn": False}
     else:

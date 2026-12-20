@@ -5201,6 +5201,8 @@ try:
     def _flaky(command, flags=(yolt_gate._NO_USER_ALLOW,), cwd=None):
         if command == yolt_gate._REJECT_PROBE:
             return ({"decision": "reject"}, None)
+        if command != yolt_gate._PROBE:
+            return ({"decision": "deny"}, None)
         _calls["n"] += 1
         if _calls["n"] < 3:
             return (None, "yolt error: [Errno 35] Resource temporarily unavailable")

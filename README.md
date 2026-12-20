@@ -1233,7 +1233,10 @@ channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
 command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
 
 What the pin buys is a tested classifier: the boot asks it about such a shape
-and requires `reject`, rather than trusting the tag the clone is on.
+and requires `reject`, rather than trusting the tag the clone is on. It
+also makes a throwaway repository on `main` and requires `deny` for
+`true && git push origin main 2>&1 | tail` whenever a plain push there is
+`deny`, which 3.0.0 fails.
 
 ### After an approval, the turn carries on (#169)
 

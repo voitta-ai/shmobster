@@ -101,8 +101,9 @@ def tail(text, budget):
 
 def command_fits(command):
     """Whether a command can go on a card whole. Measured after scrubbing and
-    encoding, because that is the text the card actually carries."""
-    retval = len(_inert(redact.scrub(command))) <= CARD_COMMAND_MAX
+    encoding, and after a control-bearing command is escaped, because that is
+    the text the card actually carries."""
+    retval = len(_inert(policy.show_controls(redact.scrub(command)))) <= CARD_COMMAND_MAX
     return retval
 
 

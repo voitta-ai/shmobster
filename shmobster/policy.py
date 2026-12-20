@@ -642,16 +642,21 @@ def changes_tree(command):
 
 
 # Every ASCII control character but tab and newline. The grant layer never
-# grants a command that holds one (grant.check), and a card shows each one as
-# its Unicode control picture, so an approver sees where it sits.
+# grants a command that holds one (grant.check), and a card shows such a
+# command escaped, so an approver sees every byte of it.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+CONTROL_NOTICE = ("This command contains control characters, so it is shown as an escaped "
+                  "string literal (\\r is a carriage return, \\x1b an escape, \\\\ a "
+                  "backslash). Read it on the host before approving.")
 
 
 def show_controls(text):
-    """`text` with each CONTROL character replaced by its visible control
-    picture (CR as U+240D, ESC as U+241B, DEL as U+2421). Only what a card
-    shows changes; the command that runs is untouched."""
-    retval = CONTROL.sub(lambda m: chr(0x2421 if m.group() == "\x7f" else 0x2400 + ord(m.group())), text)
+    """`text` as a card shows it. Unchanged unless it holds a CONTROL
+    character; then the whole of it as a Python string literal, where every
+    control byte, backslash and invisible character is spelled out, so no two
+    different commands can look alike. Only the display changes."""
+    retval = repr(text) if CONTROL.search(text) else text
     return retval
 
 def tree_warning(command):

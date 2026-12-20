@@ -37,7 +37,7 @@ def _inert(text):
     fence in the command cannot close the block and leave the rest rendered as
     mrkdwn; one at either edge is padded so it cannot join the block's own
     fence. Only what is shown changes -- the command that runs is untouched."""
-    body = escape(policy.show_controls(text))
+    body = escape(text)
     while "``" in body:
         body = body.replace("``", "`" + _ZWSP + "`")
     if body.startswith("`"):
@@ -53,8 +53,7 @@ def altered(text):
     inert: a run of backticks, or one at either edge. Escaping alone does not
     alter what a copy yields -- Slack shows and copies `&lt;` as `<` -- but a
     zero-width space is copied along with the command."""
-    retval = ("``" in text or text.startswith("`") or text.endswith("`")
-              or bool(policy.CONTROL.search(text)))
+    retval = "``" in text or text.startswith("`") or text.endswith("`")
     return retval
 
 
@@ -114,7 +113,8 @@ def _command(req):
     Scrubbed before it is cut, not after: cutting first could split a
     credential so the redactor no longer recognizes either half. Encoded after
     it is cut, so the cut is measured in the characters Slack counts."""
-    cmd = redact.scrub(req["command"])
+    raw = redact.scrub(req["command"])
+    cmd = policy.show_controls(raw)
     link = req.get("full_link")
     if command_fits(cmd):
         changed = altered(cmd)
@@ -126,7 +126,10 @@ def _command(req):
                  f"full command ({len(cmd)} chars) could not be linked -- "
                  f"look for it just above in this thread")
         retval = f"```{_inert(first)}\n...\n{_inert(last)}```\n{where}"
-    if changed:
+    if cmd != raw:
+        # Shown escaped: no copy of the card or the reply is the command.
+        retval += f"\n_{policy.CONTROL_NOTICE}_"
+    elif changed:
         # A zero-width space went into the shown text, and a copy carries it
         # (#376): say so, and point at the reply that copies exactly.
         reply = f"<{link}|the full-command reply>" if link else "the full-command reply in this thread"

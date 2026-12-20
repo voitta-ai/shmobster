@@ -214,6 +214,9 @@ _DENY_WRAPPED = "true && git push origin main 2>&1 | tail"
 def _deny_probe():
     """Reasons a rejected shape can hide a deny on this classifier."""
     retval = []
+    # An inherited GIT_DIR or GIT_INDEX_FILE beats -C, and would point the
+    # init and commit below at a real repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     with tempfile.TemporaryDirectory(prefix="shmobster-preflight-") as repo:
         try:
             for argv in (["init", "-q", "-b", "main"],
@@ -221,7 +224,7 @@ def _deny_probe():
                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
                           "commit", "-q", "--allow-empty", "-m", "probe"]):
                 subprocess.run(["git", "-C", repo, *argv], check=True,
-                               capture_output=True, timeout=10)
+                               capture_output=True, timeout=10, env=env)
         except (OSError, subprocess.SubprocessError) as exc:
             retval.append(f"could not build the git repository the deny probe needs: {exc}")
             return retval

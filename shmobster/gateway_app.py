@@ -484,6 +484,7 @@ def _card_command(cmd):
     there, and two different commands could show the same card (#386 review). Too
     long for one message: its head and tail exactly as written, and in between a
     line no command contains, saying how much is not shown."""
+    cmd = policy.show_controls(cmd)
     if gateway_text.size(cmd) <= _CARD_BUDGET:
         return cmd
     half = _CARD_BUDGET // 2 - 100

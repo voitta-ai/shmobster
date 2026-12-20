@@ -641,6 +641,19 @@ def changes_tree(command):
     return retval
 
 
+# Every ASCII control character but tab and newline. The grant layer never
+# grants a command that holds one (grant.check), and a card shows each one as
+# its Unicode control picture, so an approver sees where it sits.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def show_controls(text):
+    """`text` with each CONTROL character replaced by its visible control
+    picture (CR as U+240D, ESC as U+241B, DEL as U+2421). Only what a card
+    shows changes; the command that runs is untouched."""
+    retval = CONTROL.sub(lambda m: chr(0x2421 if m.group() == "\x7f" else 0x2400 + ord(m.group())), text)
+    return retval
+
 def tree_warning(command):
     """One plain sentence for an approval card when `command` changes files in
     the folder it runs in, else None (#540). Written for an approver who does

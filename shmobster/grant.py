@@ -52,8 +52,6 @@ import re
 from . import gitstate, policy as policy_mod, sandbox, trajectory, yolt_gate
 
 _LANG = tree_sitter.Language(tree_sitter_bash.language())
-# Every ASCII control character but tab and newline (see check()).
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 # Does the command itself name a URL? When it does, the ordinary egress check
 # reads it; when it does not, an unattended git subcommand that contacts a
@@ -3075,7 +3073,7 @@ def check(command, policy, channel=None, thread_ts=None):
     # the CR, ends the command at the LF, and runs the next line as a second
     # command this check never judged. Nothing a channel runs needs one, so it
     # is refused outright rather than modelled.
-    bad = _CONTROL.search(command)
+    bad = policy_mod.CONTROL.search(command)
     if bad:
         return (False, f"the command contains control character {bad.group()!r}, "
                        "which the shell and this check may read differently")

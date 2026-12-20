@@ -37,7 +37,7 @@ def _inert(text):
     fence in the command cannot close the block and leave the rest rendered as
     mrkdwn; one at either edge is padded so it cannot join the block's own
     fence. Only what is shown changes -- the command that runs is untouched."""
-    body = escape(text)
+    body = escape(policy.show_controls(text))
     while "``" in body:
         body = body.replace("``", "`" + _ZWSP + "`")
     if body.startswith("`"):
@@ -53,7 +53,8 @@ def altered(text):
     inert: a run of backticks, or one at either edge. Escaping alone does not
     alter what a copy yields -- Slack shows and copies `&lt;` as `<` -- but a
     zero-width space is copied along with the command."""
-    retval = "``" in text or text.startswith("`") or text.endswith("`")
+    retval = ("``" in text or text.startswith("`") or text.endswith("`")
+              or bool(policy.CONTROL.search(text)))
     return retval
 
 
@@ -141,7 +142,7 @@ def approval_text(req_id, req):
     cmd = redact.scrub(req["command"])
     if not command_fits(cmd):
         cmd = cmd[:200] + " ..."
-    retval = f"Needs approval [{req_id}]: {escape(cmd)}"
+    retval = f"Needs approval [{req_id}]: {escape(policy.show_controls(cmd))}"
     return retval
 
 

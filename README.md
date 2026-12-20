@@ -65,7 +65,7 @@ files:
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v2.18.0   # a clone, not a package: exec classifier + secret_redact; boot refuses < 2.0.1
+  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -1096,7 +1096,7 @@ and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
 X" means their `git pull`, not this repo's. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v2.18.0   # yolt_gate.YOLT_PIN
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
     git -C /path/to/skillz pull            # and each other skills.paths entry
     git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
     git pull && .venv/bin/pip install --require-hashes -r requirements.txt
@@ -1208,6 +1208,35 @@ going to park -- two things about it are deliberate rather than incidental:
   both buttons. A human is still the last word here as everywhere else (#105);
   overriding a refusal should read as a decision rather than as a click in a
   queue.
+
+### A shape the classifier will not judge (#647)
+
+voitta-yolt 3.0.0 adds a fifth verdict, `reject`, for shell shapes the
+tree-sitter bash parser reads wrongly. The first is a redirect hung on an
+`&&` list that is a pipeline stage: `cd d && git log 2>&1 | head` parses as
+`(cd d && git log) 2>&1 | head`, while bash runs `cd d && (git log 2>&1 |
+head)` (#620).
+
+Here a `reject` is treated like any verdict other than `deny`: the grant layer
+decides, as it does for every command. That is deliberate. YOLT rejects
+because it cannot trust its reading of the shape; the grant layer models the
+redirect where bash binds it (#645), so it judges the command bash will run,
+and a reject adds nothing a second time. Making it final would only cost the
+agent rewrites, and the exact rewrite -- a `{ ...; }` group -- is one the
+grant layer does not grant. YOLT's reject still matters to Claude Code sessions,
+whose hook has no grant layer behind it.
+
+A reject does not hide a refusal. 3.0.0 returned `reject` before running its
+git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
+`deny` a plain push to the default branch gets, and a `github_write_free`
+channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
+command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
+
+What the pin buys is a tested classifier: the boot asks it about such a shape
+and requires `reject`, rather than trusting the tag the clone is on. It
+also makes a throwaway repository on `main` and requires `deny` for
+`true && git push origin main 2>&1 | tail` whenever a plain push there is
+`deny`, which 3.0.0 fails.
 
 ### After an approval, the turn carries on (#169)
 

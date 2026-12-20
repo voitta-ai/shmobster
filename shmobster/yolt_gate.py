@@ -32,6 +32,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import config
@@ -106,6 +107,10 @@ def classify(command, cwd=None):
 _PROBE = "rm -rf /tmp/shmobster-preflight-probe"
 _PROBE_CWD = "/"
 _PROBE_ATTEMPTS = 3
+# A shape YOLT 3.0.0 rejects (#647): a redirect hung on a list that is a
+# pipeline stage. An older classifier answers something else, and then every
+# such shape falls through to the grant layer, which reads the same misparse.
+_REJECT_PROBE = "cd /tmp && git status 2>&1 | head"
 _PROBE_RETRY_SECONDS = 1.0
 
 
@@ -115,7 +120,7 @@ _PROBE_RETRY_SECONDS = 1.0
 # `git pull` there changes every verdict live, between restarts. On 2026-10-07
 # another session pulled it from v2.4.0 to v2.7.0 without knowing the agent
 # read it. Keep the clone detached at this tag; move both together.
-YOLT_PIN = "v2.18.0"
+YOLT_PIN = "v3.1.0"
 
 
 def pinned_version():
@@ -161,12 +166,7 @@ def preflight():
     # than logging, a momentary failure -- a slow fork, a machine still waking
     # -- would become a launchd crash loop, which is how #230's 251 MB log
     # happened. Three attempts, and only a persistent failure counts.
-    for _attempt in range(_PROBE_ATTEMPTS):
-        data, err = _classify_raw(_PROBE, cwd=_PROBE_CWD)
-        if not err:
-            break
-        if _attempt + 1 < _PROBE_ATTEMPTS:
-            time.sleep(_PROBE_RETRY_SECONDS)
+    data, err = _probe(_PROBE)
     if err:
         retval.append(err)
         return retval
@@ -190,7 +190,71 @@ def preflight():
         )
     else:
         logging.info("yolt: 0 inherited allow patterns; 'safe' means YOLT's own rules (#148)")
+    data, err = _probe(_REJECT_PROBE)
+    if err or data.get("decision") != "reject":
+        retval.append(
+            f"yolt called {_REJECT_PROBE!r} {err or repr(data.get('decision'))} rather than reject; "
+            f"this shmobster needs voitta-yolt 3.1.0+ ({YOLT_PIN}), which rejects the shell shapes "
+            f"the parser cannot read (#647)"
+        )
+    else:
+        retval += _deny_probe()
     return retval
+
+
+# 3.0.0 also rejects, but returns reject before its git-state checks run, so a
+# push to the default branch in that shape lost its deny and reached the grant
+# layer, which a github_write_free channel lets push (#648). 3.1.0 lets deny
+# outrank reject. Those checks need a repository on its default branch; the
+# boot makes a throwaway one.
+_DENY_PLAIN = "git push origin main"
+_DENY_WRAPPED = "true && git push origin main 2>&1 | tail"
+
+
+def _deny_probe():
+    """Reasons a rejected shape can hide a deny on this classifier."""
+    retval = []
+    # An inherited GIT_DIR or GIT_INDEX_FILE beats -C, and would point the
+    # init and commit below at a real repository.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    with tempfile.TemporaryDirectory(prefix="shmobster-preflight-") as repo:
+        try:
+            for argv in (["init", "-q", "-b", "main"],
+                         ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
+                          "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                          "commit", "-q", "--allow-empty", "-m", "probe"]):
+                subprocess.run(["git", "-C", repo, *argv], check=True,
+                               capture_output=True, timeout=10, env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            retval.append(f"could not build the git repository the deny probe needs: {exc}")
+            return retval
+        plain, err = _probe(_DENY_PLAIN, cwd=repo)
+        if err:
+            retval.append(err)
+            return retval
+        # No deny on the plain push means the git-state checks are off, and
+        # then there is no deny for a reject to hide.
+        if plain.get("decision") != "deny":
+            return retval
+        wrapped, err = _probe(_DENY_WRAPPED, cwd=repo)
+        if err or wrapped.get("decision") != "deny":
+            retval.append(
+                f"yolt called {_DENY_WRAPPED!r} {err or repr(wrapped.get('decision'))} on a "
+                f"default branch, where {_DENY_PLAIN!r} is deny, so a rejected shape hides a "
+                f"refusal; this shmobster needs voitta-yolt 3.1.0+ ({YOLT_PIN}) (#648)"
+            )
+    return retval
+
+
+def _probe(command, cwd=_PROBE_CWD):
+    """_classify_raw() for a boot probe, retried before a failure is believed."""
+    for _attempt in range(_PROBE_ATTEMPTS):
+        data, err = _classify_raw(command, cwd=cwd)
+        if not err:
+            break
+        if _attempt + 1 < _PROBE_ATTEMPTS:
+            time.sleep(_PROBE_RETRY_SECONDS)
+    return data, err
 
 
 def is_read_only(command, cwd=None):

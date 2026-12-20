@@ -2002,7 +2002,8 @@ _ya_good = _yolt_stub("good.py", (
     "flag = '--no-user-allow' in sys.argv[1:]\n"
     "cmd = sys.argv[-1]\n"
     "mutating = cmd.split(' ')[0] in ('rm', 'git')\n"
-    "print(json.dumps({'decision': 'unsafe' if mutating else 'unknown',\n"
+    "verdict = 'reject' if '2>&1 |' in cmd else 'unsafe' if mutating else 'unknown'\n"
+    "print(json.dumps({'decision': verdict,\n"
     "                  'reason': ' '.join(sys.argv[1:-1]),\n"
     "                  'allow_patterns': 0 if flag else 106}))\n"
 ))
@@ -5198,6 +5199,10 @@ try:
     _calls = {"n": 0}
 
     def _flaky(command, flags=(yolt_gate._NO_USER_ALLOW,), cwd=None):
+        if command == yolt_gate._REJECT_PROBE:
+            return ({"decision": "reject"}, None)
+        if command != yolt_gate._PROBE:
+            return ({"decision": "deny"}, None)
         _calls["n"] += 1
         if _calls["n"] < 3:
             return (None, "yolt error: [Errno 35] Resource temporarily unavailable")

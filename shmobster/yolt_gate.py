@@ -119,7 +119,7 @@ _PROBE_RETRY_SECONDS = 1.0
 # `git pull` there changes every verdict live, between restarts. On 2026-10-07
 # another session pulled it from v2.4.0 to v2.7.0 without knowing the agent
 # read it. Keep the clone detached at this tag; move both together.
-YOLT_PIN = "v3.0.0"
+YOLT_PIN = "v3.1.0"
 
 
 def pinned_version():
@@ -193,7 +193,7 @@ def preflight():
     if err or data.get("decision") != "reject":
         retval.append(
             f"yolt called {_REJECT_PROBE!r} {err or repr(data.get('decision'))} rather than reject; "
-            f"this shmobster needs voitta-yolt 3.0.0+ ({YOLT_PIN}), which rejects the shell shapes "
+            f"this shmobster needs voitta-yolt 3.1.0+ ({YOLT_PIN}), which rejects the shell shapes "
             f"the parser cannot read (#647)"
         )
     return retval

@@ -65,7 +65,7 @@ files:
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v3.0.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
+  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -1096,7 +1096,7 @@ and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
 X" means their `git pull`, not this repo's. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.0.0   # yolt_gate.YOLT_PIN
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
     git -C /path/to/skillz pull            # and each other skills.paths entry
     git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
     git pull && .venv/bin/pip install --require-hashes -r requirements.txt
@@ -1225,6 +1225,12 @@ and a reject adds nothing a second time. Making it final would only cost the
 agent rewrites, and the exact rewrite -- a `{ ...; }` group -- is one the
 grant layer does not grant. YOLT's reject still matters to Claude Code sessions,
 whose hook has no grant layer behind it.
+
+A reject does not hide a refusal. 3.0.0 returned `reject` before running its
+git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
+`deny` a plain push to the default branch gets, and a `github_write_free`
+channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
+command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
 
 What the pin buys is a tested classifier: the boot asks it about such a shape
 and requires `reject`, rather than trusting the tag the clone is on.

@@ -1487,6 +1487,14 @@ _NULL_OPS = frozenset((">", ">>", "<", "&>", "&>>"))
 _BLANKS = re.compile(rb"[ \t\n]*")
 
 
+def _single_quoted(text):
+    """`text` in single quotes, always: in a glob or after a tilde a fragment
+    that was quoted must stay quoted, or a `-` in a bracket becomes a range
+    and `~x` an expansion (#667 review). shlex.quote leaves safe text bare."""
+    retval = "'" + text.replace("'", "'\"'\"'") + "'"
+    return retval
+
+
 def _rebuild_word(node, src):
     """One argument as the shell must get it, or None."""
     text = _text(node, src)
@@ -1505,7 +1513,7 @@ def _rebuild_word(node, src):
         tail = [_literal_word(c, src) for c in node.children[1:]] if head is not node else []
         # Always quoted, even where shlex.quote would not: `~"x"` is no
         # tilde expansion, and `~x` would be one.
-        retval = _text(head, src) + "".join("'" + t.replace("'", "'\"'\"'") + "'" for t in tail)
+        retval = _text(head, src) + "".join(_single_quoted(t) for t in tail)
     elif value is not None:
         retval = shlex.quote(value)
     elif node.type == "word":
@@ -1521,7 +1529,7 @@ def _rebuild_word(node, src):
                 parts.append(t if ok else None)
             elif c.type in ("raw_string", "string"):
                 v = _literal_word(c, src)
-                parts.append(shlex.quote(v) if v is not None else None)
+                parts.append(_single_quoted(v) if v is not None else None)
             else:
                 parts.append(None)
         retval = "".join(parts) if all(p is not None for p in parts) else None

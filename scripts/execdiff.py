@@ -49,6 +49,7 @@ import fnmatch
 import glob
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -140,6 +141,7 @@ class Shell:
         self.log = os.path.join(self.work, "trace.log")
         self.rc = os.path.join(self.work, "rc")
         self.cwd = os.path.join(self.work, "cwd")
+        _HOME["dir"] = self.cwd          # the replay shell's HOME
         os.makedirs(self.shims)
         with open(self.stub, "w") as f:
             f.write("#!/bin/sh\n"
@@ -284,10 +286,37 @@ def _judged_word(grant, node, src):
     stands as the shell passes an unmatched pattern: the rebuilt word with its
     quotes removed (`'*'.txt` is `*.txt`)."""
     retval = grant._literal_word(node, src)
+    if retval is not None and grant._text(node, src).startswith("~"):
+        # Quoted later in the word or not, the head decides (`~"x"` stays).
+        built = grant._rebuild_word(node, src) or ""
+        head = re.match(r"~[^'/]*", built)
+        if head and (built[head.end():head.end() + 1] in ("", "/")):
+            retval = _Tilde(retval)
     if retval is None:
         built = grant._rebuild_word(node, src)
         parts = shlex.split(built) if built is not None else []
         retval = _Glob(parts[0] if len(parts) == 1 else grant._unquote(grant._text(node, src)))
+    return retval
+
+
+class _Tilde(str):
+    """A judged word with an unquoted leading `~`: the program gets it with
+    the tilde prefix expanded, against the replay shell's HOME."""
+
+
+_HOME = {"dir": None}
+
+
+def _expanded(word):
+    head, sep, rest = word.partition("/")
+    if head == "~":
+        home = _HOME["dir"]
+    else:
+        try:
+            home = pwd.getpwnam(head[1:]).pw_dir
+        except KeyError:
+            home = None
+    retval = (home + sep + rest) if home else word
     return retval
 
 
@@ -301,6 +330,8 @@ def _same_words(judged, got):
     if not judged:
         return not got
     head, rest = judged[0], judged[1:]
+    if isinstance(head, _Tilde):
+        return bool(got) and got[0] in (head, _expanded(head)) and _same_words(rest, got[1:])
     if not isinstance(head, _Glob):
         return bool(got) and got[0] == head and _same_words(rest, got[1:])
     if got and got[0] == head and _same_words(rest, got[1:]):

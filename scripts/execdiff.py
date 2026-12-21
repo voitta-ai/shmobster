@@ -382,10 +382,17 @@ def judge(grant, seen, shell, command, pol, baseline=False):
             # one does not (#667 review). For a recorded command, the original
             # under the same stubs must exec exactly what the rebuilt one does,
             # byte for byte as the stubs logged it.
-            original, _x, _r, original_timed_out = shell.run(command, rc)
+            # Sorted: the members of a pipeline exec concurrently, in no fixed
+            # order. Retried once: a stub in a pipeline can lose a race with the
+            # reader closing it; a real difference repeats.
+            for _try in range(2):
+                original, _x, _r, original_timed_out = shell.run(command, rc)
+                again = shell.run(rebuilt, rc)[0] if _try else execs
+                if sorted(original) == sorted(again):
+                    break
+            else:
+                drift = True
             incomplete = incomplete or original_timed_out
-            # Sorted: the members of a pipeline exec concurrently, in no fixed order.
-            drift = drift or sorted(original) != sorted(execs)
         ran = ({norm(w) for w in xwords if w in _BUILTINS} | {norm(w) for w in refused}
                | {e[0] for e in execs})
         unjudged |= {w for w in ran if w not in verbs}

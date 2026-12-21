@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>Coverage for shmobster/sandbox.py: 87%</title>
+    <title>Coverage for shmobster/sandbox.py: 84%</title>
     <link rel="icon" sizes="32x32" href="favicon_32_cb_c827f16f.png">
     <link rel="stylesheet" href="style_cb_4667309f.css" type="text/css">
     <script src="coverage_html_cb_54cfdca1.js" defer></script>
@@ -12,7 +12,7 @@
     <div class="content">
         <h1>
             <span class="text">Coverage for </span><b>shmobster<span class="sep">/</span>sandbox.py</b>:
-            <span class="pc_cov">87%</span>
+            <span class="pc_cov">84%</span>
         </h1>
         <aside id="help_panel_wrapper">
             <input id="help_panel_state" type="checkbox">
@@ -54,9 +54,9 @@
             </div>
         </aside>
         <h2>
-            <span class="text">128 statements &nbsp;</span>
+            <span class="text">132 statements &nbsp;</span>
             <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">111<span class="text"> run</span></button>
-            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">17<span class="text"> missing</span></button>
+            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">21<span class="text"> missing</span></button>
             <button type="button" class="exc show_exc button_toggle_exc" value="exc" data-shortcut="x" title="Toggle lines excluded">0<span class="text"> excluded</span></button>
         </h2>
         <p class="text">
@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_skills_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-21 07:56 +0000
+            created at 2026-12-21 20:40 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -479,19 +479,33 @@
     <p class="run"><span class="n"><a id="t397" href="#t397">397</a></span><span class="t">    <span class="key">return</span> <span class="nam">retval</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t398" href="#t398">398</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t399" href="#t399">399</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t400" href="#t400">400</a></span><span class="t"><span class="key">def</span> <span class="nam">wrap</span><span class="op">(</span><span class="nam">command</span><span class="op">,</span> <span class="nam">pol</span><span class="op">,</span> <span class="nam">network</span><span class="op">=</span><span class="key">True</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t400" href="#t400">400</a></span><span class="t"><span class="key">def</span> <span class="nam">wrap</span><span class="op">(</span><span class="nam">command</span><span class="op">,</span> <span class="nam">pol</span><span class="op">,</span> <span class="nam">network</span><span class="op">=</span><span class="key">True</span><span class="op">,</span> <span class="nam">writes</span><span class="op">=</span><span class="key">True</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t401" href="#t401">401</a></span><span class="t">    <span class="str">&quot;&quot;&quot;argv that runs `command` confined to the channel&#x27;s tree. Raises</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t402" href="#t402">402</a></span><span class="t"><span class="str">    RuntimeError when the sandbox is unavailable -- the caller must not fall</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t403" href="#t403">403</a></span><span class="t"><span class="str">    back to running unconfined. `network=False` also denies every socket, for</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t404" href="#t404">404</a></span><span class="t"><span class="str">    a caller that runs nothing that should reach anywhere (gitstate&#x27;s probes).&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t405" href="#t405">405</a></span><span class="t">    <span class="nam">exe</span> <span class="op">=</span> <span class="nam">shutil</span><span class="op">.</span><span class="nam">which</span><span class="op">(</span><span class="str">&quot;sandbox-exec&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t406" href="#t406">406</a></span><span class="t">    <span class="key">if</span> <span class="key">not</span> <span class="nam">exe</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t407" href="#t407">407</a></span><span class="t">        <span class="key">raise</span> <span class="nam">RuntimeError</span><span class="op">(</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t408" href="#t408">408</a></span><span class="t">            <span class="fst">f&quot;</span><span class="fst">sandbox-exec not found on </span><span class="op">{</span><span class="nam">sys</span><span class="op">.</span><span class="nam">platform</span><span class="op">}</span><span class="fst">; refusing to run unconfined (#116)</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run run2"><span class="n"><a id="t409" href="#t409">409</a></span><span class="t">        <span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t410" href="#t410">410</a></span><span class="t">    <span class="nam">prof</span> <span class="op">=</span> <span class="nam">profile</span><span class="op">(</span><span class="nam">pol</span><span class="op">)</span> <span class="op">+</span> <span class="op">(</span><span class="str">&quot;&quot;</span> <span class="key">if</span> <span class="nam">network</span> <span class="key">else</span> <span class="str">&quot;(deny network*)\n&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t411" href="#t411">411</a></span><span class="t">    <span class="nam">retval</span> <span class="op">=</span> <span class="op">[</span><span class="nam">exe</span><span class="op">,</span> <span class="str">&quot;-p&quot;</span><span class="op">,</span> <span class="nam">prof</span><span class="op">,</span> <span class="str">&quot;/bin/sh&quot;</span><span class="op">,</span> <span class="str">&quot;-c&quot;</span><span class="op">,</span> <span class="nam">command</span><span class="op">]</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t412" href="#t412">412</a></span><span class="t">    <span class="key">return</span> <span class="nam">retval</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t404" href="#t404">404</a></span><span class="t"><span class="str">    a caller that runs nothing that should reach anywhere (gitstate&#x27;s probes,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t405" href="#t405">405</a></span><span class="t"><span class="str">    a command granted as local, #651). `writes=False` also denies writes in the</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t406" href="#t406">406</a></span><span class="t"><span class="str">    channel&#x27;s own roots, for a command granted as a read; the temp directory</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t407" href="#t407">407</a></span><span class="t"><span class="str">    and /dev stay writable, since bash backs a heredoc with a temp file and a</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t408" href="#t408">408</a></span><span class="t"><span class="str">    read may send its errors to /dev/null.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t409" href="#t409">409</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t410" href="#t410">410</a></span><span class="t"><span class="str">    `(deny network*)` covers Unix sockets as well: measured on Darwin 25, an</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t411" href="#t411">411</a></span><span class="t"><span class="str">    ssh-agent and the DNS resolver are both refused, so a host name does not</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t412" href="#t412">412</a></span><span class="t"><span class="str">    resolve (&quot;Could not resolve host&quot;), and a socket left open to a local daemon</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t413" href="#t413">413</a></span><span class="t"><span class="str">    cannot be used to reach anywhere else.&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t414" href="#t414">414</a></span><span class="t">    <span class="nam">exe</span> <span class="op">=</span> <span class="nam">shutil</span><span class="op">.</span><span class="nam">which</span><span class="op">(</span><span class="str">&quot;sandbox-exec&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t415" href="#t415">415</a></span><span class="t">    <span class="key">if</span> <span class="key">not</span> <span class="nam">exe</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t416" href="#t416">416</a></span><span class="t">        <span class="key">raise</span> <span class="nam">RuntimeError</span><span class="op">(</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t417" href="#t417">417</a></span><span class="t">            <span class="fst">f&quot;</span><span class="fst">sandbox-exec not found on </span><span class="op">{</span><span class="nam">sys</span><span class="op">.</span><span class="nam">platform</span><span class="op">}</span><span class="fst">; refusing to run unconfined (#116)</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run run2"><span class="n"><a id="t418" href="#t418">418</a></span><span class="t">        <span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t419" href="#t419">419</a></span><span class="t">    <span class="nam">prof</span> <span class="op">=</span> <span class="nam">profile</span><span class="op">(</span><span class="nam">pol</span><span class="op">)</span> <span class="op">+</span> <span class="op">(</span><span class="str">&quot;&quot;</span> <span class="key">if</span> <span class="nam">network</span> <span class="key">else</span> <span class="str">&quot;(deny network*)\n&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t420" href="#t420">420</a></span><span class="t">    <span class="key">if</span> <span class="key">not</span> <span class="nam">writes</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t421" href="#t421">421</a></span><span class="t">        <span class="com"># Last, so it also wins over the live checkout&#x27;s `.git` carve-back.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t422" href="#t422">422</a></span><span class="t">        <span class="nam">cwd</span> <span class="op">=</span> <span class="nam">_real</span><span class="op">(</span><span class="nam">policy</span><span class="op">.</span><span class="nam">cwd_for</span><span class="op">(</span><span class="nam">pol</span><span class="op">)</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t423" href="#t423">423</a></span><span class="t">        <span class="nam">own</span> <span class="op">=</span> <span class="op">[</span><span class="nam">cwd</span><span class="op">,</span> <span class="nam">cwd</span> <span class="op">+</span> <span class="str">&quot;.worktrees&quot;</span><span class="op">]</span> <span class="op">+</span> <span class="op">[</span><span class="nam">_real</span><span class="op">(</span><span class="nam">p</span><span class="op">,</span> <span class="nam">cwd</span><span class="op">)</span> <span class="key">for</span> <span class="nam">p</span> <span class="key">in</span> <span class="op">(</span><span class="nam">pol</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;allow_write&quot;</span><span class="op">)</span> <span class="key">or</span> <span class="op">[</span><span class="op">]</span><span class="op">)</span><span class="op">]</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t424" href="#t424">424</a></span><span class="t">        <span class="nam">prof</span> <span class="op">+=</span> <span class="str">&quot;(deny file-write* &quot;</span> <span class="op">+</span> <span class="str">&quot; &quot;</span><span class="op">.</span><span class="nam">join</span><span class="op">(</span><span class="fst">f&quot;</span><span class="fst">(subpath </span><span class="op">{</span><span class="nam">_quote</span><span class="op">(</span><span class="nam">p</span><span class="op">)</span><span class="op">}</span><span class="fst">)</span><span class="fst">&quot;</span> <span class="key">for</span> <span class="nam">p</span> <span class="key">in</span> <span class="nam">dict</span><span class="op">.</span><span class="nam">fromkeys</span><span class="op">(</span><span class="nam">own</span><span class="op">)</span><span class="op">)</span> <span class="op">+</span> <span class="str">&quot;)\n&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t425" href="#t425">425</a></span><span class="t">    <span class="nam">retval</span> <span class="op">=</span> <span class="op">[</span><span class="nam">exe</span><span class="op">,</span> <span class="str">&quot;-p&quot;</span><span class="op">,</span> <span class="nam">prof</span><span class="op">,</span> <span class="str">&quot;/bin/sh&quot;</span><span class="op">,</span> <span class="str">&quot;-c&quot;</span><span class="op">,</span> <span class="nam">command</span><span class="op">]</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t426" href="#t426">426</a></span><span class="t">    <span class="key">return</span> <span class="nam">retval</span>&nbsp;</span><span class="r"></span></p>
 </main>
 <footer>
     <div class="content">
@@ -501,7 +515,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_skills_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-21 07:56 +0000
+            created at 2026-12-21 20:40 +0000
         </p>
     </div>
 </footer>

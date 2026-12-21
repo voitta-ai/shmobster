@@ -295,8 +295,10 @@ def judge(grant, seen, shell, command, pol):
     del seen[:]
     try:
         granted = grant.check(command, pol, None, None)[0]
-    except Exception:  # noqa: BLE001
-        granted = False
+    except Exception as exc:  # noqa: BLE001
+        # Not a refusal: a check that raises decided nothing, and a walk that
+        # raises on everything would otherwise pass with zero grants.
+        return (False, {"error": f"grant.check raised {type(exc).__name__}"})
     if not granted:
         return (False, None)
     judged = [(v, w) for v, w, ok in seen if ok and v is not None]

@@ -111,6 +111,15 @@ _FETCH_GRANT = "git fetch: remote "
 # Filesystem writes the sandbox confines to the tree.
 FS_VERBS = frozenset(("cp", "mv", "mkdir", "touch", "tee", "ln", "chmod", "sed"))
 
+# What a granted command can affect, decided where each verb is judged (#651),
+# so the sandbox can hold it to that: a READ runs with no network and no write
+# in the channel's tree, a WRITE with no network, and NETWORK as before. A
+# command takes the widest class among its segments, and one segment granted
+# without a class leaves the whole command unclassified (None), which also
+# runs as before. Never derived from the reason text.
+READ, WRITE, NETWORK = "read", "write", "network"
+_EFFECT_RANK = {READ: 0, WRITE: 1, NETWORK: 2}
+
 # Verbs an unattended channel runs without a card (#253), because their blast
 # radius is the scope the operator already drew: `git` and `gh` are held to the
 # channel's `github_repos` by `_check_github`, and the file verbs to its tree by
@@ -1494,6 +1503,12 @@ class _Walker:
         # granted for something other than a read (#327); `check` refuses both.
         self.vercel_seen = False
         self.other_effect = False
+        # The effect class (#651): the current segment's, set by the rule that
+        # grants it, and the command's so far. `unclassified` once any granted
+        # segment had none.
+        self.seg_effect = None
+        self.effect = READ
+        self.unclassified = False
         # Raised while walking a single command whose stdin is a heredoc.
         self.heredoc_stdin = False
         # Raised inside a loop body, a substitution, and the command that takes
@@ -1953,7 +1968,9 @@ class _Walker:
                 name = (word or "").split("=")[0]
                 if name.startswith("-") and not _text(a, self.src).startswith(name):
                     return (False, f"{verb}: option {name} is quoted or escaped")
+        self.seg_effect = None
         if verb == "cd":
+            self.seg_effect = READ
             retval = self.cd(args)
         elif self.unattended and verb in UNATTENDED_VERBS:
             # The channel's scope is its boundary (#253). Inside its own repos
@@ -1969,40 +1986,54 @@ class _Walker:
             # leaves the blast radius the operator drew, and leaving it is what
             # a card is still for.
             allowed, why = policy_mod.check_egress(text, self.policy)
+            self.seg_effect = WRITE           # every verb in the set is a file verb
             retval = (True, f"{verb}: unattended channel") if allowed else (False, why)
         elif verb in FS_VERBS:
+            self.seg_effect = WRITE
             retval = (True, f"{verb}: in-tree write")
         elif verb == "cat" and self.writes_file and self.heredoc_stdin and not args:
+            self.seg_effect = WRITE
             retval = (True, "cat: heredoc into an in-tree file")
         elif verb == "git":
-            retval = self.git(args)
+            retval = self.git(args)           # sets the class per subcommand
         elif verb == "gh":
+            self.seg_effect = NETWORK         # `gh --version` narrows it
             retval = self.gh(args)
         elif verb == "aws":
+            self.seg_effect = NETWORK
             retval = self.aws(args)
         elif verb == "npm":
+            self.seg_effect = READ            # `npm ls` reads node_modules
             retval = self.npm(args)
         elif verb == "vercel":
+            self.seg_effect = NETWORK
             retval = self.vercel(args)
         elif verb in EGRESS_READS and not self.writes_file:
+            self.seg_effect = NETWORK
             retval = self.fetch(verb, text, args)
         elif verb in READ_VERBS and not self.writes_file:
+            self.seg_effect = READ
             retval = (True, f"{verb}: read-only")
         elif (verb in _VERSION_ONLY and not self.writes_file and len(args) == 1
               and _text(args[0], self.src) in _VERSION_ONLY[verb]):
+            self.seg_effect = READ
             retval = (True, f"{verb} --version: read-only")
         elif (verb == "node" and not self.writes_file and len(args) == 2
               and _text(args[0], self.src) in ("--check", "-c")
               and (_literal_word(args[1], self.src) or "-")[0] != "-"):
             # Parses the one file and exits; no other option, so nothing is
             # preloaded and nothing runs.
+            self.seg_effect = READ
             retval = (True, "node --check: read-only")
         elif verb == "brew" and not self.writes_file and _brew_versions(args, self.src):
+            self.seg_effect = READ
             retval = (True, "brew list --versions: read-only")
         elif (verb in ("unzip", "tar") and not self.writes_file
               and (mode := _archive_read(verb, args, self.src))):
+            self.seg_effect = READ
             retval = (True, f"{verb} {mode}: read-only")
         elif verb in FLAG_CHECKED_READS and not self.writes_file:
+            self.seg_effect = READ
             retval = self.flag_checked(verb, args)
         elif self.unattended and verb in READ_VERBS:
             # A read whose output lands in a file is a file write (#177), and an
@@ -2012,8 +2043,10 @@ class _Walker:
             # nothing `tee` does not already do, and taught the agent to retry
             # the same write in other shapes, one card each. The redirect target
             # was already held to a literal, non-device path by redirect_write.
+            self.seg_effect = WRITE
             retval = (True, f"{verb}: unattended channel, output to a file")
         elif self.unattended and verb in FLAG_CHECKED_READS:
+            self.seg_effect = WRITE
             retval = self.flag_checked(verb, args)
         else:
             retval = None
@@ -2045,6 +2078,14 @@ class _Walker:
             retval = (False, f"{retval[1]}: not a read, so not in a loop or a substitution")
         if retval[0]:
             self.reasons.append(retval[1])
+            effect = self.seg_effect
+            if effect is not None and self.writes_file:
+                # A redirect to a real file, leading or trailing, whatever the verb.
+                effect = max(effect, WRITE, key=_EFFECT_RANK.get)
+            if effect is None:
+                self.unclassified = True
+            else:
+                self.effect = max(self.effect, effect, key=_EFFECT_RANK.get)
             # A vercel grant reads .vercel/project.json now; a write elsewhere
             # in the same command runs before vercel does and can rewrite it
             # in between (#327). Reads and `cd` cannot, and neither can a
@@ -2340,14 +2381,22 @@ class _Walker:
             # says which internet.
             retval = self._unattended_git(sub, rest, directory)
         elif sub in GIT_LOCAL:
+            # `stash` stays unclassified (#651 review): restoring one runs the
+            # smudge filters, which may download, like a checkout.
+            self.seg_effect = WRITE if sub != "stash" else None
             retval = (True, f"git {sub}: local")
         # Lowercase only: -B / -C reset an existing branch to HEAD, which is
         # a rewrite, not a creation.
+        # Both left unclassified (#651 review): from another start point they
+        # update the worktree, and a smudge filter such as Git LFS may download.
         elif sub == "checkout" and "-b" in rest:
             retval = (True, "git checkout -b: new branch")
         elif sub == "switch" and "-c" in rest:
             retval = (True, "git switch -c: new branch")
         elif sub == "commit":
+            # Left unclassified (#651 review): a commit may sign through an
+            # agent's socket or run hooks that reach out, and no socket is
+            # what WRITE means. Unknown runs with today's profile.
             if directory is None:
                 retval = (False, "git commit: directory not statically known")
             else:
@@ -2365,6 +2414,7 @@ class _Walker:
                 retval = (ok, f"git commit: {why}")
         elif sub == "branch" and not self.writes_file and not writes_flag:
             why = _git_branch_refusal(rest)
+            self.seg_effect = READ
             retval = (False, why) if why else (True, "git branch: listing")
         elif sub == "remote" and not self.writes_file and not writes_flag:
             # `git remote` and `git remote -v` list what is configured, from
@@ -2374,6 +2424,7 @@ class _Walker:
             # granting those here would also step around the egress check --
             # which `policy.check` does not repeat for a granted command.
             if all(t in ("-v", "--verbose") for t in rest):
+                self.seg_effect = READ
                 retval = (True, "git remote: listing")
             else:
                 retval = (False, "git remote: only the bare listing is read-only")
@@ -2383,6 +2434,7 @@ class _Walker:
             strict = [_literal_word(a, self.src) if _static(a) else None
                       for a in args[len(args) - len(rest):]]
             why = _git_config_refusal(strict)
+            self.seg_effect = READ
             retval = (False, why) if why else (True, "git config: read")
         elif sub == "worktree" and not self.writes_file and not writes_flag:
             # `git worktree list` reads the same administrative file `git
@@ -2391,6 +2443,7 @@ class _Walker:
             # than flag-checked, because the subcommand is the whole question.
             if rest[:1] == ["list"] and all(t in ("--porcelain", "-v", "--verbose", "-z")
                                             for t in rest[1:]):
+                self.seg_effect = READ
                 retval = (True, "git worktree list: listing")
             else:
                 retval = (False, "git worktree: only `list` is read-only")
@@ -2398,10 +2451,13 @@ class _Walker:
             # A word this cannot read could be the output flag.
             why = (f"git {sub}: an argument is not a literal" if None in rest
                    else _git_grep_refusal(rest) if sub == "grep" else None)
+            self.seg_effect = READ
             retval = (False, why) if why else (True, f"git {sub}: read-only")
         elif sub == "push" and self._github_write_free():
+            self.seg_effect = NETWORK
             retval = self._free_push(rest, directory)
         elif sub == "fetch" and not self.writes_file and not writes_flag:
+            self.seg_effect = NETWORK
             retval = self._fetch(rest, directory)
         elif sub is None:                 # `git -C <dir>` alone: nothing to vouch for
             retval = (False, "git: no subcommand")
@@ -2575,6 +2631,7 @@ class _Walker:
                 and _literal_word(args[0], self.src) == "--version"):
             # Prints gh's version and exits; no subcommand, so nothing else
             # runs (#617).
+            self.seg_effect = READ
             retval = (True, "gh --version: read-only")
         elif (not self.writes_file and len(words) >= 2 and words[0] in GH_READ_NOUNS
               and words[1] in GH_READ_ACTIONS):
@@ -3067,6 +3124,14 @@ def _vercel_deployment_project(target, names, team):
 def check(command, policy, channel=None, thread_ts=None):
     """(granted, reason). `reason` lists every segment's grounds when granted,
     or the first refusal when not."""
+    retval = judge(command, policy, channel, thread_ts)[:2]
+    return retval
+
+
+def judge(command, policy, channel=None, thread_ts=None):
+    """(granted, reason, effect): `check`, and the effect class of a granted
+    command (READ, WRITE or NETWORK), or None when it is refused or any of
+    its segments was granted without one (#651)."""
     # The parser and bash must split the text into the same commands, and a
     # control character is where they part. tree-sitter-bash reads a backslash
     # before CR LF as a line continuation; bash reads the backslash as escaping
@@ -3075,14 +3140,14 @@ def check(command, policy, channel=None, thread_ts=None):
     # is refused outright rather than modelled.
     bad = policy_mod.CONTROL.search(command)
     if bad:
-        return (False, f"the command contains control character {bad.group()!r}, "
+        return _refused(f"the command contains control character {bad.group()!r}, "
                        "which the shell and this check may read differently")
     # The same split at a TAB, which CONTROL lets through: tree-sitter-bash
     # breaks a word at a backslash-escaped TAB, and bash keeps the escaped TAB
     # inside the word. `echo\<TAB>/../x` is judged as `echo` with an argument
     # and run as the program path `echo<TAB>/../x`.
     if "\\\t" in command:
-        return (False, "the command has a backslash before a TAB, "
+        return _refused("the command has a backslash before a TAB, "
                        "which the shell and this check read differently")
     # bash splits words on ASCII blanks only; tree-sitter-bash also ends an
     # option word at a Unicode space (U+00A0, U+2028, U+2029), so the walk
@@ -3090,12 +3155,12 @@ def check(command, policy, channel=None, thread_ts=None):
     # refused, not just the three seen.
     odd = next((c for c in command if c.isspace() and c not in " \t\n"), None)
     if odd is not None:
-        return (False, f"the command contains the space character U+{ord(odd):04X}, "
+        return _refused(f"the command contains the space character U+{ord(odd):04X}, "
                        "which the shell and this check read differently")
     src = command.encode("utf-8")
     tree = tree_sitter.Parser(_LANG).parse(src)
     if tree.root_node.has_error:
-        return (False, "command does not parse")
+        return _refused("command does not parse")
     walker = _Walker(src, policy_mod.cwd_for(policy), policy, channel, thread_ts)
     ok, why = walker.walk(tree.root_node)
     if ok and not walker.reasons:
@@ -3103,5 +3168,11 @@ def check(command, policy, channel=None, thread_ts=None):
     if ok and walker.vercel_seen and walker.other_effect:
         ok, why = (False, "vercel in the same command as a write: the link it was "
                           "checked against could change before it runs")
-    retval = (True, "; ".join(walker.reasons)) if ok else (False, why)
+    effect = None if walker.unclassified else walker.effect
+    retval = (True, "; ".join(walker.reasons), effect) if ok else (False, why, None)
+    return retval
+
+
+def _refused(why):
+    retval = (False, why, None)
     return retval

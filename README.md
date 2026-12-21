@@ -1599,8 +1599,31 @@ channel its keys through `env` (`AWS_ACCESS_KEY_ID: "${...}"`), not a read of
 `~/.aws/credentials`, which holds every profile's keys.
 
 Fail closed: no `sandbox-exec`, no command -- never a fallback to running
-unconfined. Not contained: the network. `git push`, `gh`, `aws`, `curl -X POST`
-are external effects and stay behind the approval card.
+unconfined. Not contained by the profile above: the network. `git push`, `gh`,
+`aws`, `curl -X POST` are external effects and stay behind the approval card.
+
+**Held to the grant's claim (#651).** The grant layer says what each command it
+grants can affect, decided where it judges the verb: a **read** (`cat`, `grep`,
+`git log`, `npm ls`), a **local write** (`cp`, `sed`, `git add`,
+a redirect to a file), or **network** (`curl`, `gh`, `aws`, `vercel`,
+`git fetch`, `git push`). A command takes the widest class among its segments,
+and the sandbox holds it to that class:
+
+- A read runs with no network and no write in the channel's `cwd`, its
+  `.worktrees/` or its `allow_write`. The temp dir and `/dev` stay writable,
+  for heredocs and `2>/dev/null`.
+- A local write runs with no network.
+- Network, a command a card approved, and a command with any segment granted
+  without a class run as before: an unattended channel's `git`, `git
+  commit` anywhere, which may sign through an agent's socket or run hooks that
+  reach out, and `git checkout -b`, `git switch -c` and `git stash`, whose
+  smudge filters (Git LFS) may download.
+
+So a mistake in the walk cannot reach further than the class it claimed. No
+network means no socket of any kind: on Darwin 25 a host name does not resolve,
+and ssh-agent cannot be reached. When a narrowed command fails, its result says
+so, so a refusal is not read as an ordinary failure and retried. The run_shell
+log names the class on every grant (`granted in <channel> (<reasons>) as read`).
 
 #### Where channel content goes (#156)
 

@@ -84,7 +84,7 @@ import shutil  # noqa: E402
 _REAL_WRAP = sandbox.wrap
 _HAVE_SANDBOX = bool(shutil.which("sandbox-exec"))
 if not _HAVE_SANDBOX:
-    sandbox.wrap = lambda command, pol, network=True: ["/bin/sh", "-c", command]
+    sandbox.wrap = lambda command, pol, network=True, writes=True: ["/bin/sh", "-c", command]
 
 # 0) config parsed: waterfall + channels + exec block
 assert [v["name"] for v in config.WATERFALL] == [
@@ -2462,15 +2462,15 @@ assert "approvals.claim_unsurfaced(channel, thread_ts)" in _app_src, (
 # "in-tree write" for a command the classifier had already refused.
 approvals._PENDING.clear()
 _grant_asked = {"n": 0}
-_real_grant_check = grant.check
+_real_grant_judge = grant.judge
 
 
 def _counting_grant(command, policy, *_a, **_k):
     _grant_asked["n"] += 1
-    return _real_grant_check(command, policy)
+    return _real_grant_judge(command, policy)
 
 
-grant.check = _counting_grant
+grant.judge = _counting_grant
 try:
     # the control: an ordinary mutating verdict still gets the grant layer, and
     # an in-tree write still runs with no card
@@ -2492,7 +2492,7 @@ try:
     _out = tools.run_shell("touch a && rm -rf b && tee c", {"cwd": _tree}, "C_DENY2")
     assert _grant_asked["n"] == 0 and _out.startswith("REFUSED"), (_grant_asked, _out)
 finally:
-    grant.check = _real_grant_check
+    grant.judge = _real_grant_judge
 
 # the card says which it is, and keeps both buttons either way -- a human is
 # still the last word (#105)
@@ -4284,7 +4284,7 @@ finally:
 _saved51 = yolt_gate.classify
 _ran51 = []
 _real_exec51 = tools.execute
-tools.execute = lambda cmd, policy: _ran51.append(cmd) or "(execute reached)"
+tools.execute = lambda cmd, policy, effect=None: _ran51.append(cmd) or "(execute reached)"
 yolt_gate.classify = lambda cmd, cwd=None: ("safe", "curl: read-only")
 _pol51 = {"cwd": "/tmp", "allow_domains": ["api.figma.com"]}
 _H = "https://api.figma.com/v1/x"
@@ -5446,9 +5446,9 @@ config.LEARNING_REPO = _learn_repo_saved
 from shmobster import gateway_app as _gw528, mcp as _mcp528  # noqa: E402
 
 _why528 = "git fetch: remote host git.acme-enterprises.test is not on this channel's egress list"
-_saved528 = (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send)
+_saved528 = (yolt_gate.classify, grant.judge, policy.resolve, handler.handle, approvals._wall, _gw528.send)
 yolt_gate.classify = lambda cmd, cwd=None: ("unsafe", "a classifier verdict that is not the reason")
-grant.check = lambda command, pol, channel=None, thread_ts=None: (False, _why528)
+grant.judge = lambda command, pol, channel=None, thread_ts=None: (False, _why528, None)
 _park528 = tools.run_shell("git fetch acme", {}, "C_528", thread_ts="t528")
 _id528 = _park528.split("[", 1)[1].split("]", 1)[0]
 # the reason is on its own labelled line, exactly the string the card shows
@@ -5582,7 +5582,7 @@ try:
     assert "SEKRET" not in _xl528 and _xl528.endswith("fatal: end") and len(_xl528) < 4100, _xl528[-100:]
 finally:
     redact.scrub = _scrub528
-(yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
+(yolt_gate.classify, grant.judge, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
 
 # 566) A listed Matrix room gets the closed-group check Signal groups get, and a
 # listed conversation on a medium whose openness cannot be read is refused: the

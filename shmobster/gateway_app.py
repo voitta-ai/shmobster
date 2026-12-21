@@ -2646,7 +2646,7 @@ def _loop():
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    last_log, recheck = 0.0, True
+    last_log, recheck, avatar_tried = 0.0, True, False
     while True:
         # Nothing is served from a gateway too old to trust. Asked again after
         # any failed poll: a gateway that went away may come back older.
@@ -2657,6 +2657,12 @@ def _loop():
                 continue
             if recheck:
                 logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+                if not avatar_tried:
+                    # Once per process, the first time the gateway is known
+                    # good: at boot, or after a gateway that was down came up.
+                    avatar_tried = True
+                    threading.Thread(target=set_avatar, args=(mascot.avatar_file(),),
+                                     name="gateway-avatar", daemon=True).start()
             recheck = False
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):
@@ -2723,9 +2729,6 @@ def start(slack_post=None):
     _slack_post = slack_post
     _new_enough(0.0)                        # before any post: announcements and mirrors wait on it
     threading.Thread(target=_loop, name="gateway-poll", daemon=True).start()
-    if _READY:
-        threading.Thread(target=set_avatar, args=(mascot.avatar_file(),),
-                         name="gateway-avatar", daemon=True).start()
     served = conversations(timeout=5)       # boot waits on this; a hung gateway must not stall it
     if served is not None:
         logging.info("gateway: serving %d listed conversation(s)", len(served))

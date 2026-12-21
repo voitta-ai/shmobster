@@ -61,6 +61,13 @@ _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
 # Shell syntax that xtrace prints as a line of its own and is not a command.
 _KEYWORDS = frozenset(("for", "case", "select", "[[", "((", "while", "until", "if"))
 _SYSTEM_BIN = ("", "/bin", "/usr/bin", "/sbin", "/usr/sbin")
+_NOT_FOUND = re.compile(r"^(?:/bin/sh|sh)(?:: line \d+)?: (.+?): command not found$")
+_DENIED = re.compile(r"^(?:/bin/sh|sh)(?:: line \d+)?: (.+?): Operation not permitted$")
+# Only builtins are taken from the xtrace: external programs are seen by the
+# stubs, and the trace lines of a pipeline's members interleave on stderr, so a
+# line can break mid-word and its tail read as a program name.
+_BUILTINS = frozenset(subprocess.run(["/bin/sh", "-c", "compgen -b"], capture_output=True,
+                                     text=True).stdout.split())
 _BACKSLASH = re.compile(r"\\(.)", re.S)
 _ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -155,13 +162,14 @@ class Shell:
             f' (subpath "{self.work}"))\n')
         # A sandbox or stub that does not work would observe nothing and pass
         # every command, so prove both before judging anything.
-        execs, _, _ = self.run(f"ls execdiff-canary; {MARKER} canary")
+        execs, _, _, _ = self.run(f"ls execdiff-canary; {MARKER} canary")
         if execs != [["ls", "execdiff-canary"], [MARKER, "canary"]]:
             self.close()
             raise SystemExit(f"execdiff: the sandboxed shell did not run the stubs ({execs!r})")
 
     def run(self, command, rc=0, timeout=10):
-        """(argv lists the stubs saw, first words sh -x reported, timed out)."""
+        """(argv lists the stubs saw, first words sh -x reported, execs the
+        sandbox refused, timed out)."""
         shutil.rmtree(self.cwd, ignore_errors=True)
         os.makedirs(self.cwd)
         open(self.log, "w").close()
@@ -190,8 +198,25 @@ class Shell:
                 parts = parts[:-1]
             if parts:
                 execs.append(parts)
-        xwords = []
+        xwords, refused = [], []
         for line in err.splitlines():
+            # An exec the sandbox refused (an absolute path to a real binary)
+            # never reaches a stub; the shell names it here.
+            # So is a program the shell looked for and did not find: the walk
+            # never judged that name either, and only the setting decided
+            # nothing ran.
+            missing = _NOT_FOUND.match(line)
+            if missing:
+                refused.append(missing.group(1))
+                continue
+            denied = _DENIED.match(line)
+            if denied:
+                # A refused write to a redirect target reads the same; only an
+                # executable file is an exec attempt.
+                path = os.path.join(self.cwd, denied.group(1))
+                if os.path.isfile(path) and os.access(path, os.X_OK):
+                    refused.append(denied.group(1))
+                continue
             m = re.match(r"^\++" + re.escape(XT) + " (.*)$", line)
             if not m:
                 continue
@@ -203,7 +228,7 @@ class Shell:
                 toks = toks[1:]
             if toks and toks[0] not in _KEYWORDS:
                 xwords.append(toks[0])
-        retval = (execs, xwords, timed_out)
+        retval = (execs, xwords + refused, refused, timed_out)
         return retval
 
     def close(self):
@@ -269,9 +294,10 @@ def judge(grant, seen, shell, command, pol):
     verbs = {v for v, _ in judged}
     unjudged, flags, incomplete = set(), set(), False
     for rc in (0, 1):  # both sides of && and ||
-        execs, xwords, timed_out = shell.run(command, rc)
+        execs, xwords, refused, timed_out = shell.run(command, rc)
         incomplete = incomplete or timed_out
-        ran = {norm(w) for w in xwords} | {e[0] for e in execs}
+        ran = ({norm(w) for w in xwords if w in _BUILTINS} | {norm(w) for w in refused}
+               | {e[0] for e in execs})
         unjudged |= {w for w in ran if w not in verbs}
         for e in execs:
             opts = {a for a in e[1:] if a.startswith("-") and a != "--"}

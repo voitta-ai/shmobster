@@ -2575,14 +2575,20 @@ holding a tommy gun. The art is in [`assets/`](assets/).
   keep the app's own icon until the app is reinstalled from the manifest. The
   app's profile picture is separate: upload `assets/avatar.png` under the app's
   **Basic Information > Display Information**.
-- **The avatar on Signal and Matrix** is set on the gateway's account, which
-  shmobster cannot do yet; until the gateway offers it, set it with the
-  medium's own tools.
+- **The avatar on Signal and Matrix** is set on the gateway's accounts at
+  every boot, through voitta-gateway's `POST /v1/profile/avatar` (0.6.5, which
+  this shmobster requires). The consumer token needs the gateway's
+  `profile:write` scope; without it the boot log says so and nothing else
+  changes. On Signal the picture is the shared account's, so with several
+  agents on one gateway the last one to boot wins; on Matrix it is this
+  consumer's own account. The gateway reports "unchanged" for an image it
+  last set, so a restart does not touch a picture changed by hand since.
 - **Your own art.** In `shmobster-config.json`:
 
   ```json
   "mascot": {
     "avatar_url": "https://example.invalid/avatar.png",
+    "avatar_file": "/path/to/avatar.png",
     "dance_url": "https://example.invalid/dance.gif",
     "dance_file": "/path/to/dance.gif"
   }
@@ -2590,7 +2596,8 @@ holding a tommy gun. The art is in [`assets/`](assets/).
 
   Slack fetches the URLs itself, so they must be public; the defaults point at
   `assets/` under the running release's tag in this repository. An empty
-  `avatar_url` keeps the app's own icon.
+  `avatar_url` keeps the app's own icon, and an empty `avatar_file` leaves the
+  Signal and Matrix pictures alone.
 
 ### Where it is going
 

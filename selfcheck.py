@@ -5629,7 +5629,7 @@ _saved566b = (_gw566._call, _gw566._READY, dict(_gw566._MEMBERS), dict(_gw566._T
 _posts566 = []
 def _gwcall566(method, path, body=None, timeout=30):
     if path == "/v1/channels":
-        return {"gateway_version": "0.6.3", "channels": [
+        return {"gateway_version": "0.6.5", "channels": [
             {"channel": "signal", "messaging": {"max_text_bytes": 2000}},
             {"channel": "matrix", "messaging": {"max_text_bytes": 24000}},
             {"channel": "phone", "messaging": None}]}
@@ -5647,7 +5647,7 @@ def _gwcall566(method, path, body=None, timeout=30):
     raise urllib.error.HTTPError(path, 404, "no", {}, None)
 _gw566._call = _gwcall566
 _gw566._MEMBERS.clear()
-assert _gw566._gateway_version() == (0, 6, 3) and _gw566.GATEWAY_MIN == (0, 6, 3)
+assert _gw566._gateway_version() == (0, 6, 5) and _gw566.GATEWAY_MIN == (0, 6, 5)
 assert _gw566._text_limit("matrix:acme-room") == 23900
 assert _gw566._text_limit("signal:acme-group") == _gwt528.LIMIT == 1900
 assert _gw566._text_limit("phone:x") == _gwt528.LIMIT, "no limit reported: Signal's"

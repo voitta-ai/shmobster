@@ -2806,6 +2806,11 @@ def announce(text, dance_path=None):
                 continue
         if send(channel, "", files=[part]) == "ok":
             danced += 1
+        else:
+            # Same bound for a send that fails: the dance is decoration, and
+            # the boot waits on it. At most one upload and one send, per major.
+            logging.warning("gateway: the dance did not reach %s, no more dances this time", channel)
+            blob = None
     retval = (delivered, danced)
     return retval
 

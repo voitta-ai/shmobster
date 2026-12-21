@@ -2764,10 +2764,13 @@ def conversations(timeout=30):
     return retval
 
 
-def announce(text):
-    """Post into every listed gateway conversation; how many accepted it."""
+def announce(text, dance_path=None):
+    """Post into every listed gateway conversation: (how many accepted it, how
+    many of those then took the mascot's dance). With `dance_path` (#642), the
+    GIF goes to a conversation right after it accepted the text, and only then,
+    so it never arrives without the announcement it belongs to."""
     if not config.GATEWAY_URL:                      # no gateway: nothing to ask, nothing to log
-        return 0
+        return (0, 0)
     # Announced before the poll loop runs, so the version check may not have
     # been asked yet; ask it here rather than have every post held (#511).
     if not _READY:
@@ -2775,8 +2778,40 @@ def announce(text):
     me = config.AGENT_LABEL or "an agent"
     text += (f"\n\n_I'm {me}, one of the agents on this account. Start a message with "
              f"\"{me.lower()}\" or mention the account; /help lists who's here._")
-    retval = sum(1 for channel in conversations() or []
-                 if not _closed(channel) and send(channel, text) == "ok")   # never into an open group
+    blob = None
+    if dance_path:
+        try:
+            with open(dance_path, "rb") as f:
+                blob = f.read()
+        except OSError as exc:
+            logging.warning("gateway: no dance to send (%s): %s", dance_path, type(exc).__name__)
+    delivered = danced = 0
+    part = None
+    for channel in conversations() or []:
+        if _closed(channel) or send(channel, text) != "ok":   # never into an open group
+            continue
+        delivered += 1
+        if blob is None:
+            continue
+        if part is None:
+            # Uploaded once, on the first conversation that took the text, and
+            # the stored attachment reused for the rest. This runs before the
+            # transports start, so a failed upload ends the dance rather than
+            # costing every conversation another timeout.
+            try:
+                part = _upload(blob, "image/gif", "shmobster-dance.gif")
+            except Exception as exc:  # noqa: BLE001
+                logging.warning("gateway: dance upload failed, no dance this time: %s", type(exc).__name__)
+                blob = None
+                continue
+        if send(channel, "", files=[part]) == "ok":
+            danced += 1
+        else:
+            # Same bound for a send that fails: the dance is decoration, and
+            # the boot waits on it. At most one upload and one send, per major.
+            logging.warning("gateway: the dance did not reach %s, no more dances this time", channel)
+            blob = None
+    retval = (delivered, danced)
     return retval
 
 

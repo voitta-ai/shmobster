@@ -20,6 +20,21 @@ import logging
 
 from . import __version__, build, state
 
+
+def _major():
+    retval = int(__version__.split(".")[0])
+    return retval
+
+
+def dance_due():
+    """Whether this announcement comes with the mascot's dance (#642): the first
+    one since this instance learned to dance, and the first on each new major
+    version. Recorded only once a dance was delivered, so a failed one is
+    tried again with the next announcement rather than skipped."""
+    danced = state.get("danced_major")
+    retval = danced is None or _major() > danced
+    return retval
+
 _RELEASE_URL = "https://github.com/voitta-ai/shmobster/releases/tag/v{version}"
 
 
@@ -58,8 +73,12 @@ def check(post):
         retval = None
         return retval
     text = message(previous)
+    dance = dance_due()
     try:
-        post(text)
+        # post(text, dance=True) also sends the dance, after the text, and
+        # returns whether any channel got it; a failed dance must never cost
+        # the announcement itself (CLAUDE.md, "Adding an ingest mode").
+        danced = post(text, dance=True) if dance else post(text)
     except Exception:
         # Do not record: an announcement that failed to post should be retried
         # on the next boot rather than silently skipped.
@@ -67,6 +86,8 @@ def check(post):
         retval = None
         return retval
     state.put("announced_version", __version__)
+    if dance and danced:
+        state.put("danced_major", _major())
     logging.info("announce: %s -> %s announced", previous or "(unrecorded)", __version__)
     retval = text
     return retval

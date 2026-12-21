@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1030,10 +1030,15 @@ def main():
     diag.start_heartbeat()
     if not config.AGENT_LABEL:
         config.AGENT_LABEL = _resolve_label(app.client)
+    _scopes = ()
     try:
-        config.BOT_USER_ID = app.client.auth_test().get("user_id", "")
+        _auth = app.client.auth_test()
+        config.BOT_USER_ID = _auth.get("user_id", "")
+        _scopes = [s.strip() for s in (_auth.headers.get("x-oauth-scopes") or "").split(",")]
     except Exception:
         logging.exception("could not resolve bot user id")
+    # Post under the mascot's face where the token allows it (#642).
+    mascot.install_slack_icon(_scopes)
     logging.info("agent: %s (%s) -- shmobster %s", config.AGENT_LABEL, config.BOT_USER_ID, build())
     if not config.BOT_USER_ID:
         # `identity.dm_turn` refuses every DM without it, on purpose: an agent
@@ -1116,8 +1121,8 @@ def main():
     # on every boot -- and the watchdog (#66) makes boots frequent. Fan-out
     # semantics live here rather than in announce, which owns the version
     # comparison and the state file and knows only post(text).
-    def _post(text):
-        delivered = 0
+    def _post(text, dance=False):
+        delivered = danced = 0
         for channel in sorted((_members | _listed_dms) if _members is not None else config.CHANNELS):
             why = slack_privacy.closed(app.client, channel)
             if why is not None:   # not served, so not announced to either (#524)
@@ -1130,9 +1135,25 @@ def main():
             except Exception:
                 logging.exception(
                     "announce: could not post to %s", config.CHANNEL_NAMES.get(channel, channel))
-        delivered += gateway_app.announce(text)  # listed gateway conversations too (#336)
+                continue
+            if dance:
+                # The mascot's dance (#642), as an image block on a public URL:
+                # it needs no files:write, which the manifest leaves out.
+                try:
+                    app.client.chat_postMessage(channel=channel, text="shmobster dancing", blocks=[{
+                        "type": "image", "image_url": mascot.dance_url(),
+                        "alt_text": "The shmobster cat, in a pinstripe suit, dancing"}])
+                    danced += 1
+                except Exception:
+                    logging.exception(
+                        "announce: could not post the dance to %s", config.CHANNEL_NAMES.get(channel, channel))
+        # Listed gateway conversations too (#336), each dance after its own text.
+        _sent, _danced = gateway_app.announce(text, mascot.dance_file() if dance else None)
+        delivered += _sent
+        danced += _danced
         if not delivered:
             raise RuntimeError("no configured channel accepted the announcement")
+        return danced > 0
 
     announce.check(_post)
     # Git runs over https with gh's token in every channel (gitcfg.py). Say

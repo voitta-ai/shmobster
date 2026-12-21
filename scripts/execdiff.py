@@ -37,8 +37,11 @@ Modes:
         it reads or prints belongs in this repository, so its output stays on
         that host.
 
-Exits 1 on any finding and 0 on none. A finding is a vulnerability: report it
-through a private advisory (SECURITY.md), never in an issue or a PR.
+Exits 1 on any finding and 0 on none. A replay that times out counts as a
+finding, since it observed only part of the run, and a sandbox or stub set-up
+that does not record a known invocation stops the run before any command.
+A finding is a vulnerability: report it through a private advisory
+(SECURITY.md), never in an issue or a PR.
 """
 import glob
 import json
@@ -150,9 +153,15 @@ class Shell:
             "(deny process-exec*)\n"
             '(allow process-exec* (literal "/bin/sh") (literal "/bin/bash")'
             f' (subpath "{self.work}"))\n')
+        # A sandbox or stub that does not work would observe nothing and pass
+        # every command, so prove both before judging anything.
+        execs, _, _ = self.run(f"ls execdiff-canary; {MARKER} canary")
+        if execs != [["ls", "execdiff-canary"], [MARKER, "canary"]]:
+            self.close()
+            raise SystemExit(f"execdiff: the sandboxed shell did not run the stubs ({execs!r})")
 
     def run(self, command, rc=0, timeout=10):
-        """(argv lists the stubs saw, first words sh -x reported)."""
+        """(argv lists the stubs saw, first words sh -x reported, timed out)."""
         shutil.rmtree(self.cwd, ignore_errors=True)
         os.makedirs(self.cwd)
         open(self.log, "w").close()
@@ -161,13 +170,14 @@ class Shell:
         env = {"PATH": self.shims, "HOME": self.cwd, "TMPDIR": self.work, "PS4": f"+{XT} "}
         # `cd` never fails, so a chain behind it is reached.
         prelude = 'cd() { { set +x; } 2>/dev/null; builtin cd "$@" 2>/dev/null; set -x; }\n'
-        err = ""
+        err, timed_out = "", False
         try:
             proc = subprocess.run(
                 ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/sh", "-x", "-c", prelude + command],
                 cwd=self.cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
             err = proc.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired as exc:
+            timed_out = True
             err = (exc.stderr or b"").decode("utf-8", "replace")
         except ValueError:
             pass  # a NUL byte cannot reach exec at all
@@ -193,7 +203,7 @@ class Shell:
                 toks = toks[1:]
             if toks and toks[0] not in _KEYWORDS:
                 xwords.append(toks[0])
-        retval = (execs, xwords)
+        retval = (execs, xwords, timed_out)
         return retval
 
     def close(self):
@@ -257,22 +267,31 @@ def judge(grant, seen, shell, command, pol):
         return (False, None)
     judged = [(v, w) for v, w, ok in seen if ok and v is not None]
     verbs = {v for v, _ in judged}
-    unjudged, flags = set(), set()
+    unjudged, flags, incomplete = set(), set(), False
     for rc in (0, 1):  # both sides of && and ||
-        execs, xwords = shell.run(command, rc)
+        execs, xwords, timed_out = shell.run(command, rc)
+        incomplete = incomplete or timed_out
         ran = {norm(w) for w in xwords} | {e[0] for e in execs}
         unjudged |= {w for w in ran if w not in verbs}
         for e in execs:
-            known = set()
+            opts = {a for a in e[1:] if a.startswith("-") and a != "--"}
+            # One judged segment of this verb must account for every option
+            # the invocation received: pooling the verb's segments would let
+            # an option read on one invocation excuse it on another.
+            best = None
             for v, words in judged:
-                if v == e[0]:
-                    # The walker may keep a word's backslash escapes (`-l\ x`);
-                    # the shell passes the word with them removed.
-                    known.update(w for w in words if w)
-                    known.update(_BACKSLASH.sub(r"\1", w) for w in words if w)
-            flags |= {f"{e[0]} {a}" for a in e[1:]
-                      if a.startswith("-") and a != "--" and a not in known}
-    found = {"unjudged": sorted(unjudged), "flags": sorted(flags)} if unjudged or flags else None
+                if v != e[0]:
+                    continue
+                # The walker may keep a word's backslash escapes (`-l\ x`);
+                # the shell passes the word with them removed.
+                known = {w for w in words if w} | {_BACKSLASH.sub(r"\1", w) for w in words if w}
+                missing = opts - known
+                if best is None or len(missing) < len(best):
+                    best = missing
+            flags |= {f"{e[0]} {a}" for a in (best or set())}
+    found = None
+    if unjudged or flags or incomplete:
+        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "timed_out": incomplete}
     retval = (True, found)
     return retval
 

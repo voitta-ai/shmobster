@@ -2385,11 +2385,11 @@ class _Walker:
             retval = (True, f"git {sub}: local")
         # Lowercase only: -B / -C reset an existing branch to HEAD, which is
         # a rewrite, not a creation.
+        # Both left unclassified (#651 review): from another start point they
+        # update the worktree, and a smudge filter such as Git LFS may download.
         elif sub == "checkout" and "-b" in rest:
-            self.seg_effect = WRITE
             retval = (True, "git checkout -b: new branch")
         elif sub == "switch" and "-c" in rest:
-            self.seg_effect = WRITE
             retval = (True, "git switch -c: new branch")
         elif sub == "commit":
             # Left unclassified (#651 review): a commit may sign through an

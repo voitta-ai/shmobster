@@ -1614,9 +1614,10 @@ and the sandbox holds it to that class:
   for heredocs and `2>/dev/null`.
 - A local write runs with no network.
 - Network, a command a card approved, and a command with any segment granted
-  without a class run as before: an unattended channel's `git`, and `git
+  without a class run as before: an unattended channel's `git`, `git
   commit` anywhere, which may sign through an agent's socket or run hooks that
-  reach out.
+  reach out, and `git checkout -b` / `git switch -c`, whose smudge filters
+  (Git LFS) may download.
 
 So a mistake in the walk cannot reach further than the class it claimed. No
 network means no socket of any kind: on Darwin 25 a host name does not resolve,

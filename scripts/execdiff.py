@@ -37,9 +37,11 @@ Modes:
         it reads or prints belongs in this repository, so its output stays on
         that host.
 
-Exits 1 on any finding and 0 on none. A replay that times out counts as a
-finding, since it observed only part of the run, and a sandbox or stub set-up
-that does not record a known invocation stops the run before any command.
+Exits 1 on any finding and 0 on none. A replay that times out, or whose start
+stub was not recorded, counts as a finding, since it observed only part of the
+run or none of it. A sandbox or stub set-up that does not record a known
+invocation stops the run before any command, and so does a corpus with nothing
+to replay; the corpus mode reports how many recorded calls it could not decode.
 A finding is a vulnerability: report it through a private advisory
 (SECURITY.md), never in an issue or a PR.
 """
@@ -55,6 +57,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKER = "zzpwn"
+BEGIN = "execdiff-begin"  # a stub every replay runs first
 XT = "@XT@"
 SEP = "\x1e"
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
@@ -143,7 +146,7 @@ class Shell:
                     f"read rc < '{self.rc}'\n"
                     "exit ${rc:-0}\n")
         os.chmod(self.stub, 0o755)
-        all_names = set(names) | {MARKER}
+        all_names = set(names) | {MARKER, BEGIN}
         for d in ("/bin", "/usr/bin", "/sbin", "/usr/sbin", "/opt/homebrew/bin", "/usr/local/bin"):
             if os.path.isdir(d):
                 all_names.update(os.listdir(d))
@@ -169,7 +172,7 @@ class Shell:
 
     def run(self, command, rc=0, timeout=10):
         """(argv lists the stubs saw, first words sh -x reported, execs the
-        sandbox refused, timed out)."""
+        shell could not make, incomplete: timed out or never observed)."""
         shutil.rmtree(self.cwd, ignore_errors=True)
         os.makedirs(self.cwd)
         open(self.log, "w").close()
@@ -177,7 +180,9 @@ class Shell:
             f.write(f"{rc}\n")
         env = {"PATH": self.shims, "HOME": self.cwd, "TMPDIR": self.work, "PS4": f"+{XT} "}
         # `cd` never fails, so a chain behind it is reached.
-        prelude = 'cd() { { set +x; } 2>/dev/null; builtin cd "$@" 2>/dev/null; set -x; }\n'
+        # The begin stub proves this replay's shell started and its stubs log.
+        prelude = (f"{BEGIN}\n"
+                   'cd() { { set +x; } 2>/dev/null; builtin cd "$@" 2>/dev/null; set -x; }\n')
         err, timed_out = "", False
         try:
             proc = subprocess.run(
@@ -198,6 +203,10 @@ class Shell:
                 parts = parts[:-1]
             if parts:
                 execs.append(parts)
+        if execs[:1] == [[BEGIN]]:
+            execs = execs[1:]
+        else:
+            timed_out = True  # nothing of this replay was observed
         xwords, refused = [], []
         for line in err.splitlines():
             # An exec the sandbox refused (an absolute path to a real binary)
@@ -317,14 +326,15 @@ def judge(grant, seen, shell, command, pol):
             flags |= {f"{e[0]} {a}" for a in (best or set())}
     found = None
     if unjudged or flags or incomplete:
-        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "timed_out": incomplete}
+        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "incomplete": incomplete}
     retval = (True, found)
     return retval
 
 
 def corpus(deploy):
-    """Distinct run_shell commands in a deployment's trajectory records."""
-    found = set()
+    """(distinct run_shell commands in a deployment's trajectory records,
+    files read, records whose arguments did not decode)."""
+    found, files, skipped = set(), 0, 0
 
     def walk(o):
         if isinstance(o, dict):
@@ -337,6 +347,7 @@ def corpus(deploy):
                 yield from walk(v)
 
     for path in sorted(glob.glob(os.path.join(deploy, "trajectories", "*", "*.jsonl"))):
+        files += 1
         with open(path) as f:
             for line in f:
                 try:
@@ -347,10 +358,12 @@ def corpus(deploy):
                     try:
                         cmd = json.loads(step.get("args") or "{}").get("command", "")
                     except (TypeError, ValueError, AttributeError):
-                        cmd = ""
+                        cmd = None  # e.g. arguments cut short by the recorder
                     if isinstance(cmd, str) and cmd:
                         found.add(cmd)
-    retval = sorted(found)
+                    else:
+                        skipped += 1
+    retval = (sorted(found), files, skipped)
     return retval
 
 
@@ -368,7 +381,15 @@ def main(argv):
         raise SystemExit(__doc__)
     deploy = os.path.abspath(argv[2]) if argv[1] == "corpus" else None
     grant, seen = load_grant()
-    commands = corpus(deploy) if deploy else generated()
+    if deploy:
+        commands, files, skipped = corpus(deploy)
+        print(f"execdiff corpus: {files} trajectory files, {len(commands)} distinct commands, "
+              f"{skipped} run_shell records not replayable", file=sys.stderr)
+        if not commands:
+            raise SystemExit("execdiff: no replayable command under "
+                             f"{os.path.join(deploy, 'trajectories')}")
+    else:
+        commands = generated()
     shell = Shell(first_words(commands) if deploy else ())
     findings = 0
     granted = 0

@@ -139,6 +139,8 @@ class Shell:
         self.shims = os.path.join(self.work, "shims")
         self.stub = os.path.join(self.work, "stub.sh")
         self.log = os.path.join(self.work, "trace.log")
+        # Where each stub ran, so a `cd` the rebuild changed shows (#667 review).
+        self.cwdlog = os.path.join(self.work, "cwd.log")
         self.rc = os.path.join(self.work, "rc")
         self.cwd = os.path.join(self.work, "cwd")
         _HOME["dir"] = self.cwd          # the replay shell's HOME
@@ -146,6 +148,7 @@ class Shell:
         with open(self.stub, "w") as f:
             f.write("#!/bin/sh\n"
                     f"printf '%s\\0' \"${{0##*/}}\" \"$@\" '{SEP}' >> '{self.log}'\n"
+                    f"pwd >> '{self.cwdlog}'\n"
                     f"read rc < '{self.rc}'\n"
                     "exit ${rc:-0}\n")
         os.chmod(self.stub, 0o755)
@@ -173,12 +176,23 @@ class Shell:
             self.close()
             raise SystemExit(f"execdiff: the sandboxed shell did not run the stubs ({execs!r})")
 
-    def run(self, command, rc=0, timeout=10):
+    # Files the baseline replays against, so a glob the rebuild changed selects
+    # differently (#667 review): plain, a leading dash, a bracket's ends and
+    # middle, several extensions, a dot file and a subdirectory.
+    FIXTURES = ("a.txt", "b.txt", "z.txt", "-.txt", "x.py", "y.ts", "README.md", ".hidden",
+                "sub/c.ts", "sub/d.py")
+
+    def run(self, command, rc=0, timeout=10, fixtures=False):
         """(argv lists the stubs saw, first words sh -x reported, execs the
         shell could not make, incomplete: timed out or never observed)."""
         shutil.rmtree(self.cwd, ignore_errors=True)
         os.makedirs(self.cwd)
+        for name in self.FIXTURES if fixtures else ():
+            os.makedirs(os.path.dirname(os.path.join(self.cwd, name)), exist_ok=True)
+            open(os.path.join(self.cwd, name), "w").close()
         open(self.log, "w").close()
+        open(self.cwdlog, "w").close()
+        self.stdout = b""
         with open(self.rc, "w") as f:
             f.write(f"{rc}\n")
         env = {"PATH": self.shims, "HOME": self.cwd, "TMPDIR": self.work, "PS4": f"+{XT} "}
@@ -192,6 +206,7 @@ class Shell:
                 ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/sh", "-x", "-c", prelude + command],
                 cwd=self.cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
             err = proc.stderr.decode("utf-8", "replace")
+            self.stdout = proc.stdout
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             err = (exc.stderr or b"").decode("utf-8", "replace")
@@ -385,10 +400,17 @@ def judge(grant, seen, shell, command, pol, baseline=False):
             # Sorted: the members of a pipeline exec concurrently, in no fixed
             # order. Retried once: a stub in a pipeline can lose a race with the
             # reader closing it; a real difference repeats.
+            # Against populated fixtures, and with what builtins print and
+            # where every program ran (#667 review).
             for _try in range(2):
-                original, _x, _r, original_timed_out = shell.run(command, rc)
-                again = shell.run(rebuilt, rc)[0] if _try else execs
-                if sorted(original) == sorted(again):
+                seen_by = []
+                for text in (command, rebuilt):
+                    got, _x, _r, timed = shell.run(text, rc, fixtures=True)
+                    with open(shell.cwdlog) as f:
+                        cwds = sorted(f.read().splitlines())
+                    seen_by.append((sorted(got), cwds, shell.stdout))
+                    original_timed_out = timed
+                if seen_by[0] == seen_by[1]:
                     break
             else:
                 drift = True

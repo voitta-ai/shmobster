@@ -2381,7 +2381,9 @@ class _Walker:
             # says which internet.
             retval = self._unattended_git(sub, rest, directory)
         elif sub in GIT_LOCAL:
-            self.seg_effect = WRITE
+            # `stash` stays unclassified (#651 review): restoring one runs the
+            # smudge filters, which may download, like a checkout.
+            self.seg_effect = WRITE if sub != "stash" else None
             retval = (True, f"git {sub}: local")
         # Lowercase only: -B / -C reset an existing branch to HEAD, which is
         # a rewrite, not a creation.

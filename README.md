@@ -2470,6 +2470,13 @@ anything an operator has to act on -- see
 naming new config keys and dependencies, since every operator holds their own
 `shmobster-config.json` and a `git pull` will not fix it for them.
 
+**Grant walk changes** run the differential harness before the release (#650).
+`scripts/execdiff.py` executes each command under the real `/bin/sh` with every
+program replaced by a logging stub, inside a `sandbox-exec` profile, and compares
+what reached exec with what the grant walk judged. `generated` builds the inputs
+itself; `corpus <deployment-dir>` replays the deployment's recorded commands and
+stays on that host. It is macOS-only, so it is not in CI. Any finding exits 1.
+
 **0.x** holds until the config schema is stable enough that someone else's config
 survives an upgrade.
 

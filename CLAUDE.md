@@ -101,6 +101,12 @@ live clone to that commit and restart. A master-only deploy also skips the
 upgrade announcement, which is keyed on `__version__` (#77), so channels never
 hear what changed.
 
+A release that touches the grant walk (`shmobster/grant.py`, or the parser it
+uses) runs `.venv/bin/python scripts/execdiff.py generated` on a Mac first, and
+`scripts/execdiff.py corpus <deployment-dir>` on the deployment host. Both must
+exit 0. A finding is a vulnerability: it goes to a private advisory
+(`SECURITY.md`), never into an issue, a PR or the handoff file (#650).
+
 ## Open conversations are refused unless the operator lists them
 
 Decided by the maintainer (2026-12-02, #524, replacing the earlier "Signal

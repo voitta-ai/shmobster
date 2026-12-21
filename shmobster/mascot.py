@@ -8,6 +8,8 @@ The gateway sends the file itself, so it needs a path.
 
 Config (`mascot` in shmobster-config.json), every key optional:
 - `avatar_url`: the Slack icon. Empty string turns the override off.
+- `avatar_file`: the picture set on the gateway's Signal and Matrix accounts
+  at boot (PNG or JPEG). Empty string leaves those pictures alone.
 - `dance_url`: the GIF Slack shows.
 - `dance_file`: the GIF the gateway sends."""
 import functools
@@ -30,6 +32,13 @@ def avatar_url():
     """The icon URL, or "" when the config turns the override off."""
     conf = config.MASCOT
     retval = conf["avatar_url"] if "avatar_url" in conf else _default_url("avatar.png")
+    return retval
+
+
+def avatar_file():
+    """The gateway avatar's path, or "" when the config turns it off."""
+    conf = config.MASCOT
+    retval = conf["avatar_file"] if "avatar_file" in conf else os.path.join(_ASSETS, "avatar.png")
     return retval
 
 

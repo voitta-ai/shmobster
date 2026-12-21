@@ -48,14 +48,14 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, policy, proposals, redact, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
 # parameters it does not know (`unaddressed`, history paging) and answers as
 # if they were not asked, so the agent would degrade silently; below this, or
 # when the gateway does not say its version, nothing is served from it.
-GATEWAY_MIN = (0, 6, 3)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer; 0.6.3: history attachment_id (#618)
+GATEWAY_MIN = (0, 6, 5)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer; 0.6.3: history attachment_id (#618); 0.6.5: POST /v1/profile/avatar (#642)
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
 # Whether the gateway last answered the version check with a supported version.
 # Only an answer changes it: an unreachable gateway fails posts on its own
@@ -2646,7 +2646,7 @@ def _loop():
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    last_log, recheck = 0.0, True
+    last_log, recheck, avatar_tried = 0.0, True, False
     while True:
         # Nothing is served from a gateway too old to trust. Asked again after
         # any failed poll: a gateway that went away may come back older.
@@ -2657,6 +2657,12 @@ def _loop():
                 continue
             if recheck:
                 logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+                if not avatar_tried:
+                    # Once per process, the first time the gateway is known
+                    # good: at boot, or after a gateway that was down came up.
+                    avatar_tried = True
+                    threading.Thread(target=set_avatar, args=(mascot.avatar_file(),),
+                                     name="gateway-avatar", daemon=True).start()
             recheck = False
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):
@@ -2743,6 +2749,38 @@ def start(slack_post=None):
             logging.warning("gateway: policy %s is linked to %s, so its %s are ignored",
                             key, pol["link"], ", ".join(ignored))
     return True
+
+
+def set_avatar(path):
+    """Make `path` (PNG or JPEG) the profile picture of the gateway's own
+    accounts (#642): Signal's account, which agents on one gateway share, and
+    this consumer's Matrix account. Run at every boot; the gateway answers
+    "unchanged" when it last set the same image, so a repeat changes nothing.
+    Never fatal: a failure is logged and the boot goes on. Returns the
+    per-channel statuses, or None."""
+    if not path:
+        logging.info("gateway: avatar is off (mascot.avatar_file is empty)")
+        return None
+    try:
+        with open(path, "rb") as f:
+            blob = f.read()
+        mime = "image/jpeg" if blob[:3] == b"\xff\xd8\xff" else "image/png"
+        part = _upload(blob, mime, os.path.basename(path))
+        body = _call("POST", "/v1/profile/avatar", {"attachment_id": part["attachment_id"]}, timeout=120)
+    except urllib.error.HTTPError as exc:
+        logging.warning("gateway: could not set the avatar: %s %s", exc.code, _error_code(exc))
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: could not set the avatar (%s)", type(exc).__name__)
+        return None
+    retval = {}
+    for ch, st in ((body or {}).get("channels") or {}).items():
+        retval[ch] = (st or {}).get("status")
+        if retval[ch] == "failed":
+            logging.warning("gateway: avatar on %s failed: %s", ch, (st or {}).get("reason"))
+        else:
+            logging.info("gateway: avatar on %s: %s", ch, retval[ch])
+    return retval
 
 
 def conversations(timeout=30):

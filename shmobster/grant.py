@@ -2392,7 +2392,9 @@ class _Walker:
             self.seg_effect = WRITE
             retval = (True, "git switch -c: new branch")
         elif sub == "commit":
-            self.seg_effect = WRITE
+            # Left unclassified (#651 review): a commit may sign through an
+            # agent's socket or run hooks that reach out, and no socket is
+            # what WRITE means. Unknown runs with today's profile.
             if directory is None:
                 retval = (False, "git commit: directory not statically known")
             else:

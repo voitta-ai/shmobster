@@ -1604,7 +1604,7 @@ unconfined. Not contained by the profile above: the network. `git push`, `gh`,
 
 **Held to the grant's claim (#651).** The grant layer says what each command it
 grants can affect, decided where it judges the verb: a **read** (`cat`, `grep`,
-`git log`, `npm ls`), a **local write** (`cp`, `sed`, `git add`, `git commit`,
+`git log`, `npm ls`), a **local write** (`cp`, `sed`, `git add`,
 a redirect to a file), or **network** (`curl`, `gh`, `aws`, `vercel`,
 `git fetch`, `git push`). A command takes the widest class among its segments,
 and the sandbox holds it to that class:
@@ -1614,7 +1614,9 @@ and the sandbox holds it to that class:
   for heredocs and `2>/dev/null`.
 - A local write runs with no network.
 - Network, a command a card approved, and a command with any segment granted
-  without a class (an unattended channel's `git`, for example) run as before.
+  without a class run as before: an unattended channel's `git`, and `git
+  commit` anywhere, which may sign through an agent's socket or run hooks that
+  reach out.
 
 So a mistake in the walk cannot reach further than the class it claimed. No
 network means no socket of any kind: on Darwin 25 a host name does not resolve,

@@ -3084,6 +3084,14 @@ def check(command, policy, channel=None, thread_ts=None):
     if "\\\t" in command:
         return (False, "the command has a backslash before a TAB, "
                        "which the shell and this check read differently")
+    # bash splits words on ASCII blanks only; tree-sitter-bash also ends an
+    # option word at a Unicode space (U+00A0, U+2028, U+2029), so the walk
+    # would judge arguments the program never receives. All of them are
+    # refused, not just the three seen.
+    odd = next((c for c in command if c.isspace() and c not in " \t\n"), None)
+    if odd is not None:
+        return (False, f"the command contains the space character U+{ord(odd):04X}, "
+                       "which the shell and this check read differently")
     src = command.encode("utf-8")
     tree = tree_sitter.Parser(_LANG).parse(src)
     if tree.root_node.has_error:

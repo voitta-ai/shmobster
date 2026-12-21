@@ -24,6 +24,8 @@ oauth_config:
     bot:
       - app_mentions:read
       - chat:write
+      # Post under the mascot avatar (#642): icon_url on chat.postMessage.
+      - chat:write.customize
       - channels:history
       - groups:history
       - im:history

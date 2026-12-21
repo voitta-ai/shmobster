@@ -210,6 +210,9 @@ def account_name(medium):
 # Held by this process only; a channel opts in with its policy's `images` key.
 IMAGES = _cfg.get("images") or {}
 
+# The mascot (#642): avatar and dance overrides; see mascot.py.
+MASCOT = _cfg.get("mascot") or {}
+
 # The daily dollar cap (#496): what one model call reserves against a channel's
 # `max_usd_per_day` before it is made. The cap itself is per channel policy.
 SPEND = _cfg.get("spend") or {}

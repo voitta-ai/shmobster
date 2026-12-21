@@ -2780,6 +2780,31 @@ def announce(text):
     return retval
 
 
+def dance(path):
+    """The mascot's dance (#642) into every listed gateway conversation that
+    took the announcement: how many accepted it. Never raises."""
+    if not config.GATEWAY_URL:
+        return 0
+    try:
+        with open(path, "rb") as f:
+            blob = f.read()
+    except OSError as exc:
+        logging.warning("gateway: no dance to send (%s): %s", path, type(exc).__name__)
+        return 0
+    retval = 0
+    for channel in conversations() or []:
+        if _closed(channel):                         # never into an open group
+            continue
+        try:
+            part = _upload(blob, "image/gif", "shmobster-dance.gif")
+        except Exception as exc:  # noqa: BLE001
+            logging.warning("gateway: dance upload for %s failed: %s", channel, type(exc).__name__)
+            continue
+        if send(channel, "", files=[part]) == "ok":
+            retval += 1
+    return retval
+
+
 # ---------------------------------------------------------------- mirroring
 # Off unless a conversation's entry sets `mirror`. Only the question and the
 # final answer cross; cards stay where they were posted, so each request is

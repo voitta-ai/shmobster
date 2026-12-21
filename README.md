@@ -2548,6 +2548,42 @@ announcement.
 `announce` knows nothing about Slack -- it takes a `post(text)` callable. A new
 ingest mode wires its own poster; see [CLAUDE.md](CLAUDE.md).
 
+#### The mascot (#642)
+
+<img src="assets/avatar.png" width="96" alt="The shmobster cat"> <img src="assets/dance.gif" width="96" alt="The shmobster cat dancing">
+
+shmobster's mascot is a serious grey tabby in a pinstripe suit and fedora,
+holding a tommy gun. The art is in [`assets/`](assets/).
+
+- **The dance.** The first announcement on a version that has this feature,
+  and the first on each new major version, is followed by the cat dancing:
+  on Slack as an image, through the gateway as a GIF. Which major version last
+  danced is kept in the state file as `danced_major`, and only once a dance was
+  delivered; a failed dance never costs the announcement, and is tried again
+  with the next one. The dance goes wherever the announcement goes.
+- **The avatar on Slack.** Every post carries the avatar as its icon, when the
+  bot token holds `chat:write.customize` (in the manifest since #642). An app
+  installed from an older manifest lacks it: the boot log says so, and posts
+  keep the app's own icon until the app is reinstalled from the manifest. The
+  app's profile picture is separate: upload `assets/avatar.png` under the app's
+  **Basic Information > Display Information**.
+- **The avatar on Signal and Matrix** is set on the gateway's account, which
+  shmobster cannot do yet; until the gateway offers it, set it with the
+  medium's own tools.
+- **Your own art.** In `shmobster-config.json`:
+
+  ```json
+  "mascot": {
+    "avatar_url": "https://example.invalid/avatar.png",
+    "dance_url": "https://example.invalid/dance.gif",
+    "dance_file": "/path/to/dance.gif"
+  }
+  ```
+
+  Slack fetches the URLs itself, so they must be public; the defaults point at
+  `assets/` under the running release's tag in this repository. An empty
+  `avatar_url` keeps the app's own icon.
+
 ### Where it is going
 
 Iterations, in order: 0 skeleton -> 1 exec-gate (YOLT) -> 2 per-channel policy

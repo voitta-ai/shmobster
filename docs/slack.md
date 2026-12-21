@@ -151,7 +151,7 @@ API call, so with the two tokens from the config:
 Checked against the first instance on 2026-08-29: the bot token held **33
 scopes** against the manifest's 8, and the app token `authorizations:read`
 next to `connections:write`. The 25 extras (`channels:join`,
-`chat:write.customize`, `files:write`, `groups:write`, `im:write`,
+`chat:write.customize`, which the manifest has asked for since #642, `files:write`, `groups:write`, `im:write`,
 `mpim:write`, `pins:*`, `bookmarks:*`, `calls:*`, `assistant:write`,
 `commands`, `users:read`, `*:read` for channels/groups/im/mpim,
 `links:read`, `reactions:read`, `search:read.*`, `incoming-webhook`) are

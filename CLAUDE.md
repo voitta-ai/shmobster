@@ -10,7 +10,13 @@ owns the transport and must wire the same cross-cutting pieces the Slack ingest
 does:
 
 - **Upgrade announcement (#77)** -- call `announce.check(post)` once at startup,
-  where `post(text)` delivers to that mode's channels. Skipping it does not
+  where `post(text)` delivers to that mode's channels. On the first
+  announcement with this feature and on each new major version, `announce`
+  calls `post(text, dance=True)` instead (#642): send the text as usual, then
+  the mascot's dance (`mascot.dance_url()` for a surface that shows a URL,
+  `mascot.dance_file()` for one that sends the file), and return whether any
+  channel got the dance. A failed dance must not fail the text: only a text
+  that reached nobody raises. Skipping it does not
   break anything visibly; it just means operators on that mode stop hearing
   which version they were upgraded to. Do not reimplement the version
   comparison or the state file -- `announce` owns both, so every mode announces

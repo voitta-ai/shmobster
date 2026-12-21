@@ -3077,6 +3077,13 @@ def check(command, policy, channel=None, thread_ts=None):
     if bad:
         return (False, f"the command contains control character {bad.group()!r}, "
                        "which the shell and this check may read differently")
+    # The same split at a TAB, which CONTROL lets through: tree-sitter-bash
+    # breaks a word at a backslash-escaped TAB, and bash keeps the escaped TAB
+    # inside the word. `echo\<TAB>/../x` is judged as `echo` with an argument
+    # and run as the program path `echo<TAB>/../x`.
+    if "\\\t" in command:
+        return (False, "the command has a backslash before a TAB, "
+                       "which the shell and this check read differently")
     src = command.encode("utf-8")
     tree = tree_sitter.Parser(_LANG).parse(src)
     if tree.root_node.has_error:

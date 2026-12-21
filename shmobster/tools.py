@@ -568,7 +568,8 @@ def execute(command, policy, effect=None):
                     f"This command was granted as {effect} only, so it ran with "
                     f"{_NARROWED[effect]}. A connection or write refused with \"Operation "
                     "not permitted\", or a host that does not resolve, is that limit, "
-                    "not a fault to retry: a command that needs more goes to a card.\n")
+                    "not a fault: running it again, in this shape or another, meets the "
+                    "same limit. Say what it needed instead.\n")
         if proc.returncode == 0:
             retval = out or "(exit 0, no output)"
         elif out:

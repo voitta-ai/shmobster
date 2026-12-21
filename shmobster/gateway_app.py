@@ -2786,17 +2786,24 @@ def announce(text, dance_path=None):
         except OSError as exc:
             logging.warning("gateway: no dance to send (%s): %s", dance_path, type(exc).__name__)
     delivered = danced = 0
+    part = None
     for channel in conversations() or []:
         if _closed(channel) or send(channel, text) != "ok":   # never into an open group
             continue
         delivered += 1
         if blob is None:
             continue
-        try:
-            part = _upload(blob, "image/gif", "shmobster-dance.gif")
-        except Exception as exc:  # noqa: BLE001
-            logging.warning("gateway: dance upload for %s failed: %s", channel, type(exc).__name__)
-            continue
+        if part is None:
+            # Uploaded once, on the first conversation that took the text, and
+            # the stored attachment reused for the rest. This runs before the
+            # transports start, so a failed upload ends the dance rather than
+            # costing every conversation another timeout.
+            try:
+                part = _upload(blob, "image/gif", "shmobster-dance.gif")
+            except Exception as exc:  # noqa: BLE001
+                logging.warning("gateway: dance upload failed, no dance this time: %s", type(exc).__name__)
+                blob = None
+                continue
         if send(channel, "", files=[part]) == "ok":
             danced += 1
     retval = (delivered, danced)

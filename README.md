@@ -2558,9 +2558,10 @@ holding a tommy gun. The art is in [`assets/`](assets/).
 - **The dance.** The first announcement on a version that has this feature,
   and the first on each new major version, is followed by the cat dancing:
   on Slack as an image, through the gateway as a GIF. Which major version last
-  danced is kept in the state file as `danced_major`, and only once a dance was
-  delivered; a failed dance never costs the announcement, and is tried again
-  with the next one. The dance goes wherever the announcement goes.
+  danced is kept in the state file as `danced_major`, once a dance reached at
+  least one channel; a dance that reached none is tried again with the next
+  announcement, and a failed dance never costs the announcement. Each channel
+  gets the dance only after it took the announcement's text. The dance goes wherever the announcement goes.
 - **The avatar on Slack.** Every post carries the avatar as its icon, when the
   bot token holds `chat:write.customize` (in the manifest since #642). An app
   installed from an older manifest lacks it: the boot log says so, and posts

@@ -1147,9 +1147,10 @@ def main():
                 except Exception:
                     logging.exception(
                         "announce: could not post the dance to %s", config.CHANNEL_NAMES.get(channel, channel))
-        delivered += gateway_app.announce(text)  # listed gateway conversations too (#336)
-        if dance:
-            danced += gateway_app.dance(mascot.dance_file())
+        # Listed gateway conversations too (#336), each dance after its own text.
+        _sent, _danced = gateway_app.announce(text, mascot.dance_file() if dance else None)
+        delivered += _sent
+        danced += _danced
         if not delivered:
             raise RuntimeError("no configured channel accepted the announcement")
         return danced > 0

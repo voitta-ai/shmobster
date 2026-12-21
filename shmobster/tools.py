@@ -333,15 +333,15 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     refused = decision == "deny" and not policy.get("unattended")
     # The grant layer has no user; github_write_free "trusted" needs to know
     # whether the person asking is one (#505).
-    granted, why = (False, reason) if refused else grant.check(
+    granted, why, effect = (False, reason, None) if refused else grant.judge(
         command, {**policy, "_asker_trusted": config.is_trusted(user_id, channel)},
         channel, thread_ts)
     if granted:
         logging.info(
-            "run_shell: granted in %s (%s): %s",
-            channel, repr(redact.scrub(why)), repr(redact.scrub(command)),
+            "run_shell: granted in %s (%s) as %s: %s",
+            channel, repr(redact.scrub(why)), effect or "unclassified", repr(redact.scrub(command)),
         )
-        retval = execute(command, policy)
+        retval = execute(command, policy, effect)
         return retval
     # The card says why the GRANT LAYER refused, not why YOLT declined to
     # call the whole command safe (#264). Those differ, and the difference
@@ -496,10 +496,23 @@ def _failure_output(stdout, stderr):
     return retval
 
 
-def execute(command, policy):
+# What a sandbox narrowed by the grant's effect class takes away (#651), told to
+# the model when such a command fails, so a refused connection or write is not
+# read as an ordinary failure and retried in other shapes.
+_NARROWED = {
+    grant.READ: "no network and no writes in this channel's tree",
+    grant.WRITE: "no network",
+}
+
+
+def execute(command, policy, effect=None):
     """Run a command that has already cleared the YOLT gate or been approved.
     The channel policy is still enforced here -- approval is permission, policy
-    is scope, and both must pass."""
+    is scope, and both must pass.
+
+    `effect` is the grant's effect class (#651): a command granted as a read or
+    a local write runs in a sandbox that holds it to that. None -- a command a
+    card approved, or one granted without a class -- runs as before."""
     # repr, not the bare string: a command carrying a newline would
     # otherwise write extra lines into a line-oriented log and forge
     # entries -- "run_shell: exit 0: <something that never ran>" -- in the
@@ -524,7 +537,8 @@ def execute(command, policy):
         # raises when the sandbox is unavailable; that lands in the except
         # below as "exec error" -- never a fallback to running unconfined.
         proc = subprocess.run(
-            sandbox.wrap(command, policy),
+            sandbox.wrap(command, policy, network=effect not in _NARROWED,
+                         writes=effect != grant.READ),
             capture_output=True,
             text=True,
             cwd=policy_mod.cwd_for(policy),
@@ -550,12 +564,17 @@ def execute(command, policy):
         # First, because it is the thing most likely to change how the output is
         # read, and because everything downstream that classifies a result looks
         # at the head.
+        narrowed = ("" if proc.returncode == 0 or effect not in _NARROWED else
+                    f"This command was granted as {effect} only, so it ran with "
+                    f"{_NARROWED[effect]}. A connection or write refused with \"Operation "
+                    "not permitted\", or a host that does not resolve, is that limit, "
+                    "not a fault to retry: a command that needs more goes to a card.\n")
         if proc.returncode == 0:
             retval = out or "(exit 0, no output)"
         elif out:
-            retval = f"{trajectory.FAILED_PREFIX}{proc.returncode})\n{out}"
+            retval = f"{trajectory.FAILED_PREFIX}{proc.returncode})\n{narrowed}{out}"
         else:
-            retval = f"{trajectory.FAILED_PREFIX}{proc.returncode}), no output"
+            retval = f"{trajectory.FAILED_PREFIX}{proc.returncode}), no output\n{narrowed}".rstrip("\n")
     except subprocess.TimeoutExpired as exc:
         # Its str() is "Command '<argv>' timed out", and since #116 argv
         # carries the whole seatbelt profile -- a screenful per line. The

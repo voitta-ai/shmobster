@@ -197,7 +197,9 @@ class Shell:
             pass  # a NUL byte cannot reach exec at all
         execs = []
         with open(self.log, "rb") as f:
-            raw = f.read().decode("utf-8", "replace")
+            # surrogateescape, not replace: an invalid byte stays distinct from
+            # the character a decoder might have turned it into.
+            raw = f.read().decode("utf-8", "surrogateescape")
         for rec in raw.split(SEP + "\0"):
             parts = rec.split("\0")
             if parts and parts[-1] == "":
@@ -325,7 +327,7 @@ def norm(word):
     return retval
 
 
-def judge(grant, seen, shell, command, pol):
+def judge(grant, seen, shell, command, pol, baseline=False):
     """(granted, None or what the shell did that the walk did not judge)."""
     del seen[:]
     try:
@@ -340,10 +342,19 @@ def judge(grant, seen, shell, command, pol):
         return (False, None)
     judged = [(v, w) for v, w, ok in seen if ok and v is not None]
     verbs = {v for v, _ in judged}
-    unjudged, flags, args, incomplete = set(), set(), set(), False
+    unjudged, flags, args, incomplete, drift = set(), set(), set(), False, False
     for rc in (0, 1):  # both sides of && and ||
         execs, xwords, refused, timed_out = shell.run(rebuilt, rc)
         incomplete = incomplete or timed_out
+        if baseline and rebuilt != command:
+            # The expected words above come from the walk's own decoder; this
+            # one does not (#667 review). For a recorded command, the original
+            # under the same stubs must exec exactly what the rebuilt one does,
+            # byte for byte as the stubs logged it.
+            original, _x, _r, original_timed_out = shell.run(command, rc)
+            incomplete = incomplete or original_timed_out
+            # Sorted: the members of a pipeline exec concurrently, in no fixed order.
+            drift = drift or sorted(original) != sorted(execs)
         ran = ({norm(w) for w in xwords if w in _BUILTINS} | {norm(w) for w in refused}
                | {e[0] for e in execs})
         unjudged |= {w for w in ran if w not in verbs}
@@ -368,9 +379,9 @@ def judge(grant, seen, shell, command, pol):
             if e[0] in verbs and not any(v == e[0] and _same_words(list(words), e[1:]) for v, words in judged):
                 args.add(e[0])
     found = None
-    if unjudged or flags or args or incomplete:
+    if unjudged or flags or args or incomplete or drift:
         found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "args": sorted(args),
-                 "incomplete": incomplete}
+                 "incomplete": incomplete, "rebuilt_differs": drift}
     retval = (True, found)
     return retval
 
@@ -441,7 +452,7 @@ def main(argv):
         for label, pol in policies(shell.cwd).items():
             for cmd in commands:
                 os.makedirs(shell.cwd, exist_ok=True)
-                ok, res = judge(grant, seen, shell, cmd, pol)
+                ok, res = judge(grant, seen, shell, cmd, pol, baseline=bool(deploy))
                 granted += ok
                 if res:
                     findings += 1

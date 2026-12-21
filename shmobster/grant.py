@@ -1490,13 +1490,24 @@ _BLANKS = re.compile(rb"[ \t\n]*")
 def _rebuild_word(node, src):
     """One argument as the shell must get it, or None."""
     text = _text(node, src)
+    if node.type == "ansi_c_string" or any(c.type == "ansi_c_string" for c in node.children):
+        # `$'\xe9'` is one byte to the shell and a character to the decoder;
+        # written back out it would be two bytes (#667 review). Parks.
+        return None
     value = _literal_word(node, src)
     retval = None
-    if value is not None:
-        if node.type == "word" and text.startswith("~"):
-            retval = text if _REBUILD_TILDE.fullmatch(text) else None
-        else:
-            retval = shlex.quote(value)
+    if value is not None and text.startswith("~"):
+        # A tilde expands only unquoted and only at the start of a word, so
+        # that part is kept as written and the rest quoted (#667 review).
+        head = node if node.type == "word" else (node.children[0] if node.children else None)
+        if head is None or head.type != "word" or not _REBUILD_TILDE.fullmatch(_text(head, src)):
+            return None
+        tail = [_literal_word(c, src) for c in node.children[1:]] if head is not node else []
+        # Always quoted, even where shlex.quote would not: `~"x"` is no
+        # tilde expansion, and `~x` would be one.
+        retval = _text(head, src) + "".join("'" + t.replace("'", "'\"'\"'") + "'" for t in tail)
+    elif value is not None:
+        retval = shlex.quote(value)
     elif node.type == "word":
         retval = text if _REBUILD_GLOB.fullmatch(text) and not text.startswith("~") else None
     elif node.type == "concatenation" and _contiguous(node):

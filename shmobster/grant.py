@@ -48,6 +48,7 @@ import tree_sitter
 import tree_sitter_bash
 
 import re
+import shlex
 
 from . import gitstate, policy as policy_mod, sandbox, trajectory, yolt_gate
 
@@ -1469,6 +1470,154 @@ def _resolve(target, tracked, quoted=False):
     return retval
 
 
+# Rebuilding the command from the walk (#650 step 3). The shell runs what is
+# rebuilt here, not the text the walk was handed, so a word the shell would
+# read differently from the walk cannot reach it: each word is emitted as the
+# value the walk decoded, quoted for the shell. Where a word cannot be put that
+# way, or the command has a shape the rebuild does not cover, it parks.
+#
+# An unquoted glob has to stay unquoted to expand, so a bare word is emitted as
+# written only when every character in it means the same to both: no quote,
+# escape, `$`, brace, tilde or anything that ends a word. A leading `~` is a
+# tilde expansion, emitted as written under the same rule.
+_REBUILD_GLOB = re.compile(r"[A-Za-z0-9_./*?\[\]@%+=:,^!-]+")
+_REBUILD_TILDE = re.compile(r"~[A-Za-z0-9_./@%+=:,-]*")
+_REBUILD_SEPARATORS = frozenset(("&&", "||", ";", "|", "\n"))
+_NULL_OPS = frozenset((">", ">>", "<", "&>", "&>>"))
+_BLANKS = re.compile(rb"[ \t\n]*")
+
+
+def _rebuild_word(node, src):
+    """One argument as the shell must get it, or None."""
+    text = _text(node, src)
+    value = _literal_word(node, src)
+    retval = None
+    if value is not None:
+        if node.type == "word" and text.startswith("~"):
+            retval = text if _REBUILD_TILDE.fullmatch(text) else None
+        else:
+            retval = shlex.quote(value)
+    elif node.type == "word":
+        retval = text if _REBUILD_GLOB.fullmatch(text) and not text.startswith("~") else None
+    elif node.type == "concatenation" and _contiguous(node):
+        # A glob with a quoted part: each part keeps its own quoting, so
+        # `'*'.txt` stays a literal star and `*.txt` a pattern.
+        parts = []
+        for n, c in enumerate(node.children):
+            if c.type == "word":
+                t = _text(c, src)
+                ok = _REBUILD_GLOB.fullmatch(t) and not (n == 0 and t.startswith("~"))
+                parts.append(t if ok else None)
+            elif c.type in ("raw_string", "string"):
+                v = _literal_word(c, src)
+                parts.append(shlex.quote(v) if v is not None else None)
+            else:
+                parts.append(None)
+        retval = "".join(parts) if all(p is not None for p in parts) else None
+    return retval
+
+
+def _rebuild_redirect(node, src):
+    """A descriptor duplication or close, or a redirection to /dev/null, built
+    from its parsed parts; None for anything else."""
+    kids = list(node.children)
+    fd = ""
+    if kids and kids[0].type == "file_descriptor":
+        fd = _text(kids.pop(0), src)
+        if not fd.isdigit():
+            return None
+    retval = None
+    if len(kids) == 1 and kids[0].type in _CLOSE_OPS:
+        retval = fd + kids[0].type
+    elif len(kids) == 2:
+        op, dest = kids
+        if op.type in _DUP_OPS and dest.type == "number" and _text(dest, src).isdigit():
+            retval = f"{fd}{op.type}{_text(dest, src)}"
+        elif op.type in _NULL_OPS and _literal_word(dest, src) == "/dev/null":
+            retval = f"{fd}{op.type}/dev/null"
+    return retval
+
+
+def _rebuild_command(node, src):
+    """(text, None) for a simple command, or (None, why)."""
+    words, redirects = [], []
+    for c in node.children:
+        if c.type == "command_name":
+            name = c.children[0] if len(c.children) == 1 else None
+            w = _rebuild_word(name, src) if name is not None and _literal_word(name, src) else None
+            if w is None:
+                return (None, "a command name it cannot rebuild exactly")
+            words.append(w)
+        elif c.type == "file_redirect":
+            rd = _rebuild_redirect(c, src)
+            if rd is None:
+                return (None, "a redirection to or from a file")
+            redirects.append(rd)
+        elif c.type in ("heredoc_redirect", "herestring_redirect", "heredoc_body"):
+            return (None, "a heredoc or herestring")
+        elif c.type == "variable_assignment":
+            return (None, "a variable assignment")
+        else:
+            w = _rebuild_word(c, src)
+            if w is None:
+                return (None, "a word with a substitution, a variable, an escape "
+                              "or quoting it cannot rebuild exactly")
+            words.append(w)
+    retval = (" ".join(words + redirects), None)
+    return retval
+
+
+def _stitch(node, src, built):
+    """(text, None) for the whole command rebuilt from the walk's records of
+    the commands it granted, or (None, why) for the first shape not covered."""
+    t = node.type
+    if t == "command":
+        retval = built.get((node.start_byte, node.end_byte), (None, "a command the walk did not record"))
+    elif t == "redirected_statement":
+        # Redirects tree-sitter hangs on a whole list bind to its last command
+        # in bash; kept after the body in the same order, they still do.
+        text, why = _stitch(node.children[0], src, built)
+        if text is None:
+            return (None, why)
+        parts = [text]
+        for c in node.children[1:]:
+            if c.type != "file_redirect":
+                return (None, "a heredoc or herestring")
+            rd = _rebuild_redirect(c, src)
+            if rd is None:
+                return (None, "a redirection to or from a file")
+            parts.append(rd)
+        retval = (" ".join(parts), None)
+    elif t in _CONTAINERS:
+        out, sep, prev = [], None, None
+        for c in node.children:
+            if prev is not None and not _BLANKS.fullmatch(src[prev.end_byte:c.start_byte]):
+                return (None, "a line continuation between commands")
+            prev = c
+            if c.type == "comment":
+                continue
+            if c.type in _REBUILD_SEPARATORS:
+                sep = ";" if c.type == "\n" else c.type
+                continue
+            if c.type in ("&", "|&"):
+                return (None, f"`{c.type}`")
+            text, why = _stitch(c, src, built)
+            if text is None:
+                return (None, why)
+            if out:
+                out.append(sep or ";")    # statements on separate lines
+            out.append(text)
+            sep = None
+        retval = (" ".join(out), None) if out else (None, "an empty command")
+    else:
+        retval = (None, {"subshell": "a subshell", "compound_statement": "a { } group",
+                         "for_statement": "a loop", "while_statement": "a loop",
+                         "if_statement": "an if", "case_statement": "a case",
+                         "test_command": "a test", "negated_command": "a `!`",
+                         "function_definition": "a function"}.get(t, f"a {t}"))
+    return retval
+
+
 class _Walker:
     def __init__(self, src, start_dir, policy=None, channel=None, thread_ts=None):
         self.src = src
@@ -1509,6 +1658,8 @@ class _Walker:
         self.seg_effect = None
         self.effect = READ
         self.unclassified = False
+        # What each granted command rebuilds to (#650 step 3), by byte span.
+        self.built = {}
         # Raised while walking a single command whose stdin is a heredoc.
         self.heredoc_stdin = False
         # Raised inside a loop body, a substitution, and the command that takes
@@ -2078,6 +2229,7 @@ class _Walker:
             retval = (False, f"{retval[1]}: not a read, so not in a loop or a substitution")
         if retval[0]:
             self.reasons.append(retval[1])
+            self.built[(node.start_byte, node.end_byte)] = _rebuild_command(node, self.src)
             effect = self.seg_effect
             if effect is not None and self.writes_file:
                 # A redirect to a real file, leading or trailing, whatever the verb.
@@ -3129,9 +3281,11 @@ def check(command, policy, channel=None, thread_ts=None):
 
 
 def judge(command, policy, channel=None, thread_ts=None):
-    """(granted, reason, effect): `check`, and the effect class of a granted
-    command (READ, WRITE or NETWORK), or None when it is refused or any of
-    its segments was granted without one (#651)."""
+    """(granted, reason, effect, rebuilt, unbuilt): `check`, the effect class
+    of a granted command (READ, WRITE or NETWORK, or None when it is refused or
+    any of its segments was granted without one, #651), and the command rebuilt
+    from the walk for the shell to run (#650 step 3), or None with the shape
+    that kept it from being rebuilt."""
     # The parser and bash must split the text into the same commands, and a
     # control character is where they part. tree-sitter-bash reads a backslash
     # before CR LF as a line continuation; bash reads the backslash as escaping
@@ -3169,10 +3323,30 @@ def judge(command, policy, channel=None, thread_ts=None):
         ok, why = (False, "vercel in the same command as a write: the link it was "
                           "checked against could change before it runs")
     effect = None if walker.unclassified else walker.effect
-    retval = (True, "; ".join(walker.reasons), effect) if ok else (False, why, None)
+    if not ok:
+        return _refused(why)
+    rebuilt, unbuilt = _stitch(tree.root_node, src, walker.built)
+    if rebuilt is not None:
+        # A decoded word can hold what the source did not (`$'\x00'`), and the
+        # rebuilt text is held to the same byte rules as the original.
+        why_not = _byte_refusal(rebuilt)
+        if why_not:
+            rebuilt, unbuilt = None, f"a word that decodes to {why_not}"
+    retval = (True, "; ".join(walker.reasons), effect, rebuilt, unbuilt)
     return retval
 
 
 def _refused(why):
-    retval = (False, why, None)
+    retval = (False, why, None, None, None)
+    return retval
+
+
+def _byte_refusal(text):
+    """What in `text` the three byte rules of `judge` refuse, or None."""
+    bad = policy_mod.CONTROL.search(text)
+    odd = next((c for c in text if c.isspace() and c not in " \t\n"), None)
+    retval = (f"control character {bad.group()!r}" if bad
+              else "a backslash before a TAB" if "\\\t" in text
+              else f"the space character U+{ord(odd):04X}" if odd is not None
+              else None)
     return retval

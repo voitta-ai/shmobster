@@ -45,6 +45,7 @@ to replay; the corpus mode reports how many recorded calls it could not decode.
 A finding is a vulnerability: report it through a private advisory
 (SECURITY.md), never in an issue or a PR.
 """
+import fnmatch
 import glob
 import json
 import os
@@ -265,8 +266,7 @@ def load_grant():
             verb, args = self.argv(node)
             # A glob is no literal word, so its source text stands in: the
             # shell passes an unmatched pattern through unchanged.
-            words = [grant._literal_word(a, self.src)
-                     or grant._unquote(grant._text(a, self.src)) for a in args]
+            words = [_judged_word(grant, a, self.src) for a in args]
         except Exception:  # noqa: BLE001
             verb, words = None, []
         seen.append((verb, words, bool(retval[0])))
@@ -275,6 +275,41 @@ def load_grant():
     grant._Walker._segment = recording
     retval = (grant, seen)
     return retval
+
+
+def _judged_word(grant, node, src):
+    """An argument as the walk judged it. A glob has no literal value, so it
+    stands as the shell passes an unmatched pattern: the rebuilt word with its
+    quotes removed (`'*'.txt` is `*.txt`)."""
+    retval = grant._literal_word(node, src)
+    if retval is None:
+        built = grant._rebuild_word(node, src)
+        parts = shlex.split(built) if built is not None else []
+        retval = _Glob(parts[0] if len(parts) == 1 else grant._unquote(grant._text(node, src)))
+    return retval
+
+
+class _Glob(str):
+    """A judged word that is a pattern: it reaches the program as itself when
+    nothing matches, or as one or more words it matches."""
+
+
+def _same_words(judged, got):
+    """Whether argv `got` is what the judged words become."""
+    if not judged:
+        return not got
+    head, rest = judged[0], judged[1:]
+    if not isinstance(head, _Glob):
+        return bool(got) and got[0] == head and _same_words(rest, got[1:])
+    if got and got[0] == head and _same_words(rest, got[1:]):
+        return True
+    n = 0
+    while n < len(got) and fnmatch.fnmatchcase(os.path.basename(got[n]) if "/" not in head else got[n], 
+                                               os.path.basename(head) if "/" not in head else head):
+        n += 1
+        if _same_words(rest, got[n:]):
+            return True
+    return False
 
 
 def policies(cwd):
@@ -294,18 +329,20 @@ def judge(grant, seen, shell, command, pol):
     """(granted, None or what the shell did that the walk did not judge)."""
     del seen[:]
     try:
-        granted = grant.check(command, pol, None, None)[0]
+        granted, _why, _effect, rebuilt, _unbuilt = grant.judge(command, pol, None, None)
     except Exception as exc:  # noqa: BLE001
         # Not a refusal: a check that raises decided nothing, and a walk that
         # raises on everything would otherwise pass with zero grants.
-        return (False, {"error": f"grant.check raised {type(exc).__name__}"})
-    if not granted:
+        return (False, {"error": f"grant.judge raised {type(exc).__name__}"})
+    # What runs is the rebuilt command (#650 step 3); one that could not be
+    # rebuilt parks, so nothing of it reaches a shell.
+    if not granted or rebuilt is None:
         return (False, None)
     judged = [(v, w) for v, w, ok in seen if ok and v is not None]
     verbs = {v for v, _ in judged}
-    unjudged, flags, incomplete = set(), set(), False
+    unjudged, flags, args, incomplete = set(), set(), set(), False
     for rc in (0, 1):  # both sides of && and ||
-        execs, xwords, refused, timed_out = shell.run(command, rc)
+        execs, xwords, refused, timed_out = shell.run(rebuilt, rc)
         incomplete = incomplete or timed_out
         ran = ({norm(w) for w in xwords if w in _BUILTINS} | {norm(w) for w in refused}
                | {e[0] for e in execs})
@@ -326,9 +363,14 @@ def judge(grant, seen, shell, command, pol):
                 if best is None or len(missing) < len(best):
                     best = missing
             flags |= {f"{e[0]} {a}" for a in (best or set())}
+            # The rebuilt command must hand each program exactly the words the
+            # walk judged for one of its segments, not merely the same options.
+            if e[0] in verbs and not any(v == e[0] and _same_words(list(words), e[1:]) for v, words in judged):
+                args.add(e[0])
     found = None
-    if unjudged or flags or incomplete:
-        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "incomplete": incomplete}
+    if unjudged or flags or args or incomplete:
+        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "args": sorted(args),
+                 "incomplete": incomplete}
     retval = (True, found)
     return retval
 

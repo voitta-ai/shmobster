@@ -52,6 +52,11 @@ import time
 from . import config, state
 
 _STATE_KEY = "spend"
+# Subscription calls under their own key (#605), not in the dollar record: a
+# process on an older version (a rollback, or the old process finishing its
+# turns during a restart) rewrites that record as {date, usd} and would drop
+# a count kept there (#671 review).
+_CALLS_KEY = "spend_calls"
 _NOTICE_EVERY = 3600
 _NOTICE_LOCK = threading.Lock()
 _NOTICED = {}             # channel -> when the cap was last announced there
@@ -98,19 +103,18 @@ def _today():
     return datetime.date.today().isoformat()
 
 
-def _mine(totals, channel, day=None):
-    """`channel`'s record for `day` (today), zeroed when it is from another day.
-    Dollars and subscription calls share one record, so they reset together."""
+def _mine(totals, channel, field, day=None):
+    """`channel`'s `field` (usd or calls) for `day` (today): 0 when its record
+    is from another day. Each key resets the same way, at local midnight."""
     mine = (totals or {}).get(channel) or {}
     day = day or _today()
-    retval = ({"date": day, "usd": float(mine.get("usd", 0.0)), "calls": int(mine.get("calls", 0))}
-              if mine.get("date") == day else {"date": day, "usd": 0.0, "calls": 0})
+    retval = (mine.get(field, 0) or 0) if mine.get("date") == day else 0
     return retval
 
 
 def spent(channel):
     """Today's total for `channel`: settled costs plus reservations still open."""
-    retval = _mine(state.get(_STATE_KEY, {}), channel)["usd"]
+    retval = float(_mine(state.get(_STATE_KEY, {}), channel, "usd"))
     return retval
 
 
@@ -121,10 +125,11 @@ def reserve(channel, usd, limit):
 
     def take(totals):
         totals = dict(totals or {})
-        mine = _mine(totals, channel)
-        if mine["usd"] + usd <= limit:
-            totals[channel] = dict(mine, usd=round(mine["usd"] + usd, 6))
-            got["day"] = mine["date"]
+        day = _today()
+        used = float(_mine(totals, channel, "usd", day))
+        if used + usd <= limit:
+            totals[channel] = {"date": day, "usd": round(used + usd, 6)}
+            got["day"] = day
         return totals
 
     _, ok = state.update(_STATE_KEY, take, {})
@@ -150,8 +155,8 @@ def settle(token, actual):
     def adjust(totals):
         totals = dict(totals or {})
         if ((totals.get(channel) or {}).get("date")) == day:
-            mine = _mine(totals, channel, day)
-            totals[channel] = dict(mine, usd=round(max(0.0, mine["usd"] + delta), 6))
+            used = float(_mine(totals, channel, "usd", day))
+            totals[channel] = {"date": day, "usd": round(max(0.0, used + delta), 6)}
         return totals
 
     _, ok = state.update(_STATE_KEY, adjust, {})
@@ -168,13 +173,14 @@ def _count_call(channel, limit):
 
     def take(totals):
         totals = dict(totals or {})
-        mine = _mine(totals, channel)
-        if mine["calls"] < limit:
-            totals[channel] = dict(mine, calls=mine["calls"] + 1)
-            got["day"] = mine["date"]
+        day = _today()
+        used = int(_mine(totals, channel, "calls", day))
+        if used < limit:
+            totals[channel] = {"date": day, "calls": used + 1}
+            got["day"] = day
         return totals
 
-    _, ok = state.update(_STATE_KEY, take, {})
+    _, ok = state.update(_CALLS_KEY, take, {})
     retval = (channel, got["day"]) if ok and got.get("day") else None
     return retval
 
@@ -190,11 +196,11 @@ def _count_more(token, n):
     def add(totals):
         totals = dict(totals or {})
         if ((totals.get(channel) or {}).get("date")) == day:
-            mine = _mine(totals, channel, day)
-            totals[channel] = dict(mine, calls=mine["calls"] + n)
+            used = int(_mine(totals, channel, "calls", day))
+            totals[channel] = {"date": day, "calls": used + n}
         return totals
 
-    _, ok = state.update(_STATE_KEY, add, {})
+    _, ok = state.update(_CALLS_KEY, add, {})
     if not ok:
         logging.warning("spend: could not count %d more subscription call(s) in %s (state lock)", n, channel)
 
@@ -208,11 +214,11 @@ def _uncount_call(token):
     def give(totals):
         totals = dict(totals or {})
         if ((totals.get(channel) or {}).get("date")) == day:
-            mine = _mine(totals, channel, day)
-            totals[channel] = dict(mine, calls=max(0, mine["calls"] - 1))
+            used = int(_mine(totals, channel, "calls", day))
+            totals[channel] = {"date": day, "calls": max(0, used - 1)}
         return totals
 
-    _, ok = state.update(_STATE_KEY, give, {})
+    _, ok = state.update(_CALLS_KEY, give, {})
     if not ok:
         logging.warning("spend: could not give back a subscription call in %s (state lock)", channel)
 

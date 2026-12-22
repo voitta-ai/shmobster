@@ -5915,7 +5915,18 @@ llm._complete = _complete605
 
 
 def _rec605(ch):
-    return (state.get("spend") or {}).get(ch) or {}
+    """Today's dollars and subscription calls for `ch`, from their two keys."""
+    day = _spend605._today()
+    usd = (state.get("spend") or {}).get(ch) or {}
+    calls = (state.get("spend_calls") or {}).get(ch) or {}
+    return {"date": day, "usd": usd.get("usd", 0.0) if usd.get("date") == day else 0.0,
+            "calls": calls.get("calls", 0) if calls.get("date") == day else 0}
+
+
+def _set605(ch, usd, calls):
+    day = _spend605._today()
+    state.update("spend", lambda t: dict(t or {}, **{ch: {"date": day, "usd": usd}}), {})
+    state.update("spend_calls", lambda t: dict(t or {}, **{ch: {"date": day, "calls": calls}}), {})
 
 
 def _call605(ch, pol, by):
@@ -5939,7 +5950,7 @@ _asked605.clear()
 _call605("C605", _pol605, "sub")
 assert _asked605 == [["anth"]] and _rec605("C605")["usd"] == 0.2, (_asked605, _rec605("C605"))
 # both spent: refused, naming both caps
-state.update("spend", lambda t: dict(t, C605=dict(t["C605"], usd=0.9)), {})
+_set605("C605", 0.9, _rec605("C605")["calls"])
 try:
     _call605("C605", _pol605, "anth")
     raise AssertionError("both caps spent must refuse")
@@ -5947,7 +5958,7 @@ except _spend605.CapReached as exc:
     assert exc.calls == 2 and "subscription model calls" in _spend605.line(exc), _spend605.line(exc)
     assert "$1.00" in _spend605.line(exc), _spend605.line(exc)
 # dollars spent, calls left: only the subscription rung is asked
-state.update("spend", lambda t: dict(t, C605B={"date": _spend605._today(), "usd": 0.9, "calls": 0}), {})
+_set605("C605B", 0.9, 0)
 _asked605.clear()
 _call605("C605B", _pol605, "anth")
 assert _asked605 == [["sub"]] and _rec605("C605B") == {"date": _spend605._today(), "usd": 0.9, "calls": 1}, (
@@ -5965,7 +5976,7 @@ _chain605[:] = list(_rungs605)
 _call605("C605C", {"max_usd_per_day": 1}, "sub")
 assert _rec605("C605C").get("usd") == 0.25 and not _rec605("C605C").get("calls"), _rec605("C605C")
 # a priced answer with no subscription rung asked frees the call it held
-state.update("spend", lambda t: dict(t, C605D={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_set605("C605D", 0.0, 0)
 _chain605[:] = [_rungs605[1], _rungs605[0]]
 _call605("C605D", _pol605, "anth")
 assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.1, "calls": 0}, _rec605("C605D")
@@ -5981,7 +5992,7 @@ def _skip605(router, rungs, kwargs, chain_len=None):
     return (_Resp605(0.1), "anth")
 
 
-state.update("spend", lambda t: dict(t, C605E={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_set605("C605E", 0.0, 0)
 llm._complete = _skip605
 _call605("C605E", _pol605, "anth")
 _answer605["sub_refused"] = True
@@ -6001,7 +6012,7 @@ def _reraise605(router, rungs, kwargs, chain_len=None):
     raise _Br605()                      # the Router re-raises fb0's error
 
 
-state.update("spend", lambda t: dict(t, C605H={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_set605("C605H", 0.0, 0)
 _chain605[:] = [_rungs605[1], _rungs605[0]]
 llm._complete = _reraise605
 try:
@@ -6018,7 +6029,7 @@ def _twice605(router, rungs, kwargs, chain_len=None):
     return (_Resp605(None), "sub")
 
 
-state.update("spend", lambda t: dict(t, C605G={"date": _spend605._today(), "usd": 0.0, "calls": 1}), {})
+_set605("C605G", 0.0, 1)
 llm._complete = _twice605
 _call605("C605G", _pol605, "sub")
 assert _rec605("C605G")["calls"] == 3 and _rec605("C605G")["usd"] == 0, _rec605("C605G")
@@ -6037,7 +6048,7 @@ def _retried605(router, rungs, kwargs, chain_len=None):
     raise e
 
 
-state.update("spend", lambda t: dict(t, C605F={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_set605("C605F", 0.0, 0)
 _chain605[:] = [_rungs605[1]]
 llm._complete = _retried605
 try:
@@ -6067,6 +6078,9 @@ llm._complete = _saved605[3]
 llm._complete(_Router605(), [("primary", "a", {}), ("fb0", "b", {})], {}, chain_len=3)
 assert _fb605 == [("primary", [])], _fb605
 llm._complete = _complete605_saved
+# an older process's dollar write ({date, usd}) cannot drop the subscription count
+state.update("spend", lambda t: dict(t, C605={"date": _spend605._today(), "usd": 0.5}), {})
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
 # images keep the call count when they reserve and settle dollars
 _tok605 = _spend605.reserve("C605", 0.05, 5)
 _spend605.settle(_tok605, 0.01)

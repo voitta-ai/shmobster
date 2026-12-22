@@ -321,8 +321,11 @@ def attempt(subscription_rung):
             # The first is the reserved call; a repeat is counted now, on the
             # day it is sent. `charge` is the count written, so a refund goes
             # back to that day and an unwritten one is never refunded.
-            rec["charge"] = (_charge_call(hold.channel) if any(a["sub"] for a in log)
-                             else hold.call)
+            # A reservation from a day that has ended no longer counts against
+            # today, so that dial is counted on today too (#671 review).
+            first = not any(a["sub"] for a in log)
+            fresh = hold.call is not None and hold.call[1] == _today()
+            rec["charge"] = hold.call if first and fresh else _charge_call(hold.channel)
         log.append(rec)
     return rec
 

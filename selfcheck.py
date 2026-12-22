@@ -6071,6 +6071,23 @@ llm._complete = _midnight605
 _call605("C605K", _pol605, "sub")
 assert (state.get("spend_calls") or {})["C605K"] == {"date": "2999-01-01", "calls": 1}, state.get("spend_calls")["C605K"]
 llm._complete = _complete605
+# the first codex dial, sent after midnight on a reservation from the day before, is counted on the new day
+def _late605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced primary, before midnight
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-02"
+    try:
+        _spend605.attempt(True)         # first codex dial, after midnight
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605L", 0.0, 0)
+llm._complete = _late605
+_call605("C605L", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605L"] == {"date": "2999-01-02", "calls": 1}, state.get("spend_calls")["C605L"]
+llm._complete = _complete605
 # a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
 def _pricedrefused605(router, rungs, kwargs, chain_len=None):
     _spend605.attempt(False)

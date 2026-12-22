@@ -7,8 +7,9 @@ import datetime
 import json
 import logging
 import re
+import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -238,13 +239,77 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     return retval
 
 
+# A long thread's suggestion to move to a fresh one (#606). An ingest may hand
+# a turn only part of a long thread (Slack: its first `_MAX_THREAD_MSGS`
+# messages, oldest first), so past that the agent answers without seeing what
+# was said most recently, and every turn re-sends the history it does see.
+# Policy key `fresh_thread_after`: the thread length, in messages, at which
+# the agent suggests it once; 0 or null turns it off. Only an ingest that
+# passes `thread_len` gets it: one with no thread to leave passes nothing.
+_DEFAULT_FRESH_THREAD_AFTER = 20
+_FRESH_KEY = "fresh_thread_suggested"
+_FRESH_KEEP = 30 * 86400
+_FRESH_THREAD = (
+    "## This thread is long\n"
+    "This thread has {n} messages. In a long thread you are shown only part of "
+    "it, so you would stop seeing what was said most recently. After your answer, "
+    "suggest continuing in a fresh thread, once, in a sentence or two that begin "
+    "with the words \"{lead}\", and give a short summary (at most 8 lines: the "
+    "goal, what is decided, what is open) that the person can paste as the first "
+    "message of the new thread. Do this in this answer only; do not repeat it "
+    "later in the thread."
+)
+# How a reply is known to carry the suggestion: it is recorded as made only
+# when a reply the ingest posted has these words (#669 review), read from that
+# reply itself, so two turns in one thread cannot record each other's.
+_FRESH_LEAD = "This thread is getting long"
+
+
+def _fresh_thread_after(policy):
+    v = (policy or {}).get("fresh_thread_after", _DEFAULT_FRESH_THREAD_AFTER)
+    retval = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+    return retval
+
+
+def _fresh_thread_block(policy, channel, thread_ts, thread_len):
+    """The prompt block asking for the suggestion, or None: under the limit,
+    no count from the ingest, or already suggested in this thread."""
+    limit = _fresh_thread_after(policy)
+    retval = None
+    if limit and channel and thread_ts and isinstance(thread_len, int) and thread_len >= limit:
+        done = state.get(_FRESH_KEY) or {}
+        if f"{channel}:{thread_ts}" not in done:
+            retval = _FRESH_THREAD.format(n=thread_len, lead=_FRESH_LEAD)
+    return retval
+
+
+def fresh_thread_posted(channel, thread_ts, reply):
+    """Called by an ingest that passes `thread_len`, with each reply it posted
+    in a thread. When that reply carries the fresh-thread suggestion, it is
+    recorded so it is made once (#606). Kept across restarts; entries older
+    than `_FRESH_KEEP` are pruned on write."""
+    if not (channel and thread_ts and _FRESH_LEAD.lower() in (reply or "").lower()):
+        return
+    now = time.time()
+
+    def mark(done):
+        kept = {k: t for k, t in (done or {}).items()
+                if isinstance(t, (int, float)) and now - t < _FRESH_KEEP}
+        kept[f"{channel}:{thread_ts}"] = now
+        return kept
+    try:
+        state.update(_FRESH_KEY, mark, default={})
+    except Exception:  # noqa: BLE001 -- bookkeeping; the answer already went out
+        logging.warning("handler: could not record the fresh-thread suggestion", exc_info=True)
+
+
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False):
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496)."""
     try:
         retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                         earlier_images, via_app)
+                         earlier_images, via_app, thread_len)
     finally:
         spend.end()
     return retval
@@ -270,7 +335,7 @@ def end_answer_hold(hold):
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False):
+            earlier_images=None, via_app=False, thread_len=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -323,12 +388,6 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _standing = skills.standing_block(channel)
     if _standing:
         system += "\n\n" + _standing
-    # The vercel grant's calling convention, which the model cannot infer: a
-    # command missing --token parked for a card, one missing --scope hit the
-    # wrong team.
-    _vercel = grant.vercel_prompt_block(policy)
-    if _vercel:
-        system += "\n\n" + _vercel
     # The bar for flagging, in view while the answer is composed (#211). It was
     # only ever in the tool description, which the model reads once it is
     # already deciding to call something -- so a turn whose *conclusion* was the
@@ -343,16 +402,23 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # users". The model reads a gate's wording, not its code, so the turn says
     # how to read one.
     system += "\n\n" + _NO_INVENTED_RULES
+    # The prompt is two system messages (#606): what is the same on every turn
+    # in this channel first, then what changes per turn. Only the first carries
+    # a cache marker (llm._deployment), so the next turn's first call reads it
+    # from the cache. It used to be one message that began with the date and
+    # the asker and held the thread, so a turn's first call never matched the
+    # previous turn's prefix and was billed in full every time.
     _ident = [
         f"You are running shmobster {build()} -- report exactly that when asked "
         "which version or build you are."
     ]
+    _turn = []
     # Per turn, not at startup: the process runs for days, and a date fixed at
     # boot goes stale at the first midnight. Without it the model guesses, and
     # a guess called a date a week ahead "in the past". Host-local time is the
     # deployment's timezone.
     _now = datetime.datetime.now().astimezone()
-    _ident.append(f"Today is {_now:%A, %Y-%m-%d} ({_now:%Z}).")
+    _turn.append(f"Today is {_now:%A, %Y-%m-%d} ({_now:%Z}).")
     if config.AGENT_LABEL:
         _ident.append(
             f"Your name is {config.AGENT_LABEL}. Introduce and refer to yourself "
@@ -368,14 +434,14 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # them was always being served badly.
     if user_id:
         if user_id in config.TRUSTED_USERS:
-            _ident.append(
+            _turn.append(
                 f"This turn was asked by {_who(channel, user_id, surface)}, a trusted operator of "
                 "this deployment: they own the setup and can approve parked "
                 "commands. Give them the technical answer -- commands, errors, "
                 "ids, file and line."
             )
         else:
-            _ident.append(
+            _turn.append(
                 f"This turn was asked by {_who(channel, user_id, surface)}, who is NOT an operator "
                 "of this deployment. They are here for their own expertise and "
                 "are not assumed to know git, branches, CI or cloud consoles. "
@@ -386,10 +452,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                    "or deny its parked commands themselves."
                    if config.is_trusted(user_id, channel) else "")
             )
-    if _ident:
-        system = " ".join(_ident) + "\n\n" + system
-    if channel:
-        system += "\n\n" + (surface or _NO_SURFACE).location(channel, thread_ts)
+    system = " ".join(_ident) + "\n\n" + system
     # Standing context for this channel (#140). After the skills menu and the
     # identity block, before the thread: it is reference the turn reads, not
     # instruction it follows, and the block says so in as many words. It never
@@ -408,20 +471,34 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _proj = projectdocs.prompt_block(policy)
     if _proj:
         system += "\n\n" + _proj
+    # From here on, this turn's own part (#606).
+    turn_part = " ".join(_turn)
+    if channel:
+        turn_part += "\n\n" + (surface or _NO_SURFACE).location(channel, thread_ts)
     if thread_context:
-        system += "\n\n## Conversation so far in this thread\n" + thread_context
+        turn_part += "\n\n## Conversation so far in this thread\n" + thread_context
+    # The vercel grant's calling convention, which the model cannot infer: a
+    # command missing --token parked for a card, one missing --scope hit the
+    # wrong team. In the per-turn part: with `user_env` it depends on the
+    # asker's credentials (#669 review).
+    _vercel = grant.vercel_prompt_block(policy)
+    if _vercel:
+        turn_part += "\n\n" + _vercel
+    _fresh = _fresh_thread_block(policy, channel, thread_ts, thread_len)
+    if _fresh:
+        turn_part += "\n\n" + _fresh
     # After the thread, for the reason IMAGES_SENT is (#437): a history written
     # in the old register would otherwise outweigh the voice it replaces.
     _voice = skills.voice_block(channel)
     if _voice:
-        system += "\n\n" + _voice
+        turn_part += "\n\n" + _voice
     if any(isinstance(p, dict) and p.get("type") == "image_url" for p in attachments or ()):
         # After the thread, so it is the last word on the subject (#437): an
         # answer in that history saying you could not read images was true
         # when it was written and is not now.
-        system += "\n\n" + attachments_mod.IMAGES_SENT
+        turn_part += "\n\n" + attachments_mod.IMAGES_SENT
     if earlier_images:   # after the thread too: it overrides the history's "not attached" mark (#568)
-        system += "\n\n" + attachments_mod.EARLIER_IMAGES
+        turn_part += "\n\n" + attachments_mod.EARLIER_IMAGES
     # A plain string when there's nothing attached -- multimodal content lists
     # are the exception, and not every vendor in the waterfall accepts one.
     # llm.complete sees the image parts and asks the rungs that read images
@@ -432,6 +509,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         user_content = text
     messages = [
         {"role": "system", "content": system},
+        {"role": "system", "content": turn_part},
         {"role": "user", "content": user_content},
     ]
     steps = 0

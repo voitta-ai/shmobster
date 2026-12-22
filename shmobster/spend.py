@@ -306,14 +306,14 @@ def attempts_begin(hold=None):
     _local.hold = hold
 
 
-def attempt(subscription_rung):
+def attempt(subscription_rung, call_id=None):
     """Note one dial, as it is sent. Returns its record; `ran` stays True (it
     may have been carried out) unless the caller learns it was refused.
 
     A subscription dial after the request's first (a Router retry) is counted
     in the state file now, before it goes out, so a restart in between cannot
     lose it (#671 review); the first is the call before_call() reserved."""
-    rec = {"sub": bool(subscription_rung), "ran": True, "charge": None}
+    rec = {"sub": bool(subscription_rung), "ran": True, "charge": None, "id": call_id}
     log = getattr(_local, "attempts", None)
     if log is not None:
         hold = getattr(_local, "hold", None)
@@ -344,17 +344,18 @@ def refused_last(refused):
         log[-1]["ran"] = False
 
 
-def refused_priced(refused):
-    """Mark the latest priced dial refused: litellm's failure callback for a
-    priced rung, which runs in the requesting thread right after that dial
-    fails and before any fallback is sent (checked on litellm 1.113.3)."""
+def refused_priced(refused, call_id):
+    """Mark the priced dial litellm sent as `call_id` refused: its failure
+    callback, which runs in the requesting thread right after that dial fails
+    and before any fallback is sent (checked on litellm 1.113.3). A failure
+    with no matching dial -- a rung that failed before it was sent -- marks
+    nothing (#671 review)."""
     log = getattr(_local, "attempts", None)
-    if not (log and refused):
+    if not (log and refused and call_id):
         return
-    for a in reversed(log):
-        if not a["sub"]:
+    for a in log:
+        if not a["sub"] and a.get("id") == call_id:
             a["ran"] = False
-            return
 
 
 def release(hold):

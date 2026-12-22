@@ -640,7 +640,7 @@ class _BudgetWatch(CustomLogger):
             md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
             exc = (kwargs or {}).get("exception")
             if exc is not None and not spend.subscription(md.get("deployment") or ""):
-                spend.refused_priced(_refused(exc))
+                spend.refused_priced(_refused(exc), kwargs.get("litellm_call_id"))
         except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
             logging.exception("spend: could not note a refusal")
 
@@ -651,7 +651,7 @@ class _BudgetWatch(CustomLogger):
         try:
             md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
             if not spend.subscription(md.get("deployment") or model):
-                spend.attempt(False)
+                spend.attempt(False, (kwargs or {}).get("litellm_call_id"))
         except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
             logging.exception("spend: could not note a dial")
 

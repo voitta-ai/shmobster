@@ -6088,6 +6088,21 @@ llm._complete = _late605
 _call605("C605L", _pol605, "sub")
 assert (state.get("spend_calls") or {})["C605L"] == {"date": "2999-01-02", "calls": 1}, state.get("spend_calls")["C605L"]
 llm._complete = _complete605
+# a priced rung that fails before it dials (a local 400) does not refund another priced dial that timed out
+def _local400605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "c1")      # priced primary: timed out, may have run
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c2", "litellm_params": {"metadata": {"deployment": "anthropic/z"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605N", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _local400605
+_call605("C605N", _pol605, "sub")
+assert _rec605("C605N")["usd"] == 0.25, _rec605("C605N")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
 # a codex fallback that fails before it dials (a local 401) does not refund a priced dial that timed out
 class _Auth605(Exception):
     status_code = 401
@@ -6110,8 +6125,8 @@ _chain605[:] = list(_rungs605)
 llm._complete = _complete605
 # a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
 def _pricedrefused605(router, rungs, kwargs, chain_len=None):
-    _spend605.attempt(False)
-    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(False, "c1")
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
     _spend605.attempt(True)
     return (_Resp605(None), "sub")
 

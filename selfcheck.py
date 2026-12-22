@@ -5976,8 +5976,7 @@ _chain605[:] = list(_rungs605)
 # a subscription rung the Router skipped (no dial) or that refused (4xx) does not keep its call
 def _skip605(router, rungs, kwargs, chain_len=None):
     if _answer605.get("sub_refused"):
-        _spend605.attempt(True)
-        _spend605.refused_last(True)
+        _spend605.attempt(True)["ran"] = False      # as codex_llm marks its own 4xx
     _spend605.attempt(False)
     return (_Resp605(0.1), "anth")
 
@@ -5991,6 +5990,27 @@ _answer605.pop("sub_refused")
 assert _rec605("C605E") == {"date": _spend605._today(), "usd": 0.2, "calls": 0}, _rec605("C605E")
 
 
+# a priced 400 re-raised after a codex fallback timed out does not refund the codex dial
+class _Br605(Exception):
+    status_code = 400
+
+
+def _reraise605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced fb0: 400
+    _spend605.attempt(True)             # codex fallback: timed out, may have run
+    raise _Br605()                      # the Router re-raises fb0's error
+
+
+state.update("spend", lambda t: dict(t, C605H={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _reraise605
+try:
+    _call605("C605H", _pol605, "anth")
+except _Br605:
+    pass
+assert _rec605("C605H") == {"date": _spend605._today(), "usd": 0.25, "calls": 1}, _rec605("C605H")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
 # a subscription rung dialled twice (a Router retry after a timeout) counts two calls
 def _twice605(router, rungs, kwargs, chain_len=None):
     _spend605.attempt(True)

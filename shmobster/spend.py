@@ -311,10 +311,21 @@ def attempts():
 
 def refused_last(refused):
     """Mark the latest dial refused (a 4xx: nothing carried out), when that is
-    known from its own error."""
+    known from its own error. Never a subscription dial: the codex rung notes
+    its own outcome, and an error from elsewhere must not overwrite it."""
     log = getattr(_local, "attempts", None)
-    if log and refused:
+    if log and refused and not log[-1]["sub"]:
         log[-1]["ran"] = False
+
+
+def refused_only(refused):
+    """Mark the request's one dial refused, when it made exactly one. With
+    more, the error that escapes the Router may belong to an earlier dial than
+    the last (litellm re-raises the error that started the fallbacks), so it
+    is tied to none of them (#671 review)."""
+    log = getattr(_local, "attempts", None)
+    if log and len(log) == 1:
+        refused_last(refused)
 
 
 def release(hold):

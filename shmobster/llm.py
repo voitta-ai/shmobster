@@ -898,14 +898,14 @@ def complete(messages, tools=None):
     try:
         resp, vendor = _complete(router, rungs, kwargs, chain_len)
     except BaseException as exc:
-        # The error is the last dial's, unless the direct retry noted its own
-        # (#671 review); earlier dials keep their holds unless they said
-        # otherwise.
         if held is not None and not held.metered:
             if _refused(exc):           # as before #605: the default is unchanged
                 spend.release(held)
             raise
-        spend.refused_last(_refused(exc) and not getattr(exc, "_shmobster_retried", False))
+        # The escaping error is tied to a dial only when the request made one
+        # (#671 review): after fallbacks, litellm may re-raise an earlier
+        # rung's error. A direct retry notes its own outcome.
+        spend.refused_only(_refused(exc) and not getattr(exc, "_shmobster_retried", False))
         spend.after_call(held, answered=False)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may

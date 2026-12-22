@@ -190,7 +190,7 @@ def _count_more(token, n):
     went out (a Router retry of the subscription rung) are counted the way a
     call costing more than its reserve is settled past the dollar cap."""
     if token is None or n <= 0:
-        return
+        return False
     channel, day = token
 
     def add(totals):
@@ -203,6 +203,7 @@ def _count_more(token, n):
     _, ok = state.update(_CALLS_KEY, add, {})
     if not ok:
         logging.warning("spend: could not count %d more subscription call(s) in %s (state lock)", n, channel)
+    return bool(ok)
 
 
 def _uncount_call(token, n=1):
@@ -308,13 +309,15 @@ def attempt(subscription_rung):
     A subscription dial after the request's first (a Router retry) is counted
     in the state file now, before it goes out, so a restart in between cannot
     lose it (#671 review); the first is the call before_call() reserved."""
-    rec = {"sub": bool(subscription_rung), "ran": True}
+    rec = {"sub": bool(subscription_rung), "ran": True, "charged": False}
     log = getattr(_local, "attempts", None)
     if log is not None:
         hold = getattr(_local, "hold", None)
-        if (rec["sub"] and hold is not None and hold.metered
-                and any(a["sub"] for a in log)):
-            _count_more(hold.call, 1)
+        if rec["sub"] and hold is not None and hold.metered:
+            if any(a["sub"] for a in log):
+                rec["charged"] = _count_more(hold.call, 1)
+            else:
+                rec["charged"] = hold.call is not None   # the reserved call
         log.append(rec)
     return rec
 
@@ -331,6 +334,19 @@ def refused_last(refused):
     log = getattr(_local, "attempts", None)
     if log and refused and not log[-1]["sub"]:
         log[-1]["ran"] = False
+
+
+def refused_priced(refused):
+    """Mark the latest priced dial refused: litellm's failure callback for a
+    priced rung, which runs in the requesting thread right after that dial
+    fails and before any fallback is sent (checked on litellm 1.113.3)."""
+    log = getattr(_local, "attempts", None)
+    if not (log and refused):
+        return
+    for a in reversed(log):
+        if not a["sub"]:
+            a["ran"] = False
+            return
 
 
 def refused_only(refused):
@@ -368,17 +384,19 @@ def after_call(hold, cost=None, answered=True):
         if answered:
             settle(hold.usd, cost)
         return
-    sub_ran = sum(1 for a in log if a["sub"] and a["ran"])
     priced_ran = any(not a["sub"] and a["ran"] for a in log)
     if answered and not last_sub:
         settle(hold.usd, cost)
     else:
         settle(hold.usd, None if priced_ran else 0.0)
-    # Each subscription dial is already a counted call (the first is the
-    # reservation, the rest were counted as they were sent); give back the
-    # ones refused, and the reservation when none was dialled.
-    sub_dials = sum(1 for a in log if a["sub"])
-    _uncount_call(hold.call, (sub_dials - sub_ran) if sub_dials else 1)
+    # Each subscription dial that was charged (the first is the reservation,
+    # the rest were counted as they were sent) is given back only when it was
+    # refused; a dial whose count was never written is not refunded (#671
+    # review). The reservation goes back when no subscription dial was made.
+    if not any(a["sub"] for a in log):
+        _uncount_call(hold.call)
+    else:
+        _uncount_call(hold.call, sum(1 for a in log if a["sub"] and a["charged"] and not a["ran"]))
 
 
 # ------------------------------------------------------------------ the notice

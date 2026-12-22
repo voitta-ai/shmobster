@@ -633,6 +633,16 @@ class _BudgetWatch(CustomLogger):
 
     def log_failure_event(self, kwargs, response_obj, start_time, end_time):
         _on_failure(kwargs)
+        # Runs in the requesting thread, before any fallback is sent: a priced
+        # rung that refused (4xx) gives its dollar hold back even when a later
+        # rung answers (#671 review). The codex rung marks its own refusals.
+        try:
+            md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
+            exc = (kwargs or {}).get("exception")
+            if exc is not None and not spend.subscription(md.get("deployment") or ""):
+                spend.refused_priced(_refused(exc))
+        except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
+            logging.exception("spend: could not note a refusal")
 
     def log_pre_api_call(self, model, messages, kwargs):
         # Called in the requesting thread just before a priced rung is sent,

@@ -6034,6 +6034,41 @@ llm._complete = _twice605
 _call605("C605G", _pol605, "sub")
 assert _rec605("C605G")["calls"] == 3 and _rec605("C605G")["usd"] == 0, _rec605("C605G")
 llm._complete = _complete605
+# a repeat codex dial whose count could not be written is not refunded when it is refused
+def _uncharged605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # first dial: the reserved call, timed out
+    real = _spend605._count_more
+    _spend605._count_more = lambda token, n: False      # the state write fails
+    try:
+        _spend605.attempt(True)["ran"] = False          # the retry: 4xx
+    finally:
+        _spend605._count_more = real
+    raise _Br605()
+
+
+_set605("C605I", 0.0, 0)
+llm._complete = _uncharged605
+try:
+    _call605("C605I", _pol605, "sub")
+except _Br605:
+    pass
+assert _rec605("C605I")["calls"] == 1, _rec605("C605I")
+llm._complete = _complete605
+# a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
+def _pricedrefused605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605J", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _pricedrefused605
+_call605("C605J", _pol605, "sub")
+assert _rec605("C605J") == {"date": _spend605._today(), "usd": 0.0, "calls": 1}, _rec605("C605J")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
 # a failed request whose retry may have run keeps its hold, though the error raised is the first 429
 class _Rl605(Exception):
     status_code = 429
@@ -6062,7 +6097,7 @@ llm._complete = _complete605
 _spend605.attempts_begin()
 llm._BudgetWatch().log_pre_api_call("x", [], {"litellm_params": {"metadata": {"deployment": "anthropic/x"}}})
 llm._BudgetWatch().log_pre_api_call("y", [], {"litellm_params": {"metadata": {"deployment": "codex/y"}}})
-assert _spend605.attempts() == [{"sub": False, "ran": True}], _spend605.attempts()
+assert [(a["sub"], a["ran"]) for a in _spend605.attempts()] == [(False, True)], _spend605.attempts()
 # a request held to a prefix of the chain names its fallbacks, so it cannot reach the rest
 _fb605 = []
 

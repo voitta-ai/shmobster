@@ -209,7 +209,8 @@ def _gate_call(channel, limit):
         return totals
 
     _, ok = state.update(_CALLS_KEY, take, {})
-    if ok and got.get("full"):
+    # A full count read under the lock stands even if the no-op write failed.
+    if got.get("full"):
         raise CallsFull(channel)
     if not (ok and got.get("day")):
         logging.warning("spend: could not count a subscription call in %s (state lock)", channel)
@@ -343,6 +344,15 @@ def attempt(subscription_rung, call_id=None):
             rec["charge"] = hold.call if first and fresh else _gate_call(hold.channel, hold.calls)
         log.append(rec)
     return rec
+
+
+def refuse_dial(rec):
+    """A subscription dial the vendor refused (4xx): nothing ran, so its call
+    goes back now, before the next dial is gated, not at settlement (#671
+    review). The charge is cleared so settlement cannot give it back again."""
+    rec["ran"] = False
+    _uncount_call(rec.get("charge"))
+    rec["charge"] = None
 
 
 def attempts():

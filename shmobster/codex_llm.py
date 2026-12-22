@@ -377,7 +377,7 @@ class CodexLLM(CustomLLM):
                 llm_provider=PROVIDER, model=model)
         if resp.status_code != 200:
             if 400 <= resp.status_code < 500 and resp.status_code != 408:
-                dial["ran"] = False
+                spend.refuse_dial(dial)
             _raise_for(resp.status_code, resp.text, model)
 
         content, tool_calls, usage = _parse(resp.text)

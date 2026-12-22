@@ -5987,7 +5987,7 @@ _chain605[:] = list(_rungs605)
 # a subscription rung the Router skipped (no dial) or that refused (4xx) does not keep its call
 def _skip605(router, rungs, kwargs, chain_len=None):
     if _answer605.get("sub_refused"):
-        _spend605.attempt(True)["ran"] = False      # as codex_llm marks its own 4xx
+        _spend605.refuse_dial(_spend605.attempt(True))  # as codex_llm marks its own 4xx
     _spend605.attempt(False)
     return (_Resp605(0.1), "anth")
 
@@ -6041,13 +6041,44 @@ llm._complete = _twice605
 _call605("C605G", _pol605, "sub")
 assert _sent605 == [2] and _rec605("C605G")["calls"] == 2, (_sent605, _rec605("C605G"))
 llm._complete = _complete605
+# a refused codex dial gives its call back at once, so the next codex dial can use it
+def _refund605(router, rungs, kwargs, chain_len=None):
+    _spend605.refuse_dial(_spend605.attempt(True))      # the last call, refused (4xx)
+    _spend605.attempt(True)                             # the next codex rung: not CallsFull
+    return (_Resp605(None), "sub")
+
+
+_set605("C605O", 0.0, 1)
+llm._complete = _refund605
+_call605("C605O", _pol605, "sub")
+assert _rec605("C605O")["calls"] == 2, _rec605("C605O")
+# a full count stands even when its no-op write fails
+_set605("C605P", 0.0, 2)
+_upd605 = state.update
+
+
+def _failing_update605(key, fn, default):
+    fn(state.get(key, default))
+    return (None, False)
+
+
+state.update = _failing_update605
+try:
+    try:
+        _spend605._gate_call("C605P", 2)
+        raise AssertionError("a full count let a dial through")
+    except _spend605.CallsFull:
+        pass
+finally:
+    state.update = _upd605
+llm._complete = _complete605
 # a repeat codex dial whose count could not be written is not refunded when it is refused
 def _uncharged605(router, rungs, kwargs, chain_len=None):
     _spend605.attempt(True)             # first dial: the reserved call, timed out
     real = _spend605._gate_call
     _spend605._gate_call = lambda channel, limit: None  # the state write fails
     try:
-        _spend605.attempt(True)["ran"] = False          # the retry: 4xx
+        _spend605.refuse_dial(_spend605.attempt(True))  # the retry: 4xx
     finally:
         _spend605._gate_call = real
     raise _Br605()

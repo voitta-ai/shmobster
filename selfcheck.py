@@ -5991,6 +5991,18 @@ _answer605.pop("sub_refused")
 assert _rec605("C605E") == {"date": _spend605._today(), "usd": 0.2, "calls": 0}, _rec605("C605E")
 
 
+# a subscription rung dialled twice (a Router retry after a timeout) counts two calls
+def _twice605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+state.update("spend", lambda t: dict(t, C605G={"date": _spend605._today(), "usd": 0.0, "calls": 1}), {})
+llm._complete = _twice605
+_call605("C605G", _pol605, "sub")
+assert _rec605("C605G")["calls"] == 3 and _rec605("C605G")["usd"] == 0, _rec605("C605G")
+llm._complete = _complete605
 # a failed request whose retry may have run keeps its hold, though the error raised is the first 429
 class _Rl605(Exception):
     status_code = 429

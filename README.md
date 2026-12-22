@@ -2205,7 +2205,8 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
   only when no rung has room, and the refusal names the cap. When a rung of
   the other kind was dialled first and may have carried the request out (it
   timed out or failed with no 4xx), its hold is kept too; a rung skipped in
-  cooldown or refused with a 4xx gives its hold back. A model missing
+  cooldown or refused with a 4xx gives its hold back. A subscription rung dialled more than once in one call
+  (a retry after a timeout) counts each dial, past the limit if it must. A model missing
   from LiteLLM's price list is not a subscription rung and still counts at
   its reserve. Without the key, nothing changes. It also works without
   `max_usd_per_day`, as a cap on subscription calls alone. The count resets

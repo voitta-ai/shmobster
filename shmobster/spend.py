@@ -179,6 +179,26 @@ def _count_call(channel, limit):
     return retval
 
 
+def _count_more(token, n):
+    """Add `n` calls past the one `token` took, cap or not: dials that already
+    went out (a Router retry of the subscription rung) are counted the way a
+    call costing more than its reserve is settled past the dollar cap."""
+    if token is None or n <= 0:
+        return
+    channel, day = token
+
+    def add(totals):
+        totals = dict(totals or {})
+        if ((totals.get(channel) or {}).get("date")) == day:
+            mine = _mine(totals, channel, day)
+            totals[channel] = dict(mine, calls=mine["calls"] + n)
+        return totals
+
+    _, ok = state.update(_STATE_KEY, add, {})
+    if not ok:
+        logging.warning("spend: could not count %d more subscription call(s) in %s (state lock)", n, channel)
+
+
 def _uncount_call(token):
     """Give back a call _count_call() took, on the day it was taken."""
     if token is None:
@@ -322,7 +342,7 @@ def after_call(hold, cost=None, answered=True):
         if answered:
             settle(hold.usd, cost)
         return
-    sub_ran = any(a["sub"] and a["ran"] for a in log)
+    sub_ran = sum(1 for a in log if a["sub"] and a["ran"])
     priced_ran = any(not a["sub"] and a["ran"] for a in log)
     if answered and not last_sub:
         settle(hold.usd, cost)
@@ -330,6 +350,8 @@ def after_call(hold, cost=None, answered=True):
         settle(hold.usd, None if priced_ran else 0.0)
     if not sub_ran:
         _uncount_call(hold.call)
+    else:
+        _count_more(hold.call, sub_ran - 1)     # each subscription dial that may have run is a call
 
 
 # ------------------------------------------------------------------ the notice

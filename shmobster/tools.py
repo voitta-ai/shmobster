@@ -333,15 +333,24 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     refused = decision == "deny" and not policy.get("unattended")
     # The grant layer has no user; github_write_free "trusted" needs to know
     # whether the person asking is one (#505).
-    granted, why, effect = (False, reason, None) if refused else grant.judge(
+    granted, why, effect, rebuilt, unbuilt = (False, reason, None, None, None) if refused else grant.judge(
         command, {**policy, "_asker_trusted": config.is_trusted(user_id, channel)},
         channel, thread_ts)
+    if granted and rebuilt is None:
+        # The shell runs only what the walk rebuilt (#650 step 3); a command
+        # it could not rebuild is the walk's grant without a way to run it as
+        # judged, so a human decides, as for any other card.
+        granted, why = False, f"granted ({why}), but it cannot be run as judged: it has {unbuilt}"
     if granted:
         logging.info(
             "run_shell: granted in %s (%s) as %s: %s",
             channel, repr(redact.scrub(why)), effect or "unclassified", repr(redact.scrub(command)),
         )
-        retval = execute(command, policy, effect)
+        if rebuilt != command:
+            logging.info("run_shell: rebuilt as: %s", repr(redact.scrub(rebuilt)))
+        # The rebuilt text, never the original: the shell runs what the walk
+        # judged. A card still runs what the human approved, the original.
+        retval = execute(rebuilt, policy, effect)
         return retval
     # The card says why the GRANT LAYER refused, not why YOLT declined to
     # call the whole command safe (#264). Those differ, and the difference

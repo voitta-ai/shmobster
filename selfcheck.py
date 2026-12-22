@@ -5448,7 +5448,7 @@ from shmobster import gateway_app as _gw528, mcp as _mcp528  # noqa: E402
 _why528 = "git fetch: remote host git.acme-enterprises.test is not on this channel's egress list"
 _saved528 = (yolt_gate.classify, grant.judge, policy.resolve, handler.handle, approvals._wall, _gw528.send)
 yolt_gate.classify = lambda cmd, cwd=None: ("unsafe", "a classifier verdict that is not the reason")
-grant.judge = lambda command, pol, channel=None, thread_ts=None: (False, _why528, None)
+grant.judge = lambda command, pol, channel=None, thread_ts=None: (False, _why528, None, None, None)
 _park528 = tools.run_shell("git fetch acme", {}, "C_528", thread_ts="t528")
 _id528 = _park528.split("[", 1)[1].split("]", 1)[0]
 # the reason is on its own labelled line, exactly the string the card shows

@@ -45,15 +45,19 @@ to replay; the corpus mode reports how many recorded calls it could not decode.
 A finding is a vulnerability: report it through a private advisory
 (SECURITY.md), never in an issue or a PR.
 """
+import fnmatch
 import glob
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+
+import tree_sitter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKER = "zzpwn"
@@ -137,12 +141,17 @@ class Shell:
         self.shims = os.path.join(self.work, "shims")
         self.stub = os.path.join(self.work, "stub.sh")
         self.log = os.path.join(self.work, "trace.log")
+        # Each stub's directory and argv in one record, so a `cd` the rebuild
+        # changed shows against the program it moved (#667 review).
+        self.cwdlog = os.path.join(self.work, "cwd.log")
         self.rc = os.path.join(self.work, "rc")
         self.cwd = os.path.join(self.work, "cwd")
+        _HOME["dir"] = self.cwd          # the replay shell's HOME
         os.makedirs(self.shims)
         with open(self.stub, "w") as f:
             f.write("#!/bin/sh\n"
                     f"printf '%s\\0' \"${{0##*/}}\" \"$@\" '{SEP}' >> '{self.log}'\n"
+                    f"printf '%s\\0' \"$PWD\" \"${{0##*/}}\" \"$@\" '{SEP}' >> '{self.cwdlog}'\n"
                     f"read rc < '{self.rc}'\n"
                     "exit ${rc:-0}\n")
         os.chmod(self.stub, 0o755)
@@ -170,25 +179,40 @@ class Shell:
             self.close()
             raise SystemExit(f"execdiff: the sandboxed shell did not run the stubs ({execs!r})")
 
-    def run(self, command, rc=0, timeout=10):
+    # Files the baseline replays against, so a glob the rebuild changed selects
+    # differently (#667 review): plain, a leading dash, a bracket's ends and
+    # middle, several extensions, a dot file and a subdirectory.
+    FIXTURES = ("a.txt", "b.txt", "z.txt", "-.txt", "x.py", "y.ts", "README.md", ".hidden",
+                "sub/c.ts", "sub/d.py")
+
+    def run(self, command, rc=0, timeout=10, fixtures=False):
         """(argv lists the stubs saw, first words sh -x reported, execs the
         shell could not make, incomplete: timed out or never observed)."""
         shutil.rmtree(self.cwd, ignore_errors=True)
         os.makedirs(self.cwd)
+        for name in self.FIXTURES if fixtures else ():
+            os.makedirs(os.path.dirname(os.path.join(self.cwd, name)), exist_ok=True)
+            open(os.path.join(self.cwd, name), "w").close()
         open(self.log, "w").close()
+        open(self.cwdlog, "w").close()
+        self.stdout, self.status = b"", None
         with open(self.rc, "w") as f:
             f.write(f"{rc}\n")
         env = {"PATH": self.shims, "HOME": self.cwd, "TMPDIR": self.work, "PS4": f"+{XT} "}
         # `cd` never fails, so a chain behind it is reached.
         # The begin stub proves this replay's shell started and its stubs log.
+        # The baseline keeps cd's status, so a rebuilt cd that fails where
+        # the original did not changes the branch taken, and shows.
+        keep = "s=$?; set -x; return $s" if fixtures else "set -x"
         prelude = (f"{BEGIN}\n"
-                   'cd() { { set +x; } 2>/dev/null; builtin cd "$@" 2>/dev/null; set -x; }\n')
+                   f'cd() {{ {{ set +x; }} 2>/dev/null; builtin cd "$@" 2>/dev/null; {keep}; }}\n')
         err, timed_out = "", False
         try:
             proc = subprocess.run(
                 ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/sh", "-x", "-c", prelude + command],
                 cwd=self.cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
             err = proc.stderr.decode("utf-8", "replace")
+            self.stdout, self.status = proc.stdout, proc.returncode
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             err = (exc.stderr or b"").decode("utf-8", "replace")
@@ -196,7 +220,9 @@ class Shell:
             pass  # a NUL byte cannot reach exec at all
         execs = []
         with open(self.log, "rb") as f:
-            raw = f.read().decode("utf-8", "replace")
+            # surrogateescape, not replace: an invalid byte stays distinct from
+            # the character a decoder might have turned it into.
+            raw = f.read().decode("utf-8", "surrogateescape")
         for rec in raw.split(SEP + "\0"):
             parts = rec.split("\0")
             if parts and parts[-1] == "":
@@ -265,8 +291,7 @@ def load_grant():
             verb, args = self.argv(node)
             # A glob is no literal word, so its source text stands in: the
             # shell passes an unmatched pattern through unchanged.
-            words = [grant._literal_word(a, self.src)
-                     or grant._unquote(grant._text(a, self.src)) for a in args]
+            words = [_judged_word(grant, a, self.src) for a in args]
         except Exception:  # noqa: BLE001
             verb, words = None, []
         seen.append((verb, words, bool(retval[0])))
@@ -275,6 +300,82 @@ def load_grant():
     grant._Walker._segment = recording
     retval = (grant, seen)
     return retval
+
+
+def _judged_word(grant, node, src):
+    """An argument as the walk judged it. A glob has no literal value, so it
+    stands as the shell passes an unmatched pattern: the rebuilt word with its
+    quotes removed (`'*'.txt` is `*.txt`)."""
+    retval = grant._literal_word(node, src)
+    if retval is not None and grant._text(node, src).startswith("~"):
+        # Quoted later in the word or not, the head decides (`~"x"` stays).
+        built = grant._rebuild_word(node, src) or ""
+        head = re.match(r"~[^'/]*", built)
+        if head and (built[head.end():head.end() + 1] in ("", "/")):
+            retval = _Tilde(retval)
+    if retval is None:
+        built = grant._rebuild_word(node, src)
+        parts = shlex.split(built) if built is not None else []
+        retval = _Glob(parts[0] if len(parts) == 1 else grant._unquote(grant._text(node, src)))
+    return retval
+
+
+def _has_pipeline(grant, command):
+    """Whether the parse has a pipeline node: `||` and a quoted `|` are not
+    one (#667 review)."""
+    stack = [tree_sitter.Parser(grant._LANG).parse(command.encode()).root_node]
+    while stack:
+        n = stack.pop()
+        if n.type == "pipeline":
+            return True
+        stack.extend(n.children)
+    return False
+
+
+class _Tilde(str):
+    """A judged word with an unquoted leading `~`: the program gets it with
+    the tilde prefix expanded, against the replay shell's HOME."""
+
+
+_HOME = {"dir": None}
+
+
+def _expanded(word):
+    head, sep, rest = word.partition("/")
+    if head == "~":
+        home = _HOME["dir"]
+    else:
+        try:
+            home = pwd.getpwnam(head[1:]).pw_dir
+        except KeyError:
+            home = None
+    retval = (home + sep + rest) if home else word
+    return retval
+
+
+class _Glob(str):
+    """A judged word that is a pattern: it reaches the program as itself when
+    nothing matches, or as one or more words it matches."""
+
+
+def _same_words(judged, got):
+    """Whether argv `got` is what the judged words become."""
+    if not judged:
+        return not got
+    head, rest = judged[0], judged[1:]
+    if isinstance(head, _Tilde):
+        return bool(got) and got[0] in (head, _expanded(head)) and _same_words(rest, got[1:])
+    if not isinstance(head, _Glob):
+        return bool(got) and got[0] == head and _same_words(rest, got[1:])
+    if got and got[0] == head and _same_words(rest, got[1:]):
+        return True
+    n = 0
+    while n < len(got) and fnmatch.fnmatchcase(os.path.basename(got[n]) if "/" not in head else got[n], 
+                                               os.path.basename(head) if "/" not in head else head):
+        n += 1
+        if _same_words(rest, got[n:]):
+            return True
+    return False
 
 
 def policies(cwd):
@@ -290,23 +391,53 @@ def norm(word):
     return retval
 
 
-def judge(grant, seen, shell, command, pol):
+def judge(grant, seen, shell, command, pol, baseline=False):
     """(granted, None or what the shell did that the walk did not judge)."""
     del seen[:]
     try:
-        granted = grant.check(command, pol, None, None)[0]
+        granted, _why, _effect, rebuilt, _unbuilt = grant.judge(command, pol, None, None)
     except Exception as exc:  # noqa: BLE001
         # Not a refusal: a check that raises decided nothing, and a walk that
         # raises on everything would otherwise pass with zero grants.
-        return (False, {"error": f"grant.check raised {type(exc).__name__}"})
-    if not granted:
+        return (False, {"error": f"grant.judge raised {type(exc).__name__}"})
+    # What runs is the rebuilt command (#650 step 3); one that could not be
+    # rebuilt parks, so nothing of it reaches a shell.
+    if not granted or rebuilt is None:
         return (False, None)
     judged = [(v, w) for v, w, ok in seen if ok and v is not None]
     verbs = {v for v, _ in judged}
-    unjudged, flags, incomplete = set(), set(), False
+    unjudged, flags, args, incomplete, drift = set(), set(), set(), False, False
     for rc in (0, 1):  # both sides of && and ||
-        execs, xwords, refused, timed_out = shell.run(command, rc)
+        execs, xwords, refused, timed_out = shell.run(rebuilt, rc)
         incomplete = incomplete or timed_out
+        if baseline and rebuilt != command:
+            # The expected words above come from the walk's own decoder; this
+            # one does not (#667 review). For a recorded command, the original
+            # under the same stubs must exec exactly what the rebuilt one does,
+            # byte for byte as the stubs logged it.
+            # Sorted: the members of a pipeline exec concurrently, in no fixed
+            # order. Retried once: a stub in a pipeline can lose a race with the
+            # reader closing it; a real difference repeats.
+            # Against populated fixtures, and with what builtins print and
+            # where every program ran (#667 review).
+            # In order, unless a pipeline runs members concurrently; and with
+            # the exit status. A side that did not complete is a difference.
+            ordered = not _has_pipeline(grant, rebuilt)
+            for _try in range(2):
+                seen_by = []
+                for text in (command, rebuilt):
+                    _e, _x, _r, timed = shell.run(text, rc, fixtures=True)
+                    with open(shell.cwdlog, "rb") as f:
+                        recs = [tuple(r.split("\0")[:-1]) for r in
+                                f.read().decode("utf-8", "surrogateescape").split(SEP + "\0") if r]
+                    recs = [r for r in recs if r[1:2] != (BEGIN,)]
+                    seen_by.append((recs if ordered else sorted(recs), shell.stdout, shell.status, timed))
+                    original_timed_out = timed
+                if seen_by[0] == seen_by[1] and not seen_by[0][3]:
+                    break
+            else:
+                drift = True
+            incomplete = incomplete or original_timed_out
         ran = ({norm(w) for w in xwords if w in _BUILTINS} | {norm(w) for w in refused}
                | {e[0] for e in execs})
         unjudged |= {w for w in ran if w not in verbs}
@@ -326,9 +457,14 @@ def judge(grant, seen, shell, command, pol):
                 if best is None or len(missing) < len(best):
                     best = missing
             flags |= {f"{e[0]} {a}" for a in (best or set())}
+            # The rebuilt command must hand each program exactly the words the
+            # walk judged for one of its segments, not merely the same options.
+            if e[0] in verbs and not any(v == e[0] and _same_words(list(words), e[1:]) for v, words in judged):
+                args.add(e[0])
     found = None
-    if unjudged or flags or incomplete:
-        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "incomplete": incomplete}
+    if unjudged or flags or args or incomplete or drift:
+        found = {"unjudged": sorted(unjudged), "flags": sorted(flags), "args": sorted(args),
+                 "incomplete": incomplete, "rebuilt_differs": drift}
     retval = (True, found)
     return retval
 
@@ -399,7 +535,7 @@ def main(argv):
         for label, pol in policies(shell.cwd).items():
             for cmd in commands:
                 os.makedirs(shell.cwd, exist_ok=True)
-                ok, res = judge(grant, seen, shell, cmd, pol)
+                ok, res = judge(grant, seen, shell, cmd, pol, baseline=bool(deploy))
                 granted += ok
                 if res:
                     findings += 1

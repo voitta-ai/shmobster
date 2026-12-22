@@ -1602,6 +1602,20 @@ Fail closed: no `sandbox-exec`, no command -- never a fallback to running
 unconfined. Not contained by the profile above: the network. `git push`, `gh`,
 `aws`, `curl -X POST` are external effects and stay behind the approval card.
 
+**The shell runs what was judged (#650).** A command granted without a card is
+not handed to `/bin/sh` as written. It is rebuilt from the grant walk: each
+command's words are the values the walk decoded, quoted for the shell, joined by
+the same `&&`, `||`, `;` and `|`. An unquoted glob or a leading `~` is kept as
+written, and only when every character in it reads the same to both. Descriptor
+duplications (`2>&1`) and redirections to `/dev/null` are kept too. So a place
+where the parser and the shell read a command differently produces a different
+rebuilt command, not a program nobody judged. Whatever the rebuild does not
+cover parks for a card with the shape named: redirections to or from a file,
+heredocs, substitutions, variables, loops and other compound statements,
+subshells, `&`. On one deployment's recorded commands that is about 2% of what
+ran without a card before. A card runs the command as approved. The log shows
+the rebuilt command when it differs (`run_shell: rebuilt as: ...`).
+
 **Held to the grant's claim (#651).** The grant layer says what each command it
 grants can affect, decided where it judges the verb: a **read** (`cat`, `grep`,
 `git log`, `npm ls`), a **local write** (`cp`, `sed`, `git add`,
@@ -2496,7 +2510,9 @@ naming new config keys and dependencies, since every operator holds their own
 **Grant walk changes** run the differential harness before the release (#650).
 `scripts/execdiff.py` executes each command under the real `/bin/sh` with every
 program replaced by a logging stub, inside a `sandbox-exec` profile, and compares
-what reached exec with what the grant walk judged. `generated` builds the inputs
+what reached exec with what the grant walk judged: every program, and each one's
+exact arguments (a glob may expand to the words it matches). It runs the command
+as `run_shell` would, rebuilt from the walk. `generated` builds the inputs
 itself; `corpus <deployment-dir>` replays the deployment's recorded commands and
 stays on that host. It is macOS-only, so it is not in CI. Any finding exits 1.
 

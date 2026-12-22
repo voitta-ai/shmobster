@@ -7,7 +7,6 @@ import datetime
 import json
 import logging
 import re
-import threading
 import time
 
 from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
@@ -260,14 +259,10 @@ _FRESH_THREAD = (
     "message of the new thread. Do this in this answer only; do not repeat it "
     "later in the thread."
 )
-# How an answer is known to carry the suggestion: it is recorded as made only
-# when the reply has these words and the ingest posted it (#669 review).
+# How a reply is known to carry the suggestion: it is recorded as made only
+# when a reply the ingest posted has these words (#669 review), read from that
+# reply itself, so two turns in one thread cannot record each other's.
 _FRESH_LEAD = "This thread is getting long"
-# (channel, thread_ts) -> whether this turn's answer carried the suggestion,
-# until the ingest says the reply was posted. In memory: a restart in between
-# loses only the record, and the next turn asks again.
-_FRESH_PENDING = {}
-_FRESH_LOCK = threading.Lock()
 
 
 def _fresh_thread_after(policy):
@@ -288,14 +283,12 @@ def _fresh_thread_block(policy, channel, thread_ts, thread_len):
     return retval
 
 
-def fresh_thread_posted(channel, thread_ts):
-    """Called by an ingest that passes `thread_len`, once a turn's reply in
-    this thread was posted. When that reply carried the fresh-thread
-    suggestion, it is recorded so it is made once (#606). Kept across
-    restarts; entries older than `_FRESH_KEEP` are pruned on write."""
-    with _FRESH_LOCK:
-        carried = _FRESH_PENDING.pop((channel, thread_ts), False)
-    if not carried:
+def fresh_thread_posted(channel, thread_ts, reply):
+    """Called by an ingest that passes `thread_len`, with each reply it posted
+    in a thread. When that reply carries the fresh-thread suggestion, it is
+    recorded so it is made once (#606). Kept across restarts; entries older
+    than `_FRESH_KEEP` are pruned on write."""
+    if not (channel and thread_ts and _FRESH_LEAD.lower() in (reply or "").lower()):
         return
     now = time.time()
 
@@ -395,12 +388,6 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _standing = skills.standing_block(channel)
     if _standing:
         system += "\n\n" + _standing
-    # The vercel grant's calling convention, which the model cannot infer: a
-    # command missing --token parked for a card, one missing --scope hit the
-    # wrong team.
-    _vercel = grant.vercel_prompt_block(policy)
-    if _vercel:
-        system += "\n\n" + _vercel
     # The bar for flagging, in view while the answer is composed (#211). It was
     # only ever in the tool description, which the model reads once it is
     # already deciding to call something -- so a turn whose *conclusion* was the
@@ -490,6 +477,13 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         turn_part += "\n\n" + (surface or _NO_SURFACE).location(channel, thread_ts)
     if thread_context:
         turn_part += "\n\n## Conversation so far in this thread\n" + thread_context
+    # The vercel grant's calling convention, which the model cannot infer: a
+    # command missing --token parked for a card, one missing --scope hit the
+    # wrong team. In the per-turn part: with `user_env` it depends on the
+    # asker's credentials (#669 review).
+    _vercel = grant.vercel_prompt_block(policy)
+    if _vercel:
+        turn_part += "\n\n" + _vercel
     _fresh = _fresh_thread_block(policy, channel, thread_ts, thread_len)
     if _fresh:
         turn_part += "\n\n" + _fresh
@@ -559,12 +553,6 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
             retval = ""
             return retval
         retval = _finalize(answer, steps, capped)
-        if _fresh:
-            # Set every turn that asked, so a reply that dropped the suggestion
-            # does not inherit an earlier, unposted one's record.
-            with _FRESH_LOCK:
-                _FRESH_PENDING[(channel, thread_ts)] = (
-                    not capped and _FRESH_LEAD.lower() in (answer or "").lower())
         if _usage:
             retval += "\n\n" + _usage
         return retval

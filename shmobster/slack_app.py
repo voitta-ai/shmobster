@@ -950,7 +950,7 @@ def _serve(event, say, client, logger):
     try:
         if reply is not None:    # None: past the spending cap, and told so this hour (#496)
             say(thread_ts=thread_ts, **_reply_payload(reply))
-            handler.fresh_thread_posted(channel, thread_ts)
+            handler.fresh_thread_posted(channel, thread_ts, reply)
     except Exception:
         # The answer never reached the thread, and a redelivery is deduplicated
         # away, so nothing would replace :eyes: (#476 review). Mark it failed

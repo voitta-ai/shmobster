@@ -348,7 +348,7 @@ _aud_seen = {}
 try:
     config.TRUSTED_USERS = {"UOPERATOR"}
     llm.complete = lambda messages, tools=None: (
-        _aud_seen.setdefault("system", messages[0]["content"]), _FakeMsg(content="ok"))[1]
+        _aud_seen.setdefault("system", "\n\n".join(m["content"] for m in messages if m["role"] == "system")), _FakeMsg(content="ok"))[1]
     handler.handle("what happened", user_id="UOPERATOR")
     assert "<@UOPERATOR>, a trusted operator" in _aud_seen["system"], _aud_seen["system"][:400]
     _aud_seen.clear()
@@ -393,7 +393,7 @@ captured = {}
 
 
 def _capture(messages, tools=None):
-    captured["sys"] = messages[0]["content"]
+    captured["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -581,7 +581,7 @@ _capch = {}
 
 
 def _cap_ch(messages, tools=None):
-    _capch["sys"] = messages[0]["content"]
+    _capch["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -1070,7 +1070,7 @@ _capsk = {}
 
 
 def _cap_skill(messages, tools=None):
-    _capsk["sys"] = messages[0]["content"]
+    _capsk["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     _capsk["tools"] = [t["function"]["name"] for t in (tools or [])]
     return _FakeMsg(content="ok")
 
@@ -1105,7 +1105,7 @@ _capv = {}
 
 
 def _cap_ver(messages, tools=None):
-    _capv["sys"] = messages[0]["content"]
+    _capv["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -4404,7 +4404,7 @@ try:
     # tool description it reads when already deciding to call something (#211)
     _seen = {}
     llm.complete = lambda messages, tools=None: (
-        _seen.setdefault("system", messages[0]["content"]), _FakeMsg(content="done"))[1]
+        _seen.setdefault("system", "\n\n".join(m["content"] for m in messages if m["role"] == "system")), _FakeMsg(content="done"))[1]
     handler.handle("hello", channel="C52", thread_ts="5.4", surface=SlackSurface(_fs))
     assert "When to flag this thread as a skill" in _seen["system"], _seen["system"][:200]
     assert "wrong and you now know why" in _seen["system"]
@@ -4723,7 +4723,7 @@ assert trajectory.disposition("approve_command", _grep_cmd) == "approved-failed"
 _saved54, llm.complete = llm.complete, (lambda messages, tools=None: _FakeMsg(content="ok"))
 _seen54 = {}
 llm.complete = lambda messages, tools=None: (
-    _seen54.setdefault("user", messages[1]["content"]), _FakeMsg(content="ok"))[1]
+    _seen54.setdefault("user", next(m["content"] for m in messages if m["role"] == "user")), _FakeMsg(content="ok"))[1]
 try:
     handler.resume("k-1", True, "gh api repos/o/r", _wrapped, channel=None)
     assert "it ran and FAILED" in _seen54["user"], _seen54["user"][:300]

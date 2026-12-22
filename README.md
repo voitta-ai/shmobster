@@ -901,6 +901,14 @@ machine's channel layout is versioned separately from the token/key config:
     message; a task resumed after an approval reports each turn on its own.
     Off by default.
 
+  - `fresh_thread_after` -- the thread length, in messages, at which the
+    agent suggests continuing in a fresh thread (#606), with a short summary
+    to paste as the new thread's first message. Default 20; 0 or `null` turns
+    it off. Made once per thread, remembered across restarts. Slack only: a
+    turn there reads the thread's first 25 messages, oldest first, so past
+    that the agent stops seeing what was said most recently. A Signal or
+    Matrix conversation reads its newest messages and has no thread to leave.
+
   - `skill_check` -- `true` runs the post-answer skill check (#232) in this
     channel. `flag_skill` is a tool the model may call *while composing*, so the
     judgment about a turn's conclusion is asked for before the conclusion exists;

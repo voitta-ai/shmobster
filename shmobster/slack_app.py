@@ -46,6 +46,17 @@ def _thread_messages(client, channel, thread_ts):
     return retval
 
 
+def _thread_len(msgs):
+    """The thread's length in messages, parent included, or None (#606). The
+    read stops at `_MAX_THREAD_MSGS`, so the count comes from the parent's
+    `reply_count`, which Slack gives for the whole thread."""
+    retval = None
+    if msgs:
+        n = msgs[0].get("reply_count")
+        retval = n + 1 if isinstance(n, int) and not isinstance(n, bool) else len(msgs)
+    return retval
+
+
 def _thread_context(client, channel, thread_ts, cur_ts, msgs=None):
     """Flatten prior thread messages into a labeled transcript (Iter 11 / #11).
 
@@ -919,7 +930,8 @@ def _serve(event, say, client, logger):
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client), attachments=parts,
-                               earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app)
+                               earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
+                               thread_len=_thread_len(msgs))
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is

@@ -703,13 +703,16 @@ def _deployment(model_name, vendor):
     # of each prompt is the previous step's prompt again; without a marker
     # Anthropic re-bills all of it at the full input rate. litellm adds the
     # markers per request when this rung is the one dialled, so a fallback
-    # rung gets the same request as before. Two points: the system prompt
-    # (tool definitions sit before it in Anthropic's order, so they are in the
-    # cached prefix too) and the last message, which makes the next step's
-    # prefix a cache read. Nothing in the prompt's content or order changes.
+    # rung gets the same request as before. Two points: the first message,
+    # the system prompt's part that is the same on every turn in a channel
+    # (#606; tool definitions sit before it in Anthropic's order, so they are
+    # in the cached prefix too), which makes a turn's first call read what the
+    # last turn wrote; and the last message, which makes the next step's
+    # prefix a cache read. Marking by index, not by role: a role point marks
+    # the per-turn system message too, a breakpoint no later call can match.
     if vendor["model"].startswith("anthropic/"):
         params["cache_control_injection_points"] = [
-            {"location": "message", "role": "system"},
+            {"location": "message", "index": 0},
             {"location": "message", "index": -1},
         ]
     retval = {"model_name": model_name, "litellm_params": params}

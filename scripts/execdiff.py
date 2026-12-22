@@ -139,7 +139,8 @@ class Shell:
         self.shims = os.path.join(self.work, "shims")
         self.stub = os.path.join(self.work, "stub.sh")
         self.log = os.path.join(self.work, "trace.log")
-        # Where each stub ran, so a `cd` the rebuild changed shows (#667 review).
+        # Each stub's directory and argv in one record, so a `cd` the rebuild
+        # changed shows against the program it moved (#667 review).
         self.cwdlog = os.path.join(self.work, "cwd.log")
         self.rc = os.path.join(self.work, "rc")
         self.cwd = os.path.join(self.work, "cwd")
@@ -148,7 +149,7 @@ class Shell:
         with open(self.stub, "w") as f:
             f.write("#!/bin/sh\n"
                     f"printf '%s\\0' \"${{0##*/}}\" \"$@\" '{SEP}' >> '{self.log}'\n"
-                    f"pwd >> '{self.cwdlog}'\n"
+                    f"printf '%s\\0' \"$PWD\" \"${{0##*/}}\" \"$@\" '{SEP}' >> '{self.cwdlog}'\n"
                     f"read rc < '{self.rc}'\n"
                     "exit ${rc:-0}\n")
         os.chmod(self.stub, 0o755)
@@ -192,21 +193,24 @@ class Shell:
             open(os.path.join(self.cwd, name), "w").close()
         open(self.log, "w").close()
         open(self.cwdlog, "w").close()
-        self.stdout = b""
+        self.stdout, self.status = b"", None
         with open(self.rc, "w") as f:
             f.write(f"{rc}\n")
         env = {"PATH": self.shims, "HOME": self.cwd, "TMPDIR": self.work, "PS4": f"+{XT} "}
         # `cd` never fails, so a chain behind it is reached.
         # The begin stub proves this replay's shell started and its stubs log.
+        # The baseline keeps cd's status, so a rebuilt cd that fails where
+        # the original did not changes the branch taken, and shows.
+        keep = "s=$?; set -x; return $s" if fixtures else "set -x"
         prelude = (f"{BEGIN}\n"
-                   'cd() { { set +x; } 2>/dev/null; builtin cd "$@" 2>/dev/null; set -x; }\n')
+                   f'cd() {{ {{ set +x; }} 2>/dev/null; builtin cd "$@" 2>/dev/null; {keep}; }}\n')
         err, timed_out = "", False
         try:
             proc = subprocess.run(
                 ["/usr/bin/sandbox-exec", "-p", self.profile, "/bin/sh", "-x", "-c", prelude + command],
                 cwd=self.cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout)
             err = proc.stderr.decode("utf-8", "replace")
-            self.stdout = proc.stdout
+            self.stdout, self.status = proc.stdout, proc.returncode
         except subprocess.TimeoutExpired as exc:
             timed_out = True
             err = (exc.stderr or b"").decode("utf-8", "replace")
@@ -402,15 +406,20 @@ def judge(grant, seen, shell, command, pol, baseline=False):
             # reader closing it; a real difference repeats.
             # Against populated fixtures, and with what builtins print and
             # where every program ran (#667 review).
+            # In order, unless a pipeline runs members concurrently; and with
+            # the exit status. A side that did not complete is a difference.
+            ordered = "|" not in rebuilt
             for _try in range(2):
                 seen_by = []
                 for text in (command, rebuilt):
-                    got, _x, _r, timed = shell.run(text, rc, fixtures=True)
-                    with open(shell.cwdlog) as f:
-                        cwds = sorted(f.read().splitlines())
-                    seen_by.append((sorted(got), cwds, shell.stdout))
+                    _e, _x, _r, timed = shell.run(text, rc, fixtures=True)
+                    with open(shell.cwdlog, "rb") as f:
+                        recs = [tuple(r.split("\0")[:-1]) for r in
+                                f.read().decode("utf-8", "surrogateescape").split(SEP + "\0") if r]
+                    recs = [r for r in recs if r[1:2] != (BEGIN,)]
+                    seen_by.append((recs if ordered else sorted(recs), shell.stdout, shell.status, timed))
                     original_timed_out = timed
-                if seen_by[0] == seen_by[1]:
+                if seen_by[0] == seen_by[1] and not seen_by[0][3]:
                     break
             else:
                 drift = True

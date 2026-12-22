@@ -57,6 +57,8 @@ import subprocess
 import sys
 import tempfile
 
+import tree_sitter
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MARKER = "zzpwn"
 BEGIN = "execdiff-begin"  # a stub every replay runs first
@@ -318,6 +320,18 @@ def _judged_word(grant, node, src):
     return retval
 
 
+def _has_pipeline(grant, command):
+    """Whether the parse has a pipeline node: `||` and a quoted `|` are not
+    one (#667 review)."""
+    stack = [tree_sitter.Parser(grant._LANG).parse(command.encode()).root_node]
+    while stack:
+        n = stack.pop()
+        if n.type == "pipeline":
+            return True
+        stack.extend(n.children)
+    return False
+
+
 class _Tilde(str):
     """A judged word with an unquoted leading `~`: the program gets it with
     the tilde prefix expanded, against the replay shell's HOME."""
@@ -408,7 +422,7 @@ def judge(grant, seen, shell, command, pol, baseline=False):
             # where every program ran (#667 review).
             # In order, unless a pipeline runs members concurrently; and with
             # the exit status. A side that did not complete is a difference.
-            ordered = "|" not in rebuilt
+            ordered = not _has_pipeline(grant, rebuilt)
             for _try in range(2):
                 seen_by = []
                 for text in (command, rebuilt):

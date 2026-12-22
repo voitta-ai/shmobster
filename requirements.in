@@ -11,11 +11,11 @@
 # published a release -- a red build caused by someone else's upload. Editing
 # this file without recompiling is self-revealing instead: the package does not
 # get installed, and selfcheck says so.
-slack-bolt>=1.31.0
-litellm>=1.113.3
+slack-bolt>=1.31.2
+litellm>=1.114.2
 tree-sitter>=0.27.0
 tree-sitter-bash>=0.21
-pyyaml>=6.0.4
+pyyaml>=6.0.5
 
 # Transitive, and named here anyway (#152). aiohttp arrives through litellm and
 # slack-sdk, so nothing in this repo chose its version -- and the 3.14 line is

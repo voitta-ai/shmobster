@@ -912,10 +912,10 @@ def complete(messages, tools=None):
             if _refused(exc):           # as before #605: the default is unchanged
                 spend.release(held)
             raise
-        # The escaping error is tied to a dial only when the request made one
-        # (#671 review): after fallbacks, litellm may re-raise an earlier
-        # rung's error. A direct retry notes its own outcome.
-        spend.refused_only(_refused(exc) and not getattr(exc, "_shmobster_retried", False))
+        # The escaping error is never tied to a dial (#671 review): after
+        # fallbacks litellm re-raises the first rung's error, and a rung can
+        # fail before it dials. Each dial's refusal was already noted by the
+        # failure callback, codex_llm or the direct retry.
         spend.after_call(held, answered=False)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may

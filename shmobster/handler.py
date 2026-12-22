@@ -7,6 +7,7 @@ import datetime
 import json
 import logging
 import re
+import threading
 import time
 
 from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
@@ -253,11 +254,20 @@ _FRESH_THREAD = (
     "## This thread is long\n"
     "This thread has {n} messages. In a long thread you are shown only part of "
     "it, so you would stop seeing what was said most recently. After your answer, "
-    "suggest continuing in a fresh thread, once, in a sentence or two, and give a "
-    "short summary (at most 8 lines: the goal, what is decided, what is open) "
-    "that the person can paste as the first message of the new thread. Do this "
-    "in this answer only; do not repeat it later in the thread."
+    "suggest continuing in a fresh thread, once, in a sentence or two that begin "
+    "with the words \"{lead}\", and give a short summary (at most 8 lines: the "
+    "goal, what is decided, what is open) that the person can paste as the first "
+    "message of the new thread. Do this in this answer only; do not repeat it "
+    "later in the thread."
 )
+# How an answer is known to carry the suggestion: it is recorded as made only
+# when the reply has these words and the ingest posted it (#669 review).
+_FRESH_LEAD = "This thread is getting long"
+# (channel, thread_ts) -> whether this turn's answer carried the suggestion,
+# until the ingest says the reply was posted. In memory: a restart in between
+# loses only the record, and the next turn asks again.
+_FRESH_PENDING = {}
+_FRESH_LOCK = threading.Lock()
 
 
 def _fresh_thread_after(policy):
@@ -274,13 +284,19 @@ def _fresh_thread_block(policy, channel, thread_ts, thread_len):
     if limit and channel and thread_ts and isinstance(thread_len, int) and thread_len >= limit:
         done = state.get(_FRESH_KEY) or {}
         if f"{channel}:{thread_ts}" not in done:
-            retval = _FRESH_THREAD.format(n=thread_len)
+            retval = _FRESH_THREAD.format(n=thread_len, lead=_FRESH_LEAD)
     return retval
 
 
-def _fresh_thread_suggested(channel, thread_ts):
-    """Record that this thread got its suggestion, so it is made once. Kept
-    across restarts; entries older than `_FRESH_KEEP` are pruned on write."""
+def fresh_thread_posted(channel, thread_ts):
+    """Called by an ingest that passes `thread_len`, once a turn's reply in
+    this thread was posted. When that reply carried the fresh-thread
+    suggestion, it is recorded so it is made once (#606). Kept across
+    restarts; entries older than `_FRESH_KEEP` are pruned on write."""
+    with _FRESH_LOCK:
+        carried = _FRESH_PENDING.pop((channel, thread_ts), False)
+    if not carried:
+        return
     now = time.time()
 
     def mark(done):
@@ -543,8 +559,12 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
             retval = ""
             return retval
         retval = _finalize(answer, steps, capped)
-        if _fresh and not capped and (answer or "").strip():
-            _fresh_thread_suggested(channel, thread_ts)
+        if _fresh:
+            # Set every turn that asked, so a reply that dropped the suggestion
+            # does not inherit an earlier, unposted one's record.
+            with _FRESH_LOCK:
+                _FRESH_PENDING[(channel, thread_ts)] = (
+                    not capped and _FRESH_LEAD.lower() in (answer or "").lower())
         if _usage:
             retval += "\n\n" + _usage
         return retval

@@ -185,25 +185,29 @@ def _count_call(channel, limit):
     return retval
 
 
-def _count_more(token, n):
-    """Add `n` calls past the one `token` took, cap or not: dials that already
-    went out (a Router retry of the subscription rung) are counted the way a
-    call costing more than its reserve is settled past the dollar cap."""
-    if token is None or n <= 0:
-        return False
-    channel, day = token
+def _charge_call(channel):
+    """Count one more subscription call for `channel` today, cap or not: a
+    repeat dial (a Router retry of the subscription rung) that is about to go
+    out, counted the way a call costing more than its reserve settles past the
+    dollar cap. Returns the token of the count written -- today's, which may
+    be a later day than the request's reservation -- or None if it was not
+    (#671 review)."""
+    got = {}
 
     def add(totals):
         totals = dict(totals or {})
-        if ((totals.get(channel) or {}).get("date")) == day:
-            used = int(_mine(totals, channel, "calls", day))
-            totals[channel] = {"date": day, "calls": used + n}
+        day = _today()
+        used = int(_mine(totals, channel, "calls", day))
+        totals[channel] = {"date": day, "calls": used + 1}
+        got["day"] = day
         return totals
 
     _, ok = state.update(_CALLS_KEY, add, {})
-    if not ok:
-        logging.warning("spend: could not count %d more subscription call(s) in %s (state lock)", n, channel)
-    return bool(ok)
+    if not (ok and got.get("day")):
+        logging.warning("spend: could not count a repeat subscription call in %s (state lock)", channel)
+        return None
+    retval = (channel, got["day"])
+    return retval
 
 
 def _uncount_call(token, n=1):
@@ -309,15 +313,16 @@ def attempt(subscription_rung):
     A subscription dial after the request's first (a Router retry) is counted
     in the state file now, before it goes out, so a restart in between cannot
     lose it (#671 review); the first is the call before_call() reserved."""
-    rec = {"sub": bool(subscription_rung), "ran": True, "charged": False}
+    rec = {"sub": bool(subscription_rung), "ran": True, "charge": None}
     log = getattr(_local, "attempts", None)
     if log is not None:
         hold = getattr(_local, "hold", None)
         if rec["sub"] and hold is not None and hold.metered:
-            if any(a["sub"] for a in log):
-                rec["charged"] = _count_more(hold.call, 1)
-            else:
-                rec["charged"] = hold.call is not None   # the reserved call
+            # The first is the reserved call; a repeat is counted now, on the
+            # day it is sent. `charge` is the count written, so a refund goes
+            # back to that day and an unwritten one is never refunded.
+            rec["charge"] = (_charge_call(hold.channel) if any(a["sub"] for a in log)
+                             else hold.call)
         log.append(rec)
     return rec
 
@@ -395,8 +400,9 @@ def after_call(hold, cost=None, answered=True):
     # review). The reservation goes back when no subscription dial was made.
     if not any(a["sub"] for a in log):
         _uncount_call(hold.call)
-    else:
-        _uncount_call(hold.call, sum(1 for a in log if a["sub"] and a["charged"] and not a["ran"]))
+    for a in log:
+        if a["sub"] and not a["ran"]:
+            _uncount_call(a["charge"])
 
 
 # ------------------------------------------------------------------ the notice

@@ -6037,12 +6037,12 @@ llm._complete = _complete605
 # a repeat codex dial whose count could not be written is not refunded when it is refused
 def _uncharged605(router, rungs, kwargs, chain_len=None):
     _spend605.attempt(True)             # first dial: the reserved call, timed out
-    real = _spend605._count_more
-    _spend605._count_more = lambda token, n: False      # the state write fails
+    real = _spend605._charge_call
+    _spend605._charge_call = lambda channel: None       # the state write fails
     try:
         _spend605.attempt(True)["ran"] = False          # the retry: 4xx
     finally:
-        _spend605._count_more = real
+        _spend605._charge_call = real
     raise _Br605()
 
 
@@ -6053,6 +6053,23 @@ try:
 except _Br605:
     pass
 assert _rec605("C605I")["calls"] == 1, _rec605("C605I")
+llm._complete = _complete605
+# a repeat codex dial sent after midnight is counted on the new day
+def _midnight605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # before midnight: the reserved call
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-01"
+    try:
+        _spend605.attempt(True)         # after midnight: the retry
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605K", 0.0, 0)
+llm._complete = _midnight605
+_call605("C605K", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605K"] == {"date": "2999-01-01", "calls": 1}, state.get("spend_calls")["C605K"]
 llm._complete = _complete605
 # a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
 def _pricedrefused605(router, rungs, kwargs, chain_len=None):

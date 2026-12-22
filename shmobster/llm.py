@@ -867,18 +867,31 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
+    # Only the rungs whose cap had room (#605): with the dollars spent, the
+    # subscription rungs; with the subscription calls spent, the rest.
+    if held is not None:
+        allowed = [r for r in rungs if held.allows(r[2].get("model"))]
+        if not allowed:
+            spend.release(held)
+            raise held.refusal()
+        rungs = allowed
     try:
         resp, vendor = _complete(router, rungs, kwargs)
     except BaseException as exc:
         if _refused(exc):
-            spend.after_call(held, 0.0)
+            spend.release(held)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
     # have failed over, so the vendor is read back off the response rather than
     # assumed to be the primary. A direct retry carries no Router id, so it is
     # credited to the rung it was sent to. An unpriced answer (None) keeps the
-    # reservation: unknown cost is never 0.
-    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    # reservation: unknown cost is never 0, except on a subscription rung in a
+    # channel that counts those by calls (#605).
+    vendor = vendor or _answering_vendor(resp)
+    model = next((r[2].get("model") for r in rungs if r[1] == vendor), None)
+    if model is None and len({spend.subscription(r[2].get("model")) for r in rungs}) == 1:
+        model = rungs[0][2].get("model")      # every rung it could have been is metered alike
+    spend.after_call(held, cost.note(resp, vendor), model)
     retval = resp.choices[0].message
     return retval
 

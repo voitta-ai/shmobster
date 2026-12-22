@@ -5881,4 +5881,92 @@ assert _seen607 and _seen607[-1] == _peers607.OFF, _seen607
 config.CHANNEL_POLICIES.clear(); config.CHANNEL_POLICIES.update(_saved607[0])
 config.DEFAULT_POLICY, llm.complete, _peers607._deliver = _saved607[1:]
 
+# --- #605: subscription rungs are capped by calls, not dollars ---
+from shmobster import spend as _spend605  # noqa: E402
+_saved605 = (state._PATH, dict(config.SPEND), llm._ensure, llm._complete)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.SPEND.clear(); config.SPEND.update({"model_call_reserve_usd": 0.25})
+_rungs605 = [("primary", "anth", {"model": "anthropic/x"}), ("fb0", "sub", {"model": "codex/y"})]
+_chain605 = list(_rungs605)
+_asked605 = []
+_answer605 = {"by": "sub"}
+
+
+class _Resp605:
+    def __init__(self, cost):
+        self._hidden_params = {"response_cost": cost}
+        self.usage = None
+        self.model = ""
+        self.choices = [type("C", (), {"message": _FakeMsg(content="ok")})()]
+
+
+def _complete605(router, rungs, kwargs):
+    _asked605.append([r[1] for r in rungs])
+    by = _answer605["by"] if _answer605["by"] in [r[1] for r in rungs] else rungs[0][1]
+    return (_Resp605(0.1 if by == "anth" else None), by)
+
+
+llm._ensure = lambda: (None, list(_chain605))
+llm._complete = _complete605
+
+
+def _rec605(ch):
+    return (state.get("spend") or {}).get(ch) or {}
+
+
+def _call605(ch, pol, by):
+    _answer605["by"] = by
+    _spend605.begin(ch, pol)
+    try:
+        llm.complete([{"role": "user", "content": "hi"}])
+    finally:
+        _spend605.end()
+
+
+_pol605 = {"max_usd_per_day": 1, "max_subscription_calls_per_day": 2}
+# the subscription rung takes a call and no dollars; a priced rung takes dollars and no call
+_call605("C605", _pol605, "sub")
+assert _rec605("C605")["usd"] == 0 and _rec605("C605")["calls"] == 1, _rec605("C605")
+_call605("C605", _pol605, "anth")
+assert _rec605("C605")["usd"] == 0.1 and _rec605("C605")["calls"] == 1, _rec605("C605")
+_call605("C605", _pol605, "sub")
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+# calls spent: only priced rungs are asked
+_asked605.clear()
+_call605("C605", _pol605, "sub")
+assert _asked605 == [["anth"]] and _rec605("C605")["usd"] == 0.2, (_asked605, _rec605("C605"))
+# both spent: refused, naming both caps
+state.update("spend", lambda t: dict(t, C605=dict(t["C605"], usd=0.9)), {})
+try:
+    _call605("C605", _pol605, "anth")
+    raise AssertionError("both caps spent must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls == 2 and "subscription model calls" in _spend605.line(exc), _spend605.line(exc)
+    assert "$1.00" in _spend605.line(exc), _spend605.line(exc)
+# dollars spent, calls left: only the subscription rung is asked
+state.update("spend", lambda t: dict(t, C605B={"date": _spend605._today(), "usd": 0.9, "calls": 0}), {})
+_asked605.clear()
+_call605("C605B", _pol605, "anth")
+assert _asked605 == [["sub"]] and _rec605("C605B") == {"date": _spend605._today(), "usd": 0.9, "calls": 1}, (
+    _asked605, _rec605("C605B"))
+# ... and with no subscription rung in the chain, the refusal names the dollar cap
+_chain605[:] = [_rungs605[0]]
+try:
+    _call605("C605B", _pol605, "anth")
+    raise AssertionError("no rung with room must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls is None and "spending cap of $1.00" in _spend605.line(exc), _spend605.line(exc)
+assert _rec605("C605B")["calls"] == 1, "a refused call gives its reservation back"
+_chain605[:] = list(_rungs605)
+# without the key, nothing changes: the subscription rung counts its dollar reserve
+_call605("C605C", {"max_usd_per_day": 1}, "sub")
+assert _rec605("C605C").get("usd") == 0.25 and not _rec605("C605C").get("calls"), _rec605("C605C")
+# images keep the call count when they reserve and settle dollars
+_tok605 = _spend605.reserve("C605", 0.05, 5)
+_spend605.settle(_tok605, 0.01)
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+state._PATH = _saved605[0]
+config.SPEND.clear(); config.SPEND.update(_saved605[1])
+llm._ensure, llm._complete = _saved605[2:]
+
 print(f"selfcheck OK -- shmobster {_b}")

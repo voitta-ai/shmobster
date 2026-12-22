@@ -885,7 +885,7 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
-    spend.attempts_begin()
+    spend.attempts_begin(held)
     chain_len = len(rungs)
     # Only the rungs whose cap had room (#605): with the dollars spent, the
     # subscription rungs; with the subscription calls spent, the rest.

@@ -205,9 +205,9 @@ def _count_more(token, n):
         logging.warning("spend: could not count %d more subscription call(s) in %s (state lock)", n, channel)
 
 
-def _uncount_call(token):
-    """Give back a call _count_call() took, on the day it was taken."""
-    if token is None:
+def _uncount_call(token, n=1):
+    """Give back `n` calls counted under `token`, on the day they were taken."""
+    if token is None or n <= 0:
         return
     channel, day = token
 
@@ -215,7 +215,7 @@ def _uncount_call(token):
         totals = dict(totals or {})
         if ((totals.get(channel) or {}).get("date")) == day:
             used = int(_mine(totals, channel, "calls", day))
-            totals[channel] = {"date": day, "calls": max(0, used - 1)}
+            totals[channel] = {"date": day, "calls": max(0, used - n)}
         return totals
 
     _, ok = state.update(_CALLS_KEY, give, {})
@@ -293,19 +293,28 @@ def before_call():
 
 # ---------------------------------------------------------- what was dialled
 
-def attempts_begin():
+def attempts_begin(hold=None):
     """Start this thread's log of the rungs one model request dials (#671
     review). Settlement reads it, not the rung order: a rung the Router skipped
     in cooldown was never sent, and one that answered 4xx carried nothing out."""
     _local.attempts = []
+    _local.hold = hold
 
 
 def attempt(subscription_rung):
     """Note one dial, as it is sent. Returns its record; `ran` stays True (it
-    may have been carried out) unless the caller learns it was refused."""
+    may have been carried out) unless the caller learns it was refused.
+
+    A subscription dial after the request's first (a Router retry) is counted
+    in the state file now, before it goes out, so a restart in between cannot
+    lose it (#671 review); the first is the call before_call() reserved."""
     rec = {"sub": bool(subscription_rung), "ran": True}
     log = getattr(_local, "attempts", None)
     if log is not None:
+        hold = getattr(_local, "hold", None)
+        if (rec["sub"] and hold is not None and hold.metered
+                and any(a["sub"] for a in log)):
+            _count_more(hold.call, 1)
         log.append(rec)
     return rec
 
@@ -365,10 +374,11 @@ def after_call(hold, cost=None, answered=True):
         settle(hold.usd, cost)
     else:
         settle(hold.usd, None if priced_ran else 0.0)
-    if not sub_ran:
-        _uncount_call(hold.call)
-    else:
-        _count_more(hold.call, sub_ran - 1)     # each subscription dial that may have run is a call
+    # Each subscription dial is already a counted call (the first is the
+    # reservation, the rest were counted as they were sent); give back the
+    # ones refused, and the reservation when none was dialled.
+    sub_dials = sum(1 for a in log if a["sub"])
+    _uncount_call(hold.call, (sub_dials - sub_ran) if sub_dials else 1)
 
 
 # ------------------------------------------------------------------ the notice

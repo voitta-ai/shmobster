@@ -124,11 +124,13 @@ def reserve(channel, usd, limit):
         mine = _mine(totals, channel)
         if mine["usd"] + usd <= limit:
             totals[channel] = dict(mine, usd=round(mine["usd"] + usd, 6))
-            got["ok"] = True
+            got["day"] = mine["date"]
         return totals
 
     _, ok = state.update(_STATE_KEY, take, {})
-    retval = (channel, _today(), usd) if ok and got.get("ok") else None
+    # The day the locked update wrote, not a second read: across midnight the
+    # two differ, and the token would settle against the wrong day (#671 review).
+    retval = (channel, got["day"], usd) if ok and got.get("day") else None
     return retval
 
 
@@ -169,11 +171,11 @@ def _count_call(channel, limit):
         mine = _mine(totals, channel)
         if mine["calls"] < limit:
             totals[channel] = dict(mine, calls=mine["calls"] + 1)
-            got["ok"] = True
+            got["day"] = mine["date"]
         return totals
 
     _, ok = state.update(_STATE_KEY, take, {})
-    retval = (channel, _today()) if ok and got.get("ok") else None
+    retval = (channel, got["day"]) if ok and got.get("day") else None
     return retval
 
 
@@ -263,41 +265,71 @@ def before_call():
     return retval
 
 
+# ---------------------------------------------------------- what was dialled
+
+def attempts_begin():
+    """Start this thread's log of the rungs one model request dials (#671
+    review). Settlement reads it, not the rung order: a rung the Router skipped
+    in cooldown was never sent, and one that answered 4xx carried nothing out."""
+    _local.attempts = []
+
+
+def attempt(subscription_rung):
+    """Note one dial, as it is sent. Returns its record; `ran` stays True (it
+    may have been carried out) unless the caller learns it was refused."""
+    rec = {"sub": bool(subscription_rung), "ran": True}
+    log = getattr(_local, "attempts", None)
+    if log is not None:
+        log.append(rec)
+    return rec
+
+
+def attempts():
+    retval = list(getattr(_local, "attempts", None) or [])
+    return retval
+
+
+def refused_last(refused):
+    """Mark the latest dial refused (a 4xx: nothing carried out), when that is
+    known from its own error."""
+    log = getattr(_local, "attempts", None)
+    if log and refused:
+        log[-1]["ran"] = False
+
+
 def release(hold):
-    """Give back everything `hold` reserved: the call was refused, or never
-    sent."""
+    """Give back everything `hold` reserved: the call was never sent."""
     if hold is None:
         return
     settle(hold.usd, 0.0)
     _uncount_call(hold.call)
 
 
-def after_call(hold, cost, model=None, before=()):
-    """Settle `hold` for a call answered by the rung serving `model` at `cost`
-    (None: unpriced). `before` are the models of the rungs asked first, which
-    failed and may still have carried the request out.
+def after_call(hold, cost=None, answered=True):
+    """Settle `hold` from this request's attempt log. `answered`: the last dial
+    answered at `cost` (None: unpriced); else the whole request failed.
 
-    With a call cap, a subscription answer keeps the call and frees the
-    dollars, and any other answer keeps the dollars and frees the call --
-    unless a rung of the other kind was asked first, when that kind's hold is
-    kept too (#671 review). An answer from a rung that cannot be told
-    (`model` None) keeps both."""
+    Without a call cap, as before: an answer settles to its cost (a failed
+    request is the caller's, which releases on a refusal as it always did).
+    With one, each kind keeps its hold when a dial of that kind may have run:
+    a subscription dial keeps the call, a priced one the dollars -- at the
+    answer's cost when a priced rung answered, else at the reserve."""
     if hold is None:
         return
+    log = attempts()
+    last_sub = bool(log) and log[-1]["sub"]
     if not hold.metered:
+        if answered:
+            settle(hold.usd, cost)
+        return
+    sub_ran = any(a["sub"] and a["ran"] for a in log)
+    priced_ran = any(not a["sub"] and a["ran"] for a in log)
+    if answered and not last_sub:
         settle(hold.usd, cost)
-        return
-    if model is None:
-        settle(hold.usd, cost)      # which rung answered is unknown: keep the call too
-        return
-    tried_sub = any(subscription(m) for m in before)
-    tried_priced = any(not subscription(m) for m in before)
-    if subscription(model):
-        settle(hold.usd, None if tried_priced else 0.0)
     else:
-        settle(hold.usd, cost)
-        if not tried_sub:
-            _uncount_call(hold.call)
+        settle(hold.usd, None if priced_ran else 0.0)
+    if not sub_ran:
+        _uncount_call(hold.call)
 
 
 # ------------------------------------------------------------------ the notice

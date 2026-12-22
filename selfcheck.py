@@ -5903,6 +5903,10 @@ class _Resp605:
 def _complete605(router, rungs, kwargs, chain_len=None):
     _asked605.append([r[1] for r in rungs])
     by = _answer605["by"] if _answer605["by"] in [r[1] for r in rungs] else rungs[0][1]
+    for r in rungs:                     # each rung up to the one that answers is dialled
+        _spend605.attempt(_spend605.subscription(r[2]["model"]))
+        if r[1] == by:
+            break
     return (_Resp605(0.1 if by == "anth" else None), by)
 
 
@@ -5969,6 +5973,53 @@ assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.1, "calls": 0},
 _call605("C605D", _pol605, "sub")
 assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.35, "calls": 1}, _rec605("C605D")
 _chain605[:] = list(_rungs605)
+# a subscription rung the Router skipped (no dial) or that refused (4xx) does not keep its call
+def _skip605(router, rungs, kwargs, chain_len=None):
+    if _answer605.get("sub_refused"):
+        _spend605.attempt(True)
+        _spend605.refused_last(True)
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+state.update("spend", lambda t: dict(t, C605E={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+llm._complete = _skip605
+_call605("C605E", _pol605, "anth")
+_answer605["sub_refused"] = True
+_call605("C605E", _pol605, "anth")
+_answer605.pop("sub_refused")
+assert _rec605("C605E") == {"date": _spend605._today(), "usd": 0.2, "calls": 0}, _rec605("C605E")
+
+
+# a failed request whose retry may have run keeps its hold, though the error raised is the first 429
+class _Rl605(Exception):
+    status_code = 429
+
+
+def _retried605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)
+    _spend605.refused_last(True)        # the primary's own 429
+    _spend605.attempt(False)            # the direct retry, timed out: may have run
+    e = _Rl605()
+    e._shmobster_retried = True
+    raise e
+
+
+state.update("spend", lambda t: dict(t, C605F={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_chain605[:] = [_rungs605[1]]
+llm._complete = _retried605
+try:
+    _call605("C605F", _pol605, "anth")
+except _Rl605:
+    pass
+assert _rec605("C605F")["usd"] == 0.25, _rec605("C605F")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# the pre-call hook notes priced dials, and leaves the codex rung to note its own
+_spend605.attempts_begin()
+llm._BudgetWatch().log_pre_api_call("x", [], {"litellm_params": {"metadata": {"deployment": "anthropic/x"}}})
+llm._BudgetWatch().log_pre_api_call("y", [], {"litellm_params": {"metadata": {"deployment": "codex/y"}}})
+assert _spend605.attempts() == [{"sub": False, "ran": True}], _spend605.attempts()
 # a request held to a prefix of the chain names its fallbacks, so it cannot reach the rest
 _fb605 = []
 

@@ -634,6 +634,17 @@ class _BudgetWatch(CustomLogger):
     def log_failure_event(self, kwargs, response_obj, start_time, end_time):
         _on_failure(kwargs)
 
+    def log_pre_api_call(self, model, messages, kwargs):
+        # Called in the requesting thread just before a priced rung is sent,
+        # and not for one the Router skips in cooldown (#671 review). The codex
+        # rung is a custom provider and notes its own dials (codex_llm).
+        try:
+            md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
+            if not spend.subscription(md.get("deployment") or model):
+                spend.attempt(False)
+        except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
+            logging.exception("spend: could not note a dial")
+
     async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         _on_failure(kwargs)
 
@@ -802,6 +813,7 @@ def _retry_primary(exc, rung, kwargs):
     being honoured, and would refuse it without dialling. The failure callback
     still sees a failed retry -- `metadata.deployment` is what it identifies the
     rung by -- so a budget or dead-rung error here parks as it would anywhere."""
+    spend.refused_last(_refused(exc))   # the primary's own error (#671 review)
     delay = retry_delay(exc)
     _rung_id, vendor, params = rung
     if delay is None:
@@ -824,6 +836,12 @@ def _retry_primary(exc, rung, kwargs):
     try:
         resp = litellm.completion(**params, **kwargs, metadata={"deployment": params.get("model")})
     except Exception as again:  # noqa: BLE001 -- the chain is still there to try
+        spend.refused_last(_refused(again))
+        # The caller may re-raise the first error; it must not stand for this one.
+        try:
+            exc._shmobster_retried = True
+        except Exception:  # noqa: BLE001
+            pass
         logging.warning("waterfall: %s failed again after the wait (%s %s); failing over",
                         vendor, type(again).__name__,
                         getattr(again, "status_code", None) or "no status")
@@ -867,6 +885,7 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
+    spend.attempts_begin()
     chain_len = len(rungs)
     # Only the rungs whose cap had room (#605): with the dollars spent, the
     # subscription rungs; with the subscription calls spent, the rest.
@@ -879,11 +898,15 @@ def complete(messages, tools=None):
     try:
         resp, vendor = _complete(router, rungs, kwargs, chain_len)
     except BaseException as exc:
-        # Released only when the one rung asked refused: with more, an earlier
-        # one may have timed out after carrying the request out, and only the
-        # last error reaches here (#671 review).
-        if _refused(exc) and len(rungs) == 1:
-            spend.release(held)
+        # The error is the last dial's, unless the direct retry noted its own
+        # (#671 review); earlier dials keep their holds unless they said
+        # otherwise.
+        if held is not None and not held.metered:
+            if _refused(exc):           # as before #605: the default is unchanged
+                spend.release(held)
+            raise
+        spend.refused_last(_refused(exc) and not getattr(exc, "_shmobster_retried", False))
+        spend.after_call(held, answered=False)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
     # have failed over, so the vendor is read back off the response rather than
@@ -891,20 +914,9 @@ def complete(messages, tools=None):
     # credited to the rung it was sent to. An unpriced answer (None) keeps the
     # reservation: unknown cost is never 0, except on a subscription rung in a
     # channel that counts those by calls (#605).
-    #
-    # Which rung answered is read against `rungs`, the ids of the Router that
-    # dispatched this request, not the global map a rebuild replaces while it
-    # is in flight (#671 review). Every rung before it in the order was asked
-    # and may have carried the request out, so its cap keeps what it held.
-    if vendor is None:
-        dep = str(((getattr(resp, "_hidden_params", None) or {}).get("model_id")) or "")
-        vendor = next((r[1] for r in rungs if r[0] == dep), None)
-    at = next((i for i, r in enumerate(rungs) if r[1] == vendor), None) if vendor else None
-    if at is None and len({spend.subscription(r[2].get("model")) for r in rungs}) == 1:
-        at = 0      # every rung it could have been is metered alike
-    model = rungs[at][2].get("model") if at is not None else None
-    before = [r[2].get("model") for r in rungs[:at]] if at is not None else []
-    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)), model, before)
+    # Which kind answered, and which kinds may have run, come from the dials
+    # this request made (spend.attempts), not from the rung order (#671 review).
+    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
     retval = resp.choices[0].message
     return retval
 

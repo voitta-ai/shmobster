@@ -350,7 +350,15 @@ class CodexLLM(CustomLLM):
         secs = timeout if isinstance(timeout, (int, float)) else _DEFAULT_TIMEOUT
         # Noted as it is sent, in the requesting thread, for the channel's
         # subscription call count (#605); a refusal is marked below.
-        dial = spend.attempt(True)
+        try:
+            dial = spend.attempt(True)
+        except spend.CallsFull:
+            # Not sent. A 400 lets the Router fall through to a priced rung
+            # without cooling this one for other channels, and names nothing
+            # the budget or dead-rung rules act on (#671 review).
+            raise litellm.BadRequestError(
+                message="codex: not sent, this channel has no subscription calls left today",
+                model=model, llm_provider=PROVIDER)
         try:
             resp = httpx.post(_ENDPOINT, json=body,
                               headers=_headers(token, account_id), timeout=secs)

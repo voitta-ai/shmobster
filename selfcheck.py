@@ -6022,27 +6022,34 @@ except _Br605:
 assert _rec605("C605H") == {"date": _spend605._today(), "usd": 0.25, "calls": 1}, _rec605("C605H")
 _chain605[:] = list(_rungs605)
 llm._complete = _complete605
-# a subscription rung dialled twice (a Router retry after a timeout) counts two calls
+# each subscription dial holds a call before it is sent; one past the cap is not sent
 def _twice605(router, rungs, kwargs, chain_len=None):
-    _spend605.attempt(True)
-    _spend605.attempt(True)
+    sent = 0
+    for _ in range(3):                  # a retry, then another codex rung
+        try:
+            _spend605.attempt(True)
+        except _spend605.CallsFull:
+            continue
+        sent += 1
+    _sent605.append(sent)
     return (_Resp605(None), "sub")
 
 
-_set605("C605G", 0.0, 1)
+_sent605 = []
+_set605("C605G", 0.0, 0)
 llm._complete = _twice605
 _call605("C605G", _pol605, "sub")
-assert _rec605("C605G")["calls"] == 3 and _rec605("C605G")["usd"] == 0, _rec605("C605G")
+assert _sent605 == [2] and _rec605("C605G")["calls"] == 2, (_sent605, _rec605("C605G"))
 llm._complete = _complete605
 # a repeat codex dial whose count could not be written is not refunded when it is refused
 def _uncharged605(router, rungs, kwargs, chain_len=None):
     _spend605.attempt(True)             # first dial: the reserved call, timed out
-    real = _spend605._charge_call
-    _spend605._charge_call = lambda channel: None       # the state write fails
+    real = _spend605._gate_call
+    _spend605._gate_call = lambda channel, limit: None  # the state write fails
     try:
         _spend605.attempt(True)["ran"] = False          # the retry: 4xx
     finally:
-        _spend605._charge_call = real
+        _spend605._gate_call = real
     raise _Br605()
 
 
@@ -6144,12 +6151,10 @@ class _Rl605(Exception):
 
 
 def _retried605(router, rungs, kwargs, chain_len=None):
-    _spend605.attempt(False)
-    _spend605.refused_last(True)        # the primary's own 429
-    _spend605.attempt(False)            # the direct retry, timed out: may have run
-    e = _Rl605()
-    e._shmobster_retried = True
-    raise e
+    _spend605.attempt(False, "p1")
+    llm._BudgetWatch().log_failure_event({"exception": _Rl605(), "litellm_call_id": "p1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(False, "p2")      # the direct retry, timed out: may have run
+    raise _Rl605()                      # the first 429 escapes
 
 
 _set605("C605F", 0.0, 0)
@@ -6191,6 +6196,60 @@ _spend605.settle(_tok605, 0.01)
 assert _rec605("C605")["calls"] == 2, _rec605("C605")
 state._PATH = _saved605[0]
 config.SPEND.clear(); config.SPEND.update(_saved605[1])
+# the real hooks, through a real Router: a priced rung's 400 (matched to its dial by
+# litellm_call_id) gives the dollars back; codex timing out twice, retried by the Router,
+# holds a call for each dial
+import http.server as _hs605
+import threading as _th605
+import httpx as _httpx605
+from shmobster import codex_llm as _codex605
+
+
+class _Stub605(_hs605.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}).encode()
+        self.send_response(400)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+_srv605 = _hs605.HTTPServer(("127.0.0.1", 0), _Stub605)
+_th605.Thread(target=_srv605.serve_forever, daemon=True).start()
+_codex_saved605 = (_codex605._auth, _codex605.httpx.post)
+_codex_dials605 = []
+
+
+def _codex_post605(*a, **k):
+    _codex_dials605.append(1)
+    raise _httpx605.ReadTimeout("stub")
+
+
+_codex605._auth = lambda model: ("t", "a")
+_codex605.httpx.post = _codex_post605
+llm._watch()
+_codex605.register()
+_real_rungs605 = [("primary", "anth", {"model": "anthropic/claude-sonnet-4-5", "api_key": "k",
+                                       "api_base": f"http://127.0.0.1:{_srv605.server_port}"}),
+                  ("fb0", "sub", {"model": "codex/y"})]
+_router605 = litellm.Router(model_list=[{"model_name": r[0], "litellm_params": dict(r[2])} for r in _real_rungs605],
+                            fallbacks=[], num_retries=1, cooldown_time=60, allowed_fails=0)
+llm._ensure = lambda: (_router605, list(_real_rungs605))
+llm._complete = _saved605[3]
+_set605("C605R", 0.0, 0)
+try:
+    _call605("C605R", _pol605, "anth")
+except Exception:  # noqa: BLE001 -- the request fails; what it held is the point
+    pass
+_codex605._auth, _codex605.httpx.post = _codex_saved605
+_srv605.shutdown()
+assert len(_codex_dials605) == 2, _codex_dials605
+assert _rec605("C605R") == {"date": _spend605._today(), "usd": 0.0, "calls": 2}, _rec605("C605R")
 llm._ensure, llm._complete = _saved605[2:]
 
 print(f"selfcheck OK -- shmobster {_b}")

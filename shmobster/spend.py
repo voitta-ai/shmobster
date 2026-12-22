@@ -185,26 +185,34 @@ def _count_call(channel, limit):
     return retval
 
 
-def _charge_call(channel):
-    """Count one more subscription call for `channel` today, cap or not: a
-    repeat dial (a Router retry of the subscription rung) that is about to go
-    out, counted the way a call costing more than its reserve settles past the
-    dollar cap. Returns the token of the count written -- today's, which may
-    be a later day than the request's reservation -- or None if it was not
-    (#671 review)."""
+class CallsFull(Exception):
+    """No subscription call left today for a dial that has not been sent."""
+
+
+def _gate_call(channel, limit):
+    """Take one of today's subscription calls for a dial about to go out: a
+    repeat or second subscription dial in one request, or a first dial whose
+    reservation is from a day that has ended (#671 review). Returns the token
+    of the count written; raises CallsFull when today's are used; returns None
+    when the state file could not be written, so the dial goes out uncounted
+    rather than a lock hiccup failing the turn."""
     got = {}
 
-    def add(totals):
+    def take(totals):
         totals = dict(totals or {})
         day = _today()
         used = int(_mine(totals, channel, "calls", day))
-        totals[channel] = {"date": day, "calls": used + 1}
-        got["day"] = day
+        got["full"] = used >= limit
+        if not got["full"]:
+            totals[channel] = {"date": day, "calls": used + 1}
+            got["day"] = day
         return totals
 
-    _, ok = state.update(_CALLS_KEY, add, {})
+    _, ok = state.update(_CALLS_KEY, take, {})
+    if ok and got.get("full"):
+        raise CallsFull(channel)
     if not (ok and got.get("day")):
-        logging.warning("spend: could not count a repeat subscription call in %s (state lock)", channel)
+        logging.warning("spend: could not count a subscription call in %s (state lock)", channel)
         return None
     retval = (channel, got["day"])
     return retval
@@ -306,13 +314,22 @@ def attempts_begin(hold=None):
     _local.hold = hold
 
 
+def attempts_end():
+    """Drop this thread's dial log and hold once the request is settled, so
+    nothing outside a request is counted against it."""
+    _local.attempts = None
+    _local.hold = None
+
+
 def attempt(subscription_rung, call_id=None):
     """Note one dial, as it is sent. Returns its record; `ran` stays True (it
     may have been carried out) unless the caller learns it was refused.
 
-    A subscription dial after the request's first (a Router retry) is counted
-    in the state file now, before it goes out, so a restart in between cannot
-    lose it (#671 review); the first is the call before_call() reserved."""
+    In a channel that counts subscription calls, every subscription dial holds
+    one of today's calls before it goes out: the first uses the call
+    before_call() reserved, and any other takes a fresh one under the cap
+    (#671 review). Raises CallsFull, and notes nothing, when there is none:
+    the caller must not send it."""
     rec = {"sub": bool(subscription_rung), "ran": True, "charge": None, "id": call_id}
     log = getattr(_local, "attempts", None)
     if log is not None:
@@ -321,11 +338,9 @@ def attempt(subscription_rung, call_id=None):
             # The first is the reserved call; a repeat is counted now, on the
             # day it is sent. `charge` is the count written, so a refund goes
             # back to that day and an unwritten one is never refunded.
-            # A reservation from a day that has ended no longer counts against
-            # today, so that dial is counted on today too (#671 review).
             first = not any(a["sub"] for a in log)
             fresh = hold.call is not None and hold.call[1] == _today()
-            rec["charge"] = hold.call if first and fresh else _charge_call(hold.channel)
+            rec["charge"] = hold.call if first and fresh else _gate_call(hold.channel, hold.calls)
         log.append(rec)
     return rec
 
@@ -333,15 +348,6 @@ def attempt(subscription_rung, call_id=None):
 def attempts():
     retval = list(getattr(_local, "attempts", None) or [])
     return retval
-
-
-def refused_last(refused):
-    """Mark the latest dial refused (a 4xx: nothing carried out), when that is
-    known from its own error. Never a subscription dial: the codex rung notes
-    its own outcome, and an error from elsewhere must not overwrite it."""
-    log = getattr(_local, "attempts", None)
-    if log and refused and not log[-1]["sub"]:
-        log[-1]["ran"] = False
 
 
 def refused_priced(refused, call_id):

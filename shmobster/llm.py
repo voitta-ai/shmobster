@@ -823,7 +823,6 @@ def _retry_primary(exc, rung, kwargs):
     being honoured, and would refuse it without dialling. The failure callback
     still sees a failed retry -- `metadata.deployment` is what it identifies the
     rung by -- so a budget or dead-rung error here parks as it would anywhere."""
-    spend.refused_last(_refused(exc))   # the primary's own error (#671 review)
     delay = retry_delay(exc)
     _rung_id, vendor, params = rung
     if delay is None:
@@ -846,12 +845,6 @@ def _retry_primary(exc, rung, kwargs):
     try:
         resp = litellm.completion(**params, **kwargs, metadata={"deployment": params.get("model")})
     except Exception as again:  # noqa: BLE001 -- the chain is still there to try
-        spend.refused_last(_refused(again))
-        # The caller may re-raise the first error; it must not stand for this one.
-        try:
-            exc._shmobster_retried = True
-        except Exception:  # noqa: BLE001
-            pass
         logging.warning("waterfall: %s failed again after the wait (%s %s); failing over",
                         vendor, type(again).__name__,
                         getattr(again, "status_code", None) or "no status")
@@ -903,6 +896,7 @@ def complete(messages, tools=None):
         allowed = [r for r in rungs if held.allows(r[2].get("model"))]
         if not allowed:
             spend.release(held)
+            spend.attempts_end()
             raise held.refusal()
         rungs = allowed
     try:
@@ -911,12 +905,16 @@ def complete(messages, tools=None):
         if held is not None and not held.metered:
             if _refused(exc):           # as before #605: the default is unchanged
                 spend.release(held)
+            spend.attempts_end()
             raise
         # The escaping error is never tied to a dial (#671 review): after
         # fallbacks litellm re-raises the first rung's error, and a rung can
         # fail before it dials. Each dial's refusal was already noted by the
         # failure callback, codex_llm or the direct retry.
-        spend.after_call(held, answered=False)
+        try:
+            spend.after_call(held, answered=False)
+        finally:
+            spend.attempts_end()
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
     # have failed over, so the vendor is read back off the response rather than
@@ -926,7 +924,10 @@ def complete(messages, tools=None):
     # channel that counts those by calls (#605).
     # Which kind answered, and which kinds may have run, come from the dials
     # this request made (spend.attempts), not from the rung order (#671 review).
-    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    try:
+        spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    finally:
+        spend.attempts_end()
     retval = resp.choices[0].message
     return retval
 

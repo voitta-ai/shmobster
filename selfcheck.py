@@ -5886,7 +5886,7 @@ from shmobster import spend as _spend605  # noqa: E402
 _saved605 = (state._PATH, dict(config.SPEND), llm._ensure, llm._complete)
 state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
 config.SPEND.clear(); config.SPEND.update({"model_call_reserve_usd": 0.25})
-_rungs605 = [("primary", "anth", {"model": "anthropic/x"}), ("fb0", "sub", {"model": "codex/y"})]
+_rungs605 = [("primary", "sub", {"model": "codex/y"}), ("fb0", "anth", {"model": "anthropic/x"})]
 _chain605 = list(_rungs605)
 _asked605 = []
 _answer605 = {"by": "sub"}
@@ -5900,7 +5900,7 @@ class _Resp605:
         self.choices = [type("C", (), {"message": _FakeMsg(content="ok")})()]
 
 
-def _complete605(router, rungs, kwargs):
+def _complete605(router, rungs, kwargs, chain_len=None):
     _asked605.append([r[1] for r in rungs])
     by = _answer605["by"] if _answer605["by"] in [r[1] for r in rungs] else rungs[0][1]
     return (_Resp605(0.1 if by == "anth" else None), by)
@@ -5924,13 +5924,12 @@ def _call605(ch, pol, by):
 
 
 _pol605 = {"max_usd_per_day": 1, "max_subscription_calls_per_day": 2}
-# the subscription rung takes a call and no dollars; a priced rung takes dollars and no call
+# the subscription rung takes a call and no dollars
 _call605("C605", _pol605, "sub")
 assert _rec605("C605")["usd"] == 0 and _rec605("C605")["calls"] == 1, _rec605("C605")
+# a priced answer after the subscription rung was asked keeps that call too: it may have run
 _call605("C605", _pol605, "anth")
-assert _rec605("C605")["usd"] == 0.1 and _rec605("C605")["calls"] == 1, _rec605("C605")
-_call605("C605", _pol605, "sub")
-assert _rec605("C605")["calls"] == 2, _rec605("C605")
+assert _rec605("C605")["usd"] == 0.1 and _rec605("C605")["calls"] == 2, _rec605("C605")
 # calls spent: only priced rungs are asked
 _asked605.clear()
 _call605("C605", _pol605, "sub")
@@ -5950,7 +5949,7 @@ _call605("C605B", _pol605, "anth")
 assert _asked605 == [["sub"]] and _rec605("C605B") == {"date": _spend605._today(), "usd": 0.9, "calls": 1}, (
     _asked605, _rec605("C605B"))
 # ... and with no subscription rung in the chain, the refusal names the dollar cap
-_chain605[:] = [_rungs605[0]]
+_chain605[:] = [_rungs605[1]]
 try:
     _call605("C605B", _pol605, "anth")
     raise AssertionError("no rung with room must refuse")
@@ -5961,6 +5960,30 @@ _chain605[:] = list(_rungs605)
 # without the key, nothing changes: the subscription rung counts its dollar reserve
 _call605("C605C", {"max_usd_per_day": 1}, "sub")
 assert _rec605("C605C").get("usd") == 0.25 and not _rec605("C605C").get("calls"), _rec605("C605C")
+# a priced answer with no subscription rung asked frees the call it held
+state.update("spend", lambda t: dict(t, C605D={"date": _spend605._today(), "usd": 0.0, "calls": 0}), {})
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+_call605("C605D", _pol605, "anth")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.1, "calls": 0}, _rec605("C605D")
+# ... and a subscription answer after a priced rung was asked keeps the dollars
+_call605("C605D", _pol605, "sub")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.35, "calls": 1}, _rec605("C605D")
+_chain605[:] = list(_rungs605)
+# a request held to a prefix of the chain names its fallbacks, so it cannot reach the rest
+_fb605 = []
+
+
+class _Router605:
+    def completion(self, model, **kw):
+        _fb605.append((model, kw.get("fallbacks", "router default")))
+        return "resp"
+
+
+_complete605_saved = llm._complete
+llm._complete = _saved605[3]
+llm._complete(_Router605(), [("primary", "a", {}), ("fb0", "b", {})], {}, chain_len=3)
+assert _fb605 == [("primary", [])], _fb605
+llm._complete = _complete605_saved
 # images keep the call count when they reserve and settle dollars
 _tok605 = _spend605.reserve("C605", 0.05, 5)
 _spend605.settle(_tok605, 0.01)

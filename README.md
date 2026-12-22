@@ -2202,7 +2202,9 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
   each call reserves in both caps that have room and goes only to the rungs
   whose cap had room: with the dollars spent, the subscription rung still
   answers; with the calls spent, only priced rungs do. The turn is refused
-  only when no rung has room, and the refusal names the cap. A model missing
+  only when no rung has room, and the refusal names the cap. When a rung of
+  the other kind was asked first and failed, its hold is kept too, since it
+  may have carried the request out. A model missing
   from LiteLLM's price list is not a subscription rung and still counts at
   its reserve. Without the key, nothing changes. It also works without
   `max_usd_per_day`, as a cap on subscription calls alone. The count resets

@@ -272,21 +272,32 @@ def release(hold):
     _uncount_call(hold.call)
 
 
-def after_call(hold, cost, model=None):
+def after_call(hold, cost, model=None, before=()):
     """Settle `hold` for a call answered by the rung serving `model` at `cost`
-    (None: unpriced). With a call cap, a subscription answer keeps the call and
-    frees the dollars; any other answer keeps the dollars and frees the call;
-    an answer from a rung that cannot be told (`model` None) keeps both."""
+    (None: unpriced). `before` are the models of the rungs asked first, which
+    failed and may still have carried the request out.
+
+    With a call cap, a subscription answer keeps the call and frees the
+    dollars, and any other answer keeps the dollars and frees the call --
+    unless a rung of the other kind was asked first, when that kind's hold is
+    kept too (#671 review). An answer from a rung that cannot be told
+    (`model` None) keeps both."""
     if hold is None:
         return
-    if hold.metered and model is None:
+    if not hold.metered:
+        settle(hold.usd, cost)
+        return
+    if model is None:
         settle(hold.usd, cost)      # which rung answered is unknown: keep the call too
         return
-    if hold.metered and subscription(model):
-        settle(hold.usd, 0.0)
+    tried_sub = any(subscription(m) for m in before)
+    tried_priced = any(not subscription(m) for m in before)
+    if subscription(model):
+        settle(hold.usd, None if tried_priced else 0.0)
     else:
         settle(hold.usd, cost)
-        _uncount_call(hold.call)
+        if not tried_sub:
+            _uncount_call(hold.call)
 
 
 # ------------------------------------------------------------------ the notice

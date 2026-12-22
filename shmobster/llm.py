@@ -867,6 +867,7 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
+    chain_len = len(rungs)
     # Only the rungs whose cap had room (#605): with the dollars spent, the
     # subscription rungs; with the subscription calls spent, the rest.
     if held is not None:
@@ -876,9 +877,12 @@ def complete(messages, tools=None):
             raise held.refusal()
         rungs = allowed
     try:
-        resp, vendor = _complete(router, rungs, kwargs)
+        resp, vendor = _complete(router, rungs, kwargs, chain_len)
     except BaseException as exc:
-        if _refused(exc):
+        # Released only when the one rung asked refused: with more, an earlier
+        # one may have timed out after carrying the request out, and only the
+        # last error reaches here (#671 review).
+        if _refused(exc) and len(rungs) == 1:
             spend.release(held)
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
@@ -887,11 +891,20 @@ def complete(messages, tools=None):
     # credited to the rung it was sent to. An unpriced answer (None) keeps the
     # reservation: unknown cost is never 0, except on a subscription rung in a
     # channel that counts those by calls (#605).
-    vendor = vendor or _answering_vendor(resp)
-    model = next((r[2].get("model") for r in rungs if r[1] == vendor), None)
-    if model is None and len({spend.subscription(r[2].get("model")) for r in rungs}) == 1:
-        model = rungs[0][2].get("model")      # every rung it could have been is metered alike
-    spend.after_call(held, cost.note(resp, vendor), model)
+    #
+    # Which rung answered is read against `rungs`, the ids of the Router that
+    # dispatched this request, not the global map a rebuild replaces while it
+    # is in flight (#671 review). Every rung before it in the order was asked
+    # and may have carried the request out, so its cap keeps what it held.
+    if vendor is None:
+        dep = str(((getattr(resp, "_hidden_params", None) or {}).get("model_id")) or "")
+        vendor = next((r[1] for r in rungs if r[0] == dep), None)
+    at = next((i for i, r in enumerate(rungs) if r[1] == vendor), None) if vendor else None
+    if at is None and len({spend.subscription(r[2].get("model")) for r in rungs}) == 1:
+        at = 0      # every rung it could have been is metered alike
+    model = rungs[at][2].get("model") if at is not None else None
+    before = [r[2].get("model") for r in rungs[:at]] if at is not None else []
+    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)), model, before)
     retval = resp.choices[0].message
     return retval
 
@@ -951,16 +964,19 @@ def _images_first(rungs):
     return retval
 
 
-def _complete(router, rungs, kwargs):
+def _complete(router, rungs, kwargs, chain_len=None):
     """(response, the rung it came from when that is known here, else None).
 
     `rungs` is the order for this request. The Router's own fallbacks follow
     the configured order, so a reordered request (#568) names its fallbacks
-    itself; litellm takes a per-call list in place of the Router's."""
+    itself; litellm takes a per-call list in place of the Router's. So does a
+    request held to fewer rungs than the Router has (`chain_len`, #605): a
+    prefix of the chain would otherwise fall over to the rungs it excluded."""
     # Only on Router calls: litellm.completion (the #351 direct retry) reads a
     # `fallbacks` kwarg as its own chain to run.
     first, rest = {}, {}
-    if [r[0] for r in rungs] != ["primary"] + [f"fb{i}" for i in range(len(rungs) - 1)]:
+    if ([r[0] for r in rungs] != ["primary"] + [f"fb{i}" for i in range(len(rungs) - 1)]
+            or (chain_len is not None and len(rungs) != chain_len)):
         first = {"fallbacks": []}
         rest = {"fallbacks": [{rungs[1][0]: [r[0] for r in rungs[2:]]}] if len(rungs) > 2 else []}
     try:

@@ -200,32 +200,39 @@ def _publish(src, root, parts, name):
 
 
 _ORIGIN = re.compile(r'^\[remote "origin"\]\s*$(.*?)(?=^\[|\Z)', re.MULTILINE | re.DOTALL)
-_GITHUB_URL = re.compile(r"^\s*url\s*=\s*\S*github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$",
-                         re.MULTILINE)
+# The host must be github.com itself, in URL or scp form (#675 review): a
+# suffix match took notgithub.com/<owner>/<name> for a GitHub repository.
+_GITHUB_URL = re.compile(
+    r"^\s*url\s*=\s*(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/|(?:[^@/:\s]+@)?github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$",
+    re.MULTILINE | re.IGNORECASE)
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-_SAFE_PATH = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
-
-
-def _real_dir(path):
-    """Whether `path` is a directory itself, not a link to one."""
+def _opendir(name, dir_fd):
+    """A descriptor for directory `name` under `dir_fd`, never through a link,
+    or None."""
     try:
-        retval = stat.S_ISDIR(os.lstat(path).st_mode)
+        retval = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
     except OSError:
-        retval = False
+        retval = None
     return retval
 
 
-def _origin(checkout):
-    """owner/name of a checkout's GitHub origin, read as text from its
-    .git/config -- no git is run on a tree the channel writes, and no link is
-    followed at .git or config (#675 review) -- or None."""
-    dot = os.path.join(checkout, ".git")
-    if not _real_dir(dot):
+def _origin(dir_fd, seen):
+    """owner/name of the GitHub origin of the checkout open at `dir_fd`, read
+    as text from its .git/config -- no git is run on a tree the channel
+    writes -- or None. `seen(rel)` says whether a path under it may be read."""
+    if not (seen(".git") and seen(".git/config")):
+        return None
+    gfd = _opendir(".git", dir_fd)
+    if gfd is None:
         return None
     try:
-        fd = os.open(os.path.join(dot, "config"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open("config", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gfd)
     except OSError:
+        os.close(gfd)
         return None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -235,6 +242,7 @@ def _origin(checkout):
         return None
     finally:
         os.close(fd)
+        os.close(gfd)
     sect = _ORIGIN.search(text)
     hit = _GITHUB_URL.search(sect.group(1)) if sect else None
     retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
@@ -245,41 +253,77 @@ def checkouts(policy):
     """[(owner/name, path relative to the channel's cwd)] for the GitHub
     checkouts found where the agent works (#637): the cwd itself, its direct
     children, and clone_repo's repos/<owner>/<name>, each kept when its origin
-    is in `github_repos` (every one when that is empty). No link is followed
-    at any level, nothing under `exclude` or the deployment's own roots is
-    read, and a path with anything but plain name characters is left out: it
-    goes into the system prompt (#675 review)."""
+    is in `github_repos` (every one when that is empty).
+
+    Walked through directory descriptors, each level opened relative to its
+    parent without following a link (#675 review): the tree is the channel's
+    to rewrite while this runs, and a name checked by path could be swapped
+    for a link before it is opened. Nothing under `exclude` or the
+    deployment's own roots is opened, and only plain names are walked: the
+    paths go into the system prompt."""
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
     allowed = policy.get("github_repos") or []
 
-    def seen(path):
+    def seen_at(rel):
+        path = os.path.normpath(os.path.join(cwd, rel))
         return not any(sandbox._under(path, h) for h in hidden)
 
-    def children(d):
-        if not (seen(d) and _real_dir(d)):
-            return []
+    def names(fd):
         try:
-            return sorted(e.path for e in os.scandir(d) if e.is_dir(follow_symlinks=False)
-                          and not e.name.startswith("."))
+            return sorted(n for n in os.listdir(fd) if _SAFE_NAME.match(n))
         except OSError:
             return []
 
-    candidates = [cwd] + children(cwd)
-    for owner in children(os.path.join(cwd, "repos")):
-        candidates += children(owner)
     found = []
-    for path in dict.fromkeys(candidates):
-        rel = os.path.relpath(path, cwd)
-        if not (rel == "." or _SAFE_PATH.match(rel)):
-            continue
-        # Every path the read touches, not only the checkout (#675 review).
-        if not all(seen(p) for p in (path, os.path.join(path, ".git"),
-                                     os.path.join(path, ".git", "config"))):
-            continue
-        repo = _origin(path)
+
+    def visit(fd, rel):
+        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)))
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
             found.append((repo, rel))
+
+    if not seen_at("."):
+        return found
+    try:
+        root = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return found
+    try:
+        visit(root, ".")
+        for name in names(root):
+            if not seen_at(name):
+                continue
+            fd = _opendir(name, root)
+            if fd is None:
+                continue
+            try:
+                visit(fd, name)
+                if name != "repos":
+                    continue
+                for owner in names(fd):
+                    if not seen_at(f"repos/{owner}"):
+                        continue
+                    ofd = _opendir(owner, fd)
+                    if ofd is None:
+                        continue
+                    try:
+                        for repo_name in names(ofd):
+                            rel = f"repos/{owner}/{repo_name}"
+                            if not seen_at(rel):
+                                continue
+                            rfd = _opendir(repo_name, ofd)
+                            if rfd is None:
+                                continue
+                            try:
+                                visit(rfd, rel)
+                            finally:
+                                os.close(rfd)
+                    finally:
+                        os.close(ofd)
+            finally:
+                os.close(fd)
+    finally:
+        os.close(root)
     return found
 
 

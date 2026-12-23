@@ -3307,6 +3307,24 @@ UNREADABLE_DIR = "cd: outside what this channel can read: "
 NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
 
 
+def _writes_no_file(redirect):
+    """Whether a redirect node can write no file: input, a here-string or
+    here-document, a descriptor duplication, or output to /dev/null."""
+    if redirect.type in ("heredoc_redirect", "herestring_redirect"):
+        return True
+    if redirect.type != "file_redirect":
+        return False
+    ops = [c.type for c in redirect.children if not c.is_named]
+    dest = redirect.named_children[-1] if redirect.named_children else None
+    if ops in (["<"],):
+        return True
+    if ops in ([">&"], ["<&"]) and dest is not None and dest.type == "number":
+        return True
+    retval = (ops in ([">"], [">>"], ["&>"], ["&>>"], [">|"]) and dest is not None
+              and dest.type == "word" and dest.text == b"/dev/null")
+    return retval
+
+
 def _and_only(root):
     """Whether the program is one statement of commands and pipelines joined
     only by `&&`, so a failed first `cd` leaves nothing in it to run."""
@@ -3316,8 +3334,13 @@ def _and_only(root):
         if n.type in ("command", "pipeline"):
             return True
         if n.type == "redirected_statement":
+            # The shell opens a statement's redirects before running it, so a
+            # write there happens even though the `cd` then fails (#675
+            # review): only redirects that write no file are allowed.
             body = n.child_by_field_name("body")
-            return body is not None and ok(body)
+            redirects = [c for c in n.named_children
+                         if (c.start_byte, c.end_byte) != (body.start_byte, body.end_byte)] if body else []
+            return body is not None and ok(body) and all(_writes_no_file(c) for c in redirects)
         if n.type == "list":
             ops = [c.type for c in n.children if not c.is_named]
             return all(o == "&&" for o in ops) and all(ok(c) for c in n.named_children)

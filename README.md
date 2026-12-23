@@ -598,10 +598,11 @@ machine's channel layout is versioned separately from the token/key config:
     (`user_env`): a clone in the shared tree would give everyone one person's
     access.
 
-    The system prompt lists the checkouts the agent may work in (#637): the
-    working directory, its direct children and `repos/<owner>/<name>`, each
-    named by the GitHub origin in its `.git/config`, kept when that origin is
-    in `github_repos`. A command that begins with a `cd` that cannot land (a
+    The system prompt lists the checkouts found where the agent works (#637):
+    the working directory, its direct children and `repos/<owner>/<name>`,
+    each named by the GitHub origin in its `.git/config`, kept when that
+    origin is in `github_repos`. The scan follows no symlink and skips
+    `exclude`d paths and names with anything but plain name characters. A command that begins with a `cd` that cannot land (a
     directory that does not exist, or one under a root the sandbox denies)
     and would otherwise park gets the shell's error back instead, with no
     card; nothing in it runs.

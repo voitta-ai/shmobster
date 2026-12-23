@@ -43,6 +43,7 @@ rather than judged against the wrong tree. `git -C <path>` retargets one
 segment the same way."""
 import json
 import os
+import stat
 
 import tree_sitter
 import tree_sitter_bash
@@ -3307,28 +3308,42 @@ NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
 
 
 def _cd_failure(target, policy):
-    """Why a `cd` to `target` (absolute, normalised) must fail in the channel's
-    sandbox, as a refusal prefix, or None when it may land or this cannot say.
+    """Why a `cd` to `target` (absolute, normalised, as spelled) must fail in
+    the channel's sandbox, as a refusal prefix, or None when it may land or
+    this cannot say -- None parks the command as before.
 
-    Never a probe of what the sandbox hides: under a root it denies, the
-    answer is "outside what this channel can read" whether or not the path
-    exists -- an approved command runs in the same sandbox, so it could not
-    land there either. Existence is checked only where the channel's own
-    commands could check it. Excluded paths and the deployment's own roots
-    say nothing, so they park as before."""
-    # Classified where it really lands: a link in the channel's tree can point
-    # into a root the sandbox denies, and the link is the channel's to read.
-    target = os.path.realpath(target)
+    Never a probe of what the sandbox hides. Under a root it denies, the
+    answer is "outside what this channel can read" without touching the
+    filesystem: an approved command runs in the same sandbox, so it could not
+    land there either. Elsewhere the path is walked one component at a time
+    with lstat, from a root the channel's own commands can read, and any
+    symlink on the way ends the walk with None: following one would resolve
+    it from outside the sandbox (#675 review). Excluded paths and the
+    deployment's own roots say nothing."""
     writes, reads, deny = sandbox.roots(policy)
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
     if any(sandbox._under(target, h) for h in hidden):
         return None
-    visible = any(sandbox._under(target, r) for r in writes + reads)
-    if not visible and any(sandbox._under(target, d) for d in deny):
-        return UNREADABLE_DIR
-    retval = None if os.path.isdir(target) else MISSING_DIR
-    return retval
+    base = next((r for r in writes + reads if sandbox._under(target, r)), None)
+    if base is None:
+        if any(sandbox._under(target, d) for d in deny):
+            return UNREADABLE_DIR
+        base = os.sep
+    path = base
+    for part in [p for p in os.path.relpath(target, base).split(os.sep) if p not in ("", ".")]:
+        path = os.path.join(path, part)
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return MISSING_DIR
+        except OSError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            return None
+        if not stat.S_ISDIR(st.st_mode):
+            return MISSING_DIR
+    return None
 
 
 def check(command, policy, channel=None, thread_ts=None):

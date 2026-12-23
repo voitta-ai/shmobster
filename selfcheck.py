@@ -5881,4 +5881,424 @@ assert _seen607 and _seen607[-1] == _peers607.OFF, _seen607
 config.CHANNEL_POLICIES.clear(); config.CHANNEL_POLICIES.update(_saved607[0])
 config.DEFAULT_POLICY, llm.complete, _peers607._deliver = _saved607[1:]
 
+# --- #605: subscription rungs are capped by calls, not dollars ---
+from shmobster import spend as _spend605  # noqa: E402
+_saved605 = (state._PATH, dict(config.SPEND), llm._ensure, llm._complete)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.SPEND.clear(); config.SPEND.update({"model_call_reserve_usd": 0.25})
+_rungs605 = [("primary", "sub", {"model": "codex/y"}), ("fb0", "anth", {"model": "anthropic/x"})]
+_chain605 = list(_rungs605)
+_asked605 = []
+_answer605 = {"by": "sub"}
+
+
+class _Resp605:
+    def __init__(self, cost):
+        self._hidden_params = {"response_cost": cost}
+        self.usage = None
+        self.model = ""
+        self.choices = [type("C", (), {"message": _FakeMsg(content="ok")})()]
+
+
+def _complete605(router, rungs, kwargs, chain_len=None):
+    _asked605.append([r[1] for r in rungs])
+    by = _answer605["by"] if _answer605["by"] in [r[1] for r in rungs] else rungs[0][1]
+    for r in rungs:                     # each rung up to the one that answers is dialled
+        _spend605.attempt(_spend605.subscription(r[2]["model"]))
+        if r[1] == by:
+            break
+    return (_Resp605(0.1 if by == "anth" else None), by)
+
+
+llm._ensure = lambda: (None, list(_chain605))
+llm._complete = _complete605
+
+
+def _rec605(ch):
+    """Today's dollars and subscription calls for `ch`, from their two keys."""
+    day = _spend605._today()
+    usd = (state.get("spend") or {}).get(ch) or {}
+    calls = (state.get("spend_calls") or {}).get(ch) or {}
+    return {"date": day, "usd": usd.get("usd", 0.0) if usd.get("date") == day else 0.0,
+            "calls": calls.get("calls", 0) if calls.get("date") == day else 0}
+
+
+def _set605(ch, usd, calls):
+    day = _spend605._today()
+    state.update("spend", lambda t: dict(t or {}, **{ch: {"date": day, "usd": usd}}), {})
+    state.update("spend_calls", lambda t: dict(t or {}, **{ch: {"date": day, "calls": calls}}), {})
+
+
+def _call605(ch, pol, by):
+    _answer605["by"] = by
+    _spend605.begin(ch, pol)
+    try:
+        llm.complete([{"role": "user", "content": "hi"}])
+    finally:
+        _spend605.end()
+
+
+_pol605 = {"max_usd_per_day": 1, "max_subscription_calls_per_day": 2}
+# the subscription rung takes a call and no dollars
+_call605("C605", _pol605, "sub")
+assert _rec605("C605")["usd"] == 0 and _rec605("C605")["calls"] == 1, _rec605("C605")
+# a priced answer after the subscription rung was asked keeps that call too: it may have run
+_call605("C605", _pol605, "anth")
+assert _rec605("C605")["usd"] == 0.1 and _rec605("C605")["calls"] == 2, _rec605("C605")
+# calls spent: only priced rungs are asked
+_asked605.clear()
+_call605("C605", _pol605, "sub")
+assert _asked605 == [["anth"]] and _rec605("C605")["usd"] == 0.2, (_asked605, _rec605("C605"))
+# both spent: refused, naming both caps
+_set605("C605", 0.9, _rec605("C605")["calls"])
+try:
+    _call605("C605", _pol605, "anth")
+    raise AssertionError("both caps spent must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls == 2 and "subscription model calls" in _spend605.line(exc), _spend605.line(exc)
+    assert "$1.00" in _spend605.line(exc), _spend605.line(exc)
+# dollars spent, calls left: only the subscription rung is asked
+_set605("C605B", 0.9, 0)
+_asked605.clear()
+_call605("C605B", _pol605, "anth")
+assert _asked605 == [["sub"]] and _rec605("C605B") == {"date": _spend605._today(), "usd": 0.9, "calls": 1}, (
+    _asked605, _rec605("C605B"))
+# ... and with no subscription rung in the chain, the refusal names the dollar cap
+_chain605[:] = [_rungs605[1]]
+try:
+    _call605("C605B", _pol605, "anth")
+    raise AssertionError("no rung with room must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls is None and "spending cap of $1.00" in _spend605.line(exc), _spend605.line(exc)
+assert _rec605("C605B")["calls"] == 1, "a refused call gives its reservation back"
+_chain605[:] = list(_rungs605)
+# without the key, nothing changes: the subscription rung counts its dollar reserve
+_call605("C605C", {"max_usd_per_day": 1}, "sub")
+assert _rec605("C605C").get("usd") == 0.25 and not _rec605("C605C").get("calls"), _rec605("C605C")
+# a priced answer with no subscription rung asked frees the call it held
+_set605("C605D", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+_call605("C605D", _pol605, "anth")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.1, "calls": 0}, _rec605("C605D")
+# ... and a subscription answer after a priced rung was asked keeps the dollars
+_call605("C605D", _pol605, "sub")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.35, "calls": 1}, _rec605("C605D")
+_chain605[:] = list(_rungs605)
+# a subscription rung the Router skipped (no dial) or that refused (4xx) does not keep its call
+def _skip605(router, rungs, kwargs, chain_len=None):
+    if _answer605.get("sub_refused"):
+        _spend605.refuse_dial(_spend605.attempt(True))  # as codex_llm marks its own 4xx
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+_set605("C605E", 0.0, 0)
+llm._complete = _skip605
+_call605("C605E", _pol605, "anth")
+_answer605["sub_refused"] = True
+_call605("C605E", _pol605, "anth")
+_answer605.pop("sub_refused")
+assert _rec605("C605E") == {"date": _spend605._today(), "usd": 0.2, "calls": 0}, _rec605("C605E")
+
+
+# a priced 400 re-raised after a codex fallback timed out does not refund the codex dial
+class _Br605(Exception):
+    status_code = 400
+
+
+def _reraise605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced fb0: 400
+    _spend605.attempt(True)             # codex fallback: timed out, may have run
+    raise _Br605()                      # the Router re-raises fb0's error
+
+
+_set605("C605H", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _reraise605
+try:
+    _call605("C605H", _pol605, "anth")
+except _Br605:
+    pass
+assert _rec605("C605H") == {"date": _spend605._today(), "usd": 0.25, "calls": 1}, _rec605("C605H")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# each subscription dial holds a call before it is sent; one past the cap is not sent
+def _twice605(router, rungs, kwargs, chain_len=None):
+    sent = 0
+    for _ in range(3):                  # a retry, then another codex rung
+        try:
+            _spend605.attempt(True)
+        except _spend605.CallsFull:
+            continue
+        sent += 1
+    _sent605.append(sent)
+    return (_Resp605(None), "sub")
+
+
+_sent605 = []
+_set605("C605G", 0.0, 0)
+llm._complete = _twice605
+_call605("C605G", _pol605, "sub")
+assert _sent605 == [2] and _rec605("C605G")["calls"] == 2, (_sent605, _rec605("C605G"))
+llm._complete = _complete605
+# a refused codex dial gives its call back at once, so the next codex dial can use it
+def _refund605(router, rungs, kwargs, chain_len=None):
+    _spend605.refuse_dial(_spend605.attempt(True))      # the last call, refused (4xx)
+    _spend605.attempt(True)                             # the next codex rung: not CallsFull
+    return (_Resp605(None), "sub")
+
+
+_set605("C605O", 0.0, 1)
+llm._complete = _refund605
+_call605("C605O", _pol605, "sub")
+assert _rec605("C605O")["calls"] == 2, _rec605("C605O")
+# a refund that fails at once is retried at settlement
+def _retryrefund605(router, rungs, kwargs, chain_len=None):
+    rec = _spend605.attempt(True)
+    real = _spend605._uncount_call
+    _spend605._uncount_call = lambda token, n=1: False
+    try:
+        _spend605.refuse_dial(rec)
+    finally:
+        _spend605._uncount_call = real
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+_set605("C605Q", 0.0, 0)
+llm._complete = _retryrefund605
+_call605("C605Q", _pol605, "anth")
+assert _rec605("C605Q")["calls"] == 0, _rec605("C605Q")
+llm._complete = _complete605
+# a full count stands even when its no-op write fails
+_set605("C605P", 0.0, 2)
+_upd605 = state.update
+
+
+def _failing_update605(key, fn, default):
+    fn(state.get(key, default))
+    return (None, False)
+
+
+state.update = _failing_update605
+try:
+    try:
+        _spend605._gate_call("C605P", 2)
+        raise AssertionError("a full count let a dial through")
+    except _spend605.CallsFull:
+        pass
+finally:
+    state.update = _upd605
+llm._complete = _complete605
+# a repeat codex dial whose count could not be written is not refunded when it is refused
+def _uncharged605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # first dial: the reserved call, timed out
+    real = _spend605._gate_call
+    _spend605._gate_call = lambda channel, limit: None  # the state write fails
+    try:
+        _spend605.refuse_dial(_spend605.attempt(True))  # the retry: 4xx
+    finally:
+        _spend605._gate_call = real
+    raise _Br605()
+
+
+_set605("C605I", 0.0, 0)
+llm._complete = _uncharged605
+try:
+    _call605("C605I", _pol605, "sub")
+except _Br605:
+    pass
+assert _rec605("C605I")["calls"] == 1, _rec605("C605I")
+llm._complete = _complete605
+# a repeat codex dial sent after midnight is counted on the new day
+def _midnight605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # before midnight: the reserved call
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-01"
+    try:
+        _spend605.attempt(True)         # after midnight: the retry
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605K", 0.0, 0)
+llm._complete = _midnight605
+_call605("C605K", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605K"] == {"date": "2999-01-01", "calls": 1}, state.get("spend_calls")["C605K"]
+llm._complete = _complete605
+# the first codex dial, sent after midnight on a reservation from the day before, is counted on the new day
+def _late605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced primary, before midnight
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-02"
+    try:
+        _spend605.attempt(True)         # first codex dial, after midnight
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605L", 0.0, 0)
+llm._complete = _late605
+_call605("C605L", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605L"] == {"date": "2999-01-02", "calls": 1}, state.get("spend_calls")["C605L"]
+llm._complete = _complete605
+# a priced rung that fails before it dials (a local 400) does not refund another priced dial that timed out
+def _local400605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "c1")      # priced primary: timed out, may have run
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c2", "litellm_params": {"metadata": {"deployment": "anthropic/z"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605N", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _local400605
+_call605("C605N", _pol605, "sub")
+assert _rec605("C605N")["usd"] == 0.25, _rec605("C605N")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a codex fallback that fails before it dials (a local 401) does not refund a priced dial that timed out
+class _Auth605(Exception):
+    status_code = 401
+
+
+def _authfail605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced primary: timed out, may have run
+    raise _Auth605()                    # codex could not read its auth file: no dial
+
+
+_set605("C605M", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _authfail605
+try:
+    _call605("C605M", _pol605, "anth")
+except _Auth605:
+    pass
+assert _rec605("C605M") == {"date": _spend605._today(), "usd": 0.25, "calls": 0}, _rec605("C605M")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
+def _pricedrefused605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "c1")
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605J", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _pricedrefused605
+_call605("C605J", _pol605, "sub")
+assert _rec605("C605J") == {"date": _spend605._today(), "usd": 0.0, "calls": 1}, _rec605("C605J")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a failed request whose retry may have run keeps its hold, though the error raised is the first 429
+class _Rl605(Exception):
+    status_code = 429
+
+
+def _retried605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "p1")
+    llm._BudgetWatch().log_failure_event({"exception": _Rl605(), "litellm_call_id": "p1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(False, "p2")      # the direct retry, timed out: may have run
+    raise _Rl605()                      # the first 429 escapes
+
+
+_set605("C605F", 0.0, 0)
+_chain605[:] = [_rungs605[1]]
+llm._complete = _retried605
+try:
+    _call605("C605F", _pol605, "anth")
+except _Rl605:
+    pass
+assert _rec605("C605F")["usd"] == 0.25, _rec605("C605F")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# the pre-call hook notes priced dials, and leaves the codex rung to note its own
+_spend605.attempts_begin()
+llm._BudgetWatch().log_pre_api_call("x", [], {"litellm_params": {"metadata": {"deployment": "anthropic/x"}}})
+llm._BudgetWatch().log_pre_api_call("y", [], {"litellm_params": {"metadata": {"deployment": "codex/y"}}})
+assert [(a["sub"], a["ran"]) for a in _spend605.attempts()] == [(False, True)], _spend605.attempts()
+# a request held to a prefix of the chain names its fallbacks, so it cannot reach the rest
+_fb605 = []
+
+
+class _Router605:
+    def completion(self, model, **kw):
+        _fb605.append((model, kw.get("fallbacks", "router default")))
+        return "resp"
+
+
+_complete605_saved = llm._complete
+llm._complete = _saved605[3]
+llm._complete(_Router605(), [("primary", "a", {}), ("fb0", "b", {})], {}, chain_len=3)
+assert _fb605 == [("primary", [])], _fb605
+llm._complete = _complete605_saved
+# an older process's dollar write ({date, usd}) cannot drop the subscription count
+state.update("spend", lambda t: dict(t, C605={"date": _spend605._today(), "usd": 0.5}), {})
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+# images keep the call count when they reserve and settle dollars
+_tok605 = _spend605.reserve("C605", 0.05, 5)
+_spend605.settle(_tok605, 0.01)
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+state._PATH = _saved605[0]
+config.SPEND.clear(); config.SPEND.update(_saved605[1])
+# the real hooks, through a real Router: a priced rung's 400 (matched to its dial by
+# litellm_call_id) gives the dollars back; codex timing out twice, retried by the Router,
+# holds a call for each dial
+import http.server as _hs605
+import threading as _th605
+import httpx as _httpx605
+from shmobster import codex_llm as _codex605
+
+
+class _Stub605(_hs605.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}).encode()
+        self.send_response(400)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+_srv605 = _hs605.HTTPServer(("127.0.0.1", 0), _Stub605)
+_th605.Thread(target=_srv605.serve_forever, daemon=True).start()
+_codex_saved605 = (_codex605._auth, _codex605.httpx.post)
+_codex_dials605 = []
+
+
+def _codex_post605(*a, **k):
+    _codex_dials605.append(1)
+    raise _httpx605.ReadTimeout("stub")
+
+
+_codex605._auth = lambda model: ("t", "a")
+_codex605.httpx.post = _codex_post605
+llm._watch()
+_codex605.register()
+_real_rungs605 = [("primary", "anth", {"model": "anthropic/claude-sonnet-4-5", "api_key": "k",
+                                       "api_base": f"http://127.0.0.1:{_srv605.server_port}"}),
+                  ("fb0", "sub", {"model": "codex/y"})]
+_router605 = litellm.Router(model_list=[{"model_name": r[0], "litellm_params": dict(r[2])} for r in _real_rungs605],
+                            fallbacks=[], num_retries=1, cooldown_time=60, allowed_fails=0)
+llm._ensure = lambda: (_router605, list(_real_rungs605))
+llm._complete = _saved605[3]
+_set605("C605R", 0.0, 0)
+try:
+    _call605("C605R", _pol605, "anth")
+except Exception:  # noqa: BLE001 -- the request fails; what it held is the point
+    pass
+_codex605._auth, _codex605.httpx.post = _codex_saved605
+_srv605.shutdown()
+assert len(_codex_dials605) == 2, _codex_dials605
+assert _rec605("C605R") == {"date": _spend605._today(), "usd": 0.0, "calls": 2}, _rec605("C605R")
+llm._ensure, llm._complete = _saved605[2:]
+
 print(f"selfcheck OK -- shmobster {_b}")

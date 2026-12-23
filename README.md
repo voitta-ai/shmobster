@@ -2187,6 +2187,32 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
   call counts the full reserve against the cap. A call the vendor
   refused (a 4xx) is settled to 0; one that may have been carried out (a
   timeout, a reset, a 5xx) keeps its reservation, model call or image.
+- **`max_subscription_calls_per_day`** counts the subscription rung (a
+  `codex/` model, billed by plan rather than per call) by calls instead of
+  dollars (#605):
+
+  ```json
+  "max_usd_per_day": 15,
+  "max_subscription_calls_per_day": 200
+  ```
+
+  With it set, a call the subscription rung answers takes one of the day's
+  calls and releases its dollar reservation, and a call another rung answers
+  counts in dollars only. Which rung will answer is not known in advance, so
+  each call reserves in both caps that have room and goes only to the rungs
+  whose cap had room: with the dollars spent, the subscription rung still
+  answers; with the calls spent, only priced rungs do. The turn is refused
+  only when no rung has room, and the refusal names the cap. When a rung of
+  the other kind was dialled first and may have carried the request out (it
+  timed out or failed with no 4xx), its hold is kept too; a rung skipped in
+  cooldown or refused with a 4xx gives its hold back. Every subscription dial
+  holds one of the day's calls before it is sent, a retry or a second
+  subscription rung included; with none left it is not sent, and the request
+  falls through to a priced rung if it may use one. A model missing
+  from LiteLLM's price list is not a subscription rung and still counts at
+  its reserve. Without the key, nothing changes. It also works without
+  `max_usd_per_day`, as a cap on subscription calls alone. The count resets
+  with the dollar total, at local midnight.
 - **Past the cap**, a new turn is refused with one line saying why and that it
   resets at local midnight, at most once an hour per channel; other messages
   in that hour get no reply. A turn that reaches the cap partway through says

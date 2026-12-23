@@ -392,6 +392,7 @@ def checkouts(policy):
             rfd = _opendir("repos", root)
             if rfd is not None:
                 try:
+                    visit(rfd, "repos")
                     scan_repos(rfd)
                 finally:
                     os.close(rfd)

@@ -198,9 +198,6 @@ def _publish(src, root, parts, name):
             os.close(fd)
     return None
 
-
-_SECTION = re.compile(r'^\s*\[([^\]]*)\]\s*(?:[#;].*)?$')
-_URL_KEY = re.compile(r"^\s*url\s*=\s*(\S+)\s*(?:[#;].*)?$", re.IGNORECASE)
 # The host must be github.com itself, in URL or scp form (#675 review): a
 # suffix match took notgithub.com/<owner>/<name> for a GitHub repository.
 _GITHUB_URL = re.compile(
@@ -209,19 +206,25 @@ _GITHUB_URL = re.compile(
     re.IGNORECASE)
 
 
-def _origin_url(text):
-    """The first `url` of the `[remote "origin"]` section, or None. Section
-    headers may be indented, as git reads them (#675 review)."""
-    inside = False
-    for line in text.splitlines():
-        head = _SECTION.match(line)
-        if head:
-            inside = head.group(1).strip() == 'remote "origin"'
-            continue
-        key = _URL_KEY.match(line) if inside else None
-        if key:
-            return key.group(1)
-    return None
+def _origin_url(data):
+    """The URL `git remote get-url origin` would give for a config file's
+    bytes, by git's own parser (#675 review): git reads them from stdin, so it
+    opens no path in the channel's tree, with includes off and no other
+    config consulted. None when there is none or git fails."""
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull}
+    try:
+        proc = subprocess.run(
+            ["git", "config", "--file", "-", "--no-includes", "--get-all", "remote.origin.url"],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd="/", env=env, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = proc.stdout.decode("utf-8", errors="replace").splitlines() if proc.returncode == 0 else []
+    retval = lines[0].strip() if lines else None
+    return retval
+
+
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -253,13 +256,13 @@ def _origin(dir_fd, seen):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        text = os.read(fd, 65536).decode("utf-8", errors="replace")
+        data = os.read(fd, 65536)
     except OSError:
         return None
     finally:
         os.close(fd)
         os.close(gfd)
-    url = _origin_url(text)
+    url = _origin_url(data)
     hit = _GITHUB_URL.match(url) if url else None
     retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
     return retval

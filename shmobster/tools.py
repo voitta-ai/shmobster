@@ -271,7 +271,11 @@ def checkouts(policy):
     found = []
     for path in dict.fromkeys(candidates):
         rel = os.path.relpath(path, cwd)
-        if not seen(path) or not (rel == "." or _SAFE_PATH.match(rel)):
+        if not (rel == "." or _SAFE_PATH.match(rel)):
+            continue
+        # Every path the read touches, not only the checkout (#675 review).
+        if not all(seen(p) for p in (path, os.path.join(path, ".git"),
+                                     os.path.join(path, ".git", "config"))):
             continue
         repo = _origin(path)
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):

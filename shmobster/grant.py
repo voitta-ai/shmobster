@@ -2416,7 +2416,7 @@ class _Walker:
                 targets = [None]
             else:
                 targets = [_logical(_resolve(target, d, quoted)) for d in self.dirs]
-                if not self.reasons:
+                if not self.reasons and targets and None not in targets:
                     whys = [_cd_failure(t, self.policy) for t in targets]
                     if all(whys):
                         self.missing_dir = whys[0] + target
@@ -3307,6 +3307,26 @@ UNREADABLE_DIR = "cd: outside what this channel can read: "
 NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
 
 
+def _and_only(root):
+    """Whether the program is one statement of commands and pipelines joined
+    only by `&&`, so a failed first `cd` leaves nothing in it to run."""
+    stmts = [c for c in root.named_children if c.type != "comment"]
+
+    def ok(n):
+        if n.type in ("command", "pipeline"):
+            return True
+        if n.type == "redirected_statement":
+            body = n.child_by_field_name("body")
+            return body is not None and ok(body)
+        if n.type == "list":
+            ops = [c.type for c in n.children if not c.is_named]
+            return all(o == "&&" for o in ops) and all(ok(c) for c in n.named_children)
+        return False
+
+    retval = len(stmts) == 1 and ok(stmts[0])
+    return retval
+
+
 def _cd_failure(target, policy):
     """Why a `cd` to `target` (absolute, normalised, as spelled) must fail in
     the channel's sandbox, as a refusal prefix, or None when it may land or
@@ -3396,7 +3416,10 @@ def judge(command, policy, channel=None, thread_ts=None):
         ok, why = (False, "vercel in the same command as a write: the link it was "
                           "checked against could change before it runs")
     effect = None if walker.unclassified else walker.effect
-    if not ok and walker.missing_dir is not None:
+    # Only when the whole command is one `&&` chain: past `;`, `||`, `&` or a
+    # newline something still runs after the failed `cd`, and if that is what
+    # parked, it is still a question for a human (#675 review).
+    if not ok and walker.missing_dir is not None and _and_only(tree.root_node):
         # The shell would fail at that `cd` -- and after `&&` run nothing --
         # so the agent gets the shell's error, not a card for a command that
         # could never work (#637). Nothing runs: a later segment that the

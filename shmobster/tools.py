@@ -198,6 +198,75 @@ def _publish(src, root, parts, name):
     return None
 
 
+_ORIGIN = re.compile(r'^\[remote "origin"\]\s*$(.*?)(?=^\[|\Z)', re.MULTILINE | re.DOTALL)
+_GITHUB_URL = re.compile(r"^\s*url\s*=\s*\S*github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$",
+                         re.MULTILINE)
+
+
+def _origin(checkout):
+    """owner/name of a checkout's GitHub origin, read from its .git/config as
+    text -- no git is run on a tree the channel writes -- or None."""
+    dot = os.path.join(checkout, ".git")
+    if os.path.islink(dot) or not os.path.isdir(dot):
+        return None
+    try:
+        with open(os.path.join(dot, "config"), encoding="utf-8", errors="replace") as fh:
+            text = fh.read(65536)
+    except OSError:
+        return None
+    sect = _ORIGIN.search(text)
+    hit = _GITHUB_URL.search(sect.group(1)) if sect else None
+    retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
+    return retval
+
+
+def checkouts(policy):
+    """[(owner/name, path relative to the channel's cwd)] for the GitHub
+    checkouts the agent may work in (#637): the cwd itself, its direct
+    children, and clone_repo's repos/<owner>/<name>, each kept when its origin
+    is in `github_repos` (every one when that is empty), never under
+    `exclude` or the deployment's own roots."""
+    cwd = os.path.realpath(policy_mod.cwd_for(policy))
+    hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
+    allowed = policy.get("github_repos") or []
+
+    def children(d):
+        try:
+            return sorted(e.path for e in os.scandir(d) if e.is_dir(follow_symlinks=False)
+                          and not e.name.startswith("."))
+        except OSError:
+            return []
+
+    candidates = [cwd] + children(cwd)
+    for owner in children(os.path.join(cwd, "repos")):
+        candidates += children(owner)
+    found = []
+    for path in dict.fromkeys(candidates):
+        if any(sandbox._under(path, h) for h in hidden):
+            continue
+        repo = _origin(path)
+        if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
+            found.append((repo, os.path.relpath(path, cwd)))
+    return found
+
+
+def checkouts_block(policy):
+    """The prompt block naming those checkouts, so the agent stops guessing a
+    path (#637). Empty when there are none and no github_repos to clone."""
+    found = checkouts(policy)
+    if not found and not policy.get("github_repos"):
+        return ""
+    lines = ["## Repositories checked out here",
+             f"Paths are relative to the working directory, {policy_mod.cwd_for(policy)}. "
+             "Use these; do not guess a path. A repository not listed has no checkout "
+             "here: read it with gh" + (
+                 "." if policy.get("per_user_env") or policy.get("user_env") else
+                 ", or clone it with clone_repo, which puts it at repos/<owner>/<name>.")]
+    lines += [f"- {repo}: {path}" for repo, path in found] or ["- none yet"]
+    retval = "\n".join(lines)
+    return retval
+
+
 def clone_repo(repo, policy):
     """The clone_repo tool (#497). git clone cannot run in a channel: the
     sandbox freezes every `.git` entry, so nothing inside it can create one.
@@ -336,6 +405,16 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     granted, why, effect, rebuilt, unbuilt = (False, reason, None, None, None) if refused else grant.judge(
         command, {**policy, "_asker_trusted": config.is_trusted(user_id, channel)},
         channel, thread_ts)
+    if not granted and not refused and why.startswith(grant.NOT_A_DIR):
+        # Not a question for a human (#637): the command could never run.
+        logging.info("run_shell: not run in %s (%s): %s", channel, repr(redact.scrub(why)),
+                     repr(redact.scrub(command)))
+        retval = (f"{trajectory.FAILED_PREFIX}1), no output\n{why}\n"
+                  "Nothing ran and nothing was parked. Use a path that exists: the "
+                  "repositories checked out here are listed under \"Repositories checked "
+                  "out here\" in your context. A repository not listed there has no "
+                  "checkout here.")
+        return retval
     if granted and rebuilt is None:
         # The shell runs only what the walk rebuilt (#650 step 3); a command
         # it could not rebuild is the walk's grant without a way to run it as

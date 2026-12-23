@@ -1677,6 +1677,9 @@ class _Walker:
         self.seg_effect = None
         self.effect = READ
         self.unclassified = False
+        # A literal `cd` to a directory that does not exist, as the command's
+        # first segment, so nothing before it could have made it (#637).
+        self.missing_dir = None
         # What each granted command rebuilds to (#650 step 3), by byte span.
         self.built = {}
         # Raised while walking a single command whose stdin is a heredoc.
@@ -2412,6 +2415,10 @@ class _Walker:
                 targets = [None]
             else:
                 targets = [_logical(_resolve(target, d, quoted)) for d in self.dirs]
+                if not self.reasons:
+                    whys = [_cd_failure(t, self.policy) for t in targets]
+                    if all(whys):
+                        self.missing_dir = whys[0] + target
         self._move(targets)
         retval = (True, "cd")
         return retval
@@ -3292,6 +3299,38 @@ def _vercel_deployment_project(target, names, team):
     return None
 
 
+# The refusals for a `cd` that cannot land (#637): the caller answers them as a
+# shell error, with no card.
+MISSING_DIR = "cd: no such directory: "
+UNREADABLE_DIR = "cd: outside what this channel can read: "
+NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
+
+
+def _cd_failure(target, policy):
+    """Why a `cd` to `target` (absolute, normalised) must fail in the channel's
+    sandbox, as a refusal prefix, or None when it may land or this cannot say.
+
+    Never a probe of what the sandbox hides: under a root it denies, the
+    answer is "outside what this channel can read" whether or not the path
+    exists -- an approved command runs in the same sandbox, so it could not
+    land there either. Existence is checked only where the channel's own
+    commands could check it. Excluded paths and the deployment's own roots
+    say nothing, so they park as before."""
+    # Classified where it really lands: a link in the channel's tree can point
+    # into a root the sandbox denies, and the link is the channel's to read.
+    target = os.path.realpath(target)
+    writes, reads, deny = sandbox.roots(policy)
+    cwd = os.path.realpath(policy_mod.cwd_for(policy))
+    hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
+    if any(sandbox._under(target, h) for h in hidden):
+        return None
+    visible = any(sandbox._under(target, r) for r in writes + reads)
+    if not visible and any(sandbox._under(target, d) for d in deny):
+        return UNREADABLE_DIR
+    retval = None if os.path.isdir(target) else MISSING_DIR
+    return retval
+
+
 def check(command, policy, channel=None, thread_ts=None):
     """(granted, reason). `reason` lists every segment's grounds when granted,
     or the first refusal when not."""
@@ -3342,6 +3381,12 @@ def judge(command, policy, channel=None, thread_ts=None):
         ok, why = (False, "vercel in the same command as a write: the link it was "
                           "checked against could change before it runs")
     effect = None if walker.unclassified else walker.effect
+    if not ok and walker.missing_dir is not None:
+        # The shell would fail at that `cd` -- and after `&&` run nothing --
+        # so the agent gets the shell's error, not a card for a command that
+        # could never work (#637). Nothing runs: a later segment that the
+        # shell would reach past a failed `cd` (`;`, `||`) is still not run.
+        return _refused(walker.missing_dir)
     if not ok:
         return _refused(why)
     rebuilt, unbuilt = _stitch(tree.root_node, src, walker.built)

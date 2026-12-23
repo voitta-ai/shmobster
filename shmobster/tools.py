@@ -240,23 +240,38 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
-def _opendir(name, dir_fd):
-    """A descriptor for directory `name` under `dir_fd`, never through a link,
-    or None."""
-    try:
-        retval = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
-    except OSError:
-        retval = None
+def _ident(fd):
+    st = os.fstat(fd)
+    retval = (st.st_dev, st.st_ino)
     return retval
 
 
-def _origin(dir_fd, seen, timeout=None):
+def _opendir(name, dir_fd, hidden_ids=frozenset()):
+    """A descriptor for directory `name` under `dir_fd`, never through a link,
+    and never for a directory in `hidden_ids` -- compared by identity, so a
+    path spelled differently (another case on a case-insensitive volume)
+    cannot get past an exclusion (#675 review) -- or None."""
+    try:
+        fd = os.open(name, _DIR_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        if _ident(fd) in hidden_ids:
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
     """owner/name of the GitHub origin of the checkout open at `dir_fd`, read
     as text from its .git/config -- no git is run on a tree the channel
     writes -- or None. `seen(rel)` says whether a path under it may be read."""
     if not (seen(".git") and seen(".git/config")):
         return None
-    gfd = _opendir(".git", dir_fd)
+    gfd = _opendir(".git", dir_fd, hidden_ids)
     if gfd is None:
         return None
     try:
@@ -265,7 +280,7 @@ def _origin(dir_fd, seen, timeout=None):
         os.close(gfd)
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or _ident(fd) in hidden_ids:
             return None
         # To EOF: git reads a cut-off value as ending there, so a prefix of
         # the file can name a different repository (#675 review). A config
@@ -306,6 +321,14 @@ def checkouts(policy):
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
     allowed = policy.get("github_repos") or []
+    hidden_ids = set()
+    for h in hidden:
+        try:
+            st = os.stat(h)
+        except OSError:
+            continue
+        hidden_ids.add((st.st_dev, st.st_ino))
+    hidden_ids = frozenset(hidden_ids)
 
     def seen_at(rel):
         path = os.path.normpath(os.path.join(cwd, rel))
@@ -348,7 +371,7 @@ def checkouts(policy):
             return
         budget["left"] -= 1
         left = max(0.1, min(_GIT_TIMEOUT, until - time.monotonic()))
-        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)), left)
+        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)), left, hidden_ids)
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
             found.append((repo, rel))
 
@@ -358,13 +381,16 @@ def checkouts(policy):
         root = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return (found, False)
+    if _ident(root) in hidden_ids:
+        os.close(root)
+        return (found, False)
     def scan_repos(fd):
         for owner in names(fd):
             if spent():
                 break
             if not seen_at(f"repos/{owner}"):
                 continue
-            ofd = _opendir(owner, fd)
+            ofd = _opendir(owner, fd, hidden_ids)
             if ofd is None:
                 continue
             try:
@@ -374,7 +400,7 @@ def checkouts(policy):
                     rel = f"repos/{owner}/{repo_name}"
                     if not seen_at(rel):
                         continue
-                    rfd = _opendir(repo_name, ofd)
+                    rfd = _opendir(repo_name, ofd, hidden_ids)
                     if rfd is None:
                         continue
                     try:
@@ -389,7 +415,7 @@ def checkouts(policy):
         # clone_repo's layout first, opened by name, so a crowded working
         # directory cannot spend the entry budget before it is reached.
         if seen_at("repos"):
-            rfd = _opendir("repos", root)
+            rfd = _opendir("repos", root, hidden_ids)
             if rfd is not None:
                 try:
                     visit(rfd, "repos")
@@ -401,7 +427,7 @@ def checkouts(policy):
                 break
             if name == "repos" or not seen_at(name):
                 continue
-            fd = _opendir(name, root)
+            fd = _opendir(name, root, hidden_ids)
             if fd is None:
                 continue
             try:

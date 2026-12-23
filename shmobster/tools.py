@@ -199,13 +199,29 @@ def _publish(src, root, parts, name):
     return None
 
 
-_ORIGIN = re.compile(r'^\[remote "origin"\]\s*$(.*?)(?=^\[|\Z)', re.MULTILINE | re.DOTALL)
+_SECTION = re.compile(r'^\s*\[([^\]]*)\]\s*(?:[#;].*)?$')
+_URL_KEY = re.compile(r"^\s*url\s*=\s*(\S+)\s*(?:[#;].*)?$", re.IGNORECASE)
 # The host must be github.com itself, in URL or scp form (#675 review): a
 # suffix match took notgithub.com/<owner>/<name> for a GitHub repository.
 _GITHUB_URL = re.compile(
-    r"^\s*url\s*=\s*(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/|(?:[^@/:\s]+@)?github\.com:)"
-    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?\s*$",
-    re.MULTILINE | re.IGNORECASE)
+    r"^(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/|(?:[^@/:\s]+@)?github\.com:)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
+    re.IGNORECASE)
+
+
+def _origin_url(text):
+    """The first `url` of the `[remote "origin"]` section, or None. Section
+    headers may be indented, as git reads them (#675 review)."""
+    inside = False
+    for line in text.splitlines():
+        head = _SECTION.match(line)
+        if head:
+            inside = head.group(1).strip() == 'remote "origin"'
+            continue
+        key = _URL_KEY.match(line) if inside else None
+        if key:
+            return key.group(1)
+    return None
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -243,8 +259,8 @@ def _origin(dir_fd, seen):
     finally:
         os.close(fd)
         os.close(gfd)
-    sect = _ORIGIN.search(text)
-    hit = _GITHUB_URL.search(sect.group(1)) if sect else None
+    url = _origin_url(text)
+    hit = _GITHUB_URL.match(url) if url else None
     retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
     return retval
 

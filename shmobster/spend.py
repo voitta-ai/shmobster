@@ -220,9 +220,10 @@ def _gate_call(channel, limit):
 
 
 def _uncount_call(token, n=1):
-    """Give back `n` calls counted under `token`, on the day they were taken."""
+    """Give back `n` calls counted under `token`, on the day they were taken.
+    Returns whether the state file was written."""
     if token is None or n <= 0:
-        return
+        return True
     channel, day = token
 
     def give(totals):
@@ -235,6 +236,7 @@ def _uncount_call(token, n=1):
     _, ok = state.update(_CALLS_KEY, give, {})
     if not ok:
         logging.warning("spend: could not give back a subscription call in %s (state lock)", channel)
+    return bool(ok)
 
 
 def begin(channel, pol):
@@ -351,8 +353,8 @@ def refuse_dial(rec):
     goes back now, before the next dial is gated, not at settlement (#671
     review). The charge is cleared so settlement cannot give it back again."""
     rec["ran"] = False
-    _uncount_call(rec.get("charge"))
-    rec["charge"] = None
+    if _uncount_call(rec.get("charge")):
+        rec["charge"] = None    # else settlement tries again (#671 review)
 
 
 def attempts():

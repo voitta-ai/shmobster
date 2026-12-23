@@ -6052,6 +6052,24 @@ _set605("C605O", 0.0, 1)
 llm._complete = _refund605
 _call605("C605O", _pol605, "sub")
 assert _rec605("C605O")["calls"] == 2, _rec605("C605O")
+# a refund that fails at once is retried at settlement
+def _retryrefund605(router, rungs, kwargs, chain_len=None):
+    rec = _spend605.attempt(True)
+    real = _spend605._uncount_call
+    _spend605._uncount_call = lambda token, n=1: False
+    try:
+        _spend605.refuse_dial(rec)
+    finally:
+        _spend605._uncount_call = real
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+_set605("C605Q", 0.0, 0)
+llm._complete = _retryrefund605
+_call605("C605Q", _pol605, "anth")
+assert _rec605("C605Q")["calls"] == 0, _rec605("C605Q")
+llm._complete = _complete605
 # a full count stands even when its no-op write fails
 _set605("C605P", 0.0, 2)
 _upd605 = state.update

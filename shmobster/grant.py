@@ -3331,7 +3331,10 @@ def _and_only(root):
     stmts = [c for c in root.named_children if c.type != "comment"]
 
     def ok(n):
-        if n.type in ("command", "pipeline"):
+        if n.type == "command":
+            # A redirect can sit inside the command itself (`>log cd x`).
+            return all(_writes_no_file(c) for c in n.named_children if c.type.endswith("redirect"))
+        if n.type == "pipeline":
             return True
         if n.type == "redirected_statement":
             # The shell opens a statement's redirects before running it, so a

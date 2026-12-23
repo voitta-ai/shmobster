@@ -3366,6 +3366,9 @@ def _cd_failure(target, policy):
     symlink on the way ends the walk with None: following one would resolve
     it from outside the sandbox (#675 review). Excluded paths and the
     deployment's own roots say nothing."""
+    # normpath keeps exactly two leading slashes, which every prefix check
+    # below would miss; the kernel reads them as one (#675 review).
+    target = os.sep + target.lstrip(os.sep)
     writes, reads, deny = sandbox.roots(policy)
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()

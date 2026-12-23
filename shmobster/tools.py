@@ -207,7 +207,7 @@ _GITHUB_URL = re.compile(
     re.IGNORECASE)
 
 
-def _origin_url(data):
+def _origin_url(data, timeout=None):
     """The URL `git remote get-url origin` would give for a config file's
     bytes, by git's own parser (#675 review): git reads them from stdin, so it
     opens no path in the channel's tree, with includes off and no other
@@ -218,7 +218,7 @@ def _origin_url(data):
         proc = subprocess.run(
             ["git", "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url"],
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            cwd="/", env=env, timeout=_GIT_TIMEOUT)
+            cwd="/", env=env, timeout=timeout or _GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
     # NUL-terminated, whole: a value can hold a newline, and its first line
@@ -234,6 +234,8 @@ _SCAN_CANDIDATES = 40
 _SCAN_SECONDS = 3.0
 _SCAN_LISTED = 25
 _GIT_TIMEOUT = 2
+_SCAN_ENTRIES = 400         # directory entries read, across every level
+_CONFIG_MAX = 65536
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -248,7 +250,7 @@ def _opendir(name, dir_fd):
     return retval
 
 
-def _origin(dir_fd, seen):
+def _origin(dir_fd, seen, timeout=None):
     """owner/name of the GitHub origin of the checkout open at `dir_fd`, read
     as text from its .git/config -- no git is run on a tree the channel
     writes -- or None. `seen(rel)` says whether a path under it may be read."""
@@ -265,13 +267,25 @@ def _origin(dir_fd, seen):
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = os.read(fd, 65536)
+        # To EOF: git reads a cut-off value as ending there, so a prefix of
+        # the file can name a different repository (#675 review). A config
+        # over the limit is skipped, not truncated.
+        chunks, size = [], 0
+        while size <= _CONFIG_MAX:
+            chunk = os.read(fd, _CONFIG_MAX + 1 - size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > _CONFIG_MAX:
+            return None
+        data = b"".join(chunks)
     except OSError:
         return None
     finally:
         os.close(fd)
         os.close(gfd)
-    url = _origin_url(data)
+    url = _origin_url(data, timeout)
     hit = _GITHUB_URL.fullmatch(url) if url else None
     retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
     return retval
@@ -297,21 +311,40 @@ def checkouts(policy):
         path = os.path.normpath(os.path.join(cwd, rel))
         return not any(sandbox._under(path, h) for h in hidden)
 
-    def names(fd):
-        try:
-            return sorted(n for n in os.listdir(fd) if _SAFE_NAME.match(n))
-        except OSError:
-            return []
-
     found = []
-    budget = {"left": _SCAN_CANDIDATES, "until": time.monotonic() + _SCAN_SECONDS, "partial": False}
+    until = time.monotonic() + _SCAN_SECONDS
+    budget = {"left": _SCAN_CANDIDATES, "entries": _SCAN_ENTRIES, "partial": False}
+
+    def spent():
+        """Whether any limit is reached; once one is, the scan stops where it
+        is, at every level (#675 review)."""
+        if (budget["left"] <= 0 or budget["entries"] <= 0 or len(found) >= _SCAN_LISTED
+                or time.monotonic() >= until):
+            budget["partial"] = True
+        return budget["partial"]
+
+    def names(fd):
+        """Plain names in the directory at `fd`, read one entry at a time
+        within the entry budget, sorted so the block is the same each turn."""
+        got = []
+        try:
+            with os.scandir(fd) as it:
+                for entry in it:
+                    budget["entries"] -= 1
+                    if spent():
+                        break
+                    if _SAFE_NAME.match(entry.name):
+                        got.append(entry.name)
+        except OSError:
+            pass
+        return sorted(got)
 
     def visit(fd, rel):
-        if budget["left"] <= 0 or time.monotonic() > budget["until"] or len(found) >= _SCAN_LISTED:
-            budget["partial"] = True
+        if spent():
             return
         budget["left"] -= 1
-        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)))
+        left = max(0.1, min(_GIT_TIMEOUT, until - time.monotonic()))
+        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)), left)
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
             found.append((repo, rel))
 
@@ -324,6 +357,8 @@ def checkouts(policy):
     try:
         visit(root, ".")
         for name in names(root):
+            if spent():
+                break
             if not seen_at(name):
                 continue
             fd = _opendir(name, root)
@@ -334,6 +369,8 @@ def checkouts(policy):
                 if name != "repos":
                     continue
                 for owner in names(fd):
+                    if spent():
+                        break
                     if not seen_at(f"repos/{owner}"):
                         continue
                     ofd = _opendir(owner, fd)
@@ -341,6 +378,8 @@ def checkouts(policy):
                         continue
                     try:
                         for repo_name in names(ofd):
+                            if spent():
+                                break
                             rel = f"repos/{owner}/{repo_name}"
                             if not seen_at(rel):
                                 continue

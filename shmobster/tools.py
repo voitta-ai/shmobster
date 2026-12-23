@@ -26,6 +26,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 from . import approvals, config, cost as cost_mod, gitcfg, grant, identity, mcp, policy as policy_mod, redact, sandbox, skills, trajectory, web, yolt_gate
 
@@ -215,16 +216,24 @@ def _origin_url(data):
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull}
     try:
         proc = subprocess.run(
-            ["git", "config", "--file", "-", "--no-includes", "--get-all", "remote.origin.url"],
+            ["git", "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url"],
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            cwd="/", env=env, timeout=10)
+            cwd="/", env=env, timeout=_GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
-    lines = proc.stdout.decode("utf-8", errors="replace").splitlines() if proc.returncode == 0 else []
-    retval = lines[0].strip() if lines else None
+    # NUL-terminated, whole: a value can hold a newline, and its first line
+    # alone could pass for an allowed URL (#675 review).
+    values = proc.stdout.split(b"\0") if proc.returncode == 0 else []
+    retval = values[0].decode("utf-8", errors="replace") if values and values[0] else None
     return retval
 
 
+# The scan runs before every turn, so it is bounded (#675 review): this many
+# checkouts read, this long in all, and this many listed.
+_SCAN_CANDIDATES = 40
+_SCAN_SECONDS = 3.0
+_SCAN_LISTED = 25
+_GIT_TIMEOUT = 2
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -263,13 +272,13 @@ def _origin(dir_fd, seen):
         os.close(fd)
         os.close(gfd)
     url = _origin_url(data)
-    hit = _GITHUB_URL.match(url) if url else None
+    hit = _GITHUB_URL.fullmatch(url) if url else None
     retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
     return retval
 
 
 def checkouts(policy):
-    """[(owner/name, path relative to the channel's cwd)] for the GitHub
+    """([(owner/name, path relative to the channel's cwd)], partial) for the GitHub
     checkouts found where the agent works (#637): the cwd itself, its direct
     children, and clone_repo's repos/<owner>/<name>, each kept when its origin
     is in `github_repos` (every one when that is empty).
@@ -295,18 +304,23 @@ def checkouts(policy):
             return []
 
     found = []
+    budget = {"left": _SCAN_CANDIDATES, "until": time.monotonic() + _SCAN_SECONDS, "partial": False}
 
     def visit(fd, rel):
+        if budget["left"] <= 0 or time.monotonic() > budget["until"] or len(found) >= _SCAN_LISTED:
+            budget["partial"] = True
+            return
+        budget["left"] -= 1
         repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)))
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
             found.append((repo, rel))
 
     if not seen_at("."):
-        return found
+        return (found, False)
     try:
         root = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
-        return found
+        return (found, False)
     try:
         visit(root, ".")
         for name in names(root):
@@ -343,13 +357,14 @@ def checkouts(policy):
                 os.close(fd)
     finally:
         os.close(root)
-    return found
+    retval = (found, budget["partial"])
+    return retval
 
 
 def checkouts_block(policy):
     """The prompt block naming those checkouts, so the agent stops guessing a
     path (#637). Empty when there are none and no github_repos to clone."""
-    found = checkouts(policy)
+    found, partial = checkouts(policy)
     if not found and not policy.get("github_repos"):
         return ""
     lines = ["## Repositories checked out here",
@@ -361,6 +376,8 @@ def checkouts_block(policy):
                  "." if policy.get("per_user_env") or policy.get("user_env") else
                  ", or clone it with clone_repo, which puts it at repos/<owner>/<name>.")]
     lines += [f"- {repo}: {path}" for repo, path in found] or ["- none found"]
+    if partial:
+        lines.append("- (the scan stopped at its limit; there may be more)")
     retval = "\n".join(lines)
     return retval
 

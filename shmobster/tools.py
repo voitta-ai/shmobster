@@ -316,12 +316,13 @@ def checkouts(policy):
     budget = {"left": _SCAN_CANDIDATES, "entries": _SCAN_ENTRIES, "partial": False}
 
     def spent():
-        """Whether any limit is reached; once one is, the scan stops where it
-        is, at every level (#675 review)."""
-        if (budget["left"] <= 0 or budget["entries"] <= 0 or len(found) >= _SCAN_LISTED
-                or time.monotonic() >= until):
-            budget["partial"] = True
-        return budget["partial"]
+        """Whether a checkout, time or listing limit is reached; once one is,
+        the scan stops where it is, at every level (#675 review). The entry
+        limit only stops reading directories: names already read are still
+        visited."""
+        if budget["left"] <= 0 or len(found) >= _SCAN_LISTED or time.monotonic() >= until:
+            budget["stop"] = budget["partial"] = True
+        return budget.get("stop", False)
 
     def names(fd):
         """Plain names in the directory at `fd`, read one entry at a time
@@ -330,6 +331,9 @@ def checkouts(policy):
         try:
             with os.scandir(fd) as it:
                 for entry in it:
+                    if budget["entries"] <= 0:
+                        budget["partial"] = True
+                        break
                     budget["entries"] -= 1
                     if spent():
                         break
@@ -354,44 +358,53 @@ def checkouts(policy):
         root = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return (found, False)
+    def scan_repos(fd):
+        for owner in names(fd):
+            if spent():
+                break
+            if not seen_at(f"repos/{owner}"):
+                continue
+            ofd = _opendir(owner, fd)
+            if ofd is None:
+                continue
+            try:
+                for repo_name in names(ofd):
+                    if spent():
+                        break
+                    rel = f"repos/{owner}/{repo_name}"
+                    if not seen_at(rel):
+                        continue
+                    rfd = _opendir(repo_name, ofd)
+                    if rfd is None:
+                        continue
+                    try:
+                        visit(rfd, rel)
+                    finally:
+                        os.close(rfd)
+            finally:
+                os.close(ofd)
+
     try:
         visit(root, ".")
+        # clone_repo's layout first, opened by name, so a crowded working
+        # directory cannot spend the entry budget before it is reached.
+        if seen_at("repos"):
+            rfd = _opendir("repos", root)
+            if rfd is not None:
+                try:
+                    scan_repos(rfd)
+                finally:
+                    os.close(rfd)
         for name in names(root):
             if spent():
                 break
-            if not seen_at(name):
+            if name == "repos" or not seen_at(name):
                 continue
             fd = _opendir(name, root)
             if fd is None:
                 continue
             try:
                 visit(fd, name)
-                if name != "repos":
-                    continue
-                for owner in names(fd):
-                    if spent():
-                        break
-                    if not seen_at(f"repos/{owner}"):
-                        continue
-                    ofd = _opendir(owner, fd)
-                    if ofd is None:
-                        continue
-                    try:
-                        for repo_name in names(ofd):
-                            if spent():
-                                break
-                            rel = f"repos/{owner}/{repo_name}"
-                            if not seen_at(rel):
-                                continue
-                            rfd = _opendir(repo_name, ofd)
-                            if rfd is None:
-                                continue
-                            try:
-                                visit(rfd, rel)
-                            finally:
-                                os.close(rfd)
-                    finally:
-                        os.close(ofd)
             finally:
                 os.close(fd)
     finally:

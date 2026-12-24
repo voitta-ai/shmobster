@@ -227,7 +227,7 @@ def _origin_url(data, timeout=None):
     if proc.returncode != 0:
         return None
     # `key\nvalue\0` per entry, whole: a value can hold a newline.
-    url = None
+    urls = []
     for entry in proc.stdout.split(b"\0"):
         key, _, value = entry.partition(b"\n")
         k = key.decode("utf-8", errors="replace").lower()
@@ -238,9 +238,11 @@ def _origin_url(data, timeout=None):
             return None
         # Exactly as git emits it: section and name come lowercased, the
         # subsection keeps its case, and `Origin` is another remote.
-        if url is None and key == b"remote.origin.url" and value:
-            url = value.decode("utf-8", errors="replace")
-    return url
+        if key == b"remote.origin.url":
+            # An empty value resets the list, as git reads it (#675 review);
+            # git fetches from the first URL left.
+            urls = urls + [value] if value else []
+    return urls[0].decode("utf-8", errors="replace") if urls else None
 
 
 # The scan runs before every turn, so it is bounded (#675 review): this many

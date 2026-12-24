@@ -3399,20 +3399,37 @@ def _cd_failure(target, policy):
         except OSError:
             continue
         hidden_ids.add((st.st_dev, st.st_ino))
-    path = base
-    for part in [p for p in os.path.relpath(target, base).split(os.sep) if p not in ("", ".")]:
-        path = os.path.join(path, part)
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
-            return MISSING_DIR
-        except OSError:
-            return None
-        # A link, or an excluded directory reached by another spelling.
-        if stat.S_ISLNK(st.st_mode) or (st.st_dev, st.st_ino) in hidden_ids:
-            return None
-        if not stat.S_ISDIR(st.st_mode):
-            return MISSING_DIR
+    # Each component opened relative to its verified parent, never through a
+    # link, so a directory swapped for a link mid-walk cannot lead it out of
+    # the root (#675 review). Anything it cannot establish parks as before.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    try:
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return None
+    try:
+        for part in [p for p in os.path.relpath(target, base).split(os.sep) if p not in ("", ".")]:
+            if part == "..":
+                return None
+            try:
+                nxt = os.open(part, flags, dir_fd=fd)
+            except OSError:
+                try:
+                    st = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return MISSING_DIR
+                except OSError:
+                    return None
+                # A file where a directory should be fails `cd` as well; a
+                # link, or anything else, is not this walk's to judge.
+                return MISSING_DIR if stat.S_ISREG(st.st_mode) else None
+            os.close(fd)
+            fd = nxt
+            st = os.fstat(fd)
+            if (st.st_dev, st.st_ino) in hidden_ids:
+                return None
+    finally:
+        os.close(fd)
     return None
 
 

@@ -288,6 +288,33 @@ def _opendir(name, dir_fd, hidden_ids=frozenset()):
     return fd
 
 
+_HEAD_RE = re.compile(rb"(ref: refs/\S+|[0-9a-f]{40}|[0-9a-f]{64})\n?")
+
+
+def _is_git_dir(gfd, hidden_ids):
+    """Whether the `.git` open at `gfd` passes git's own repository check:
+    HEAD a regular file holding a ref under refs/ or an object id, and
+    objects/ and refs/ directories, all reached with no link followed."""
+    for name in ("objects", "refs"):
+        fd = _opendir(name, gfd, hidden_ids)
+        if fd is None:
+            return False
+        os.close(fd)
+    try:
+        fd = os.open("HEAD", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gfd)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode) or _ident(fd) in hidden_ids:
+            return False
+        data = os.read(fd, 257)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return len(data) <= 256 and _HEAD_RE.fullmatch(data) is not None
+
+
 def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
     """owner/name of the GitHub origin of the checkout open at `dir_fd`, read
     as text from its .git/config -- no git is run on a tree the channel
@@ -297,13 +324,10 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
     gfd = _opendir(".git", dir_fd, hidden_ids)
     if gfd is None:
         return None
-    # git does not take a directory without HEAD for a repository, and would
-    # find an enclosing one instead (#675 review).
-    try:
-        if not stat.S_ISREG(os.stat("HEAD", dir_fd=gfd, follow_symlinks=False).st_mode):
-            os.close(gfd)
-            return None
-    except OSError:
+    # git takes a directory for a repository only with a valid HEAD and
+    # objects/ and refs/ (setup.c is_git_directory), and otherwise finds an
+    # enclosing one (#675 review).
+    if not _is_git_dir(gfd, hidden_ids):
         os.close(gfd)
         return None
     # A `commondir` entry points git at another directory's config (#675

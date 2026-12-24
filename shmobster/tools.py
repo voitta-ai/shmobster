@@ -209,7 +209,7 @@ _GITHUB_URL = re.compile(
 
 
 def _origin_url(data, timeout=None):
-    """The origin URL of a config file's bytes, by git's own parser (#675
+    """([origin URLs], [origin push URLs]) of a config file's bytes, by git's own parser (#675
     review): git reads them from stdin, so it opens no path in the channel's
     tree, with includes off and no other config consulted. None when there is
     none, when git fails, or when the file rewrites URLs (`url.*.insteadOf`,
@@ -227,7 +227,7 @@ def _origin_url(data, timeout=None):
     if proc.returncode != 0:
         return None
     # `key\nvalue\0` per entry, whole: a value can hold a newline.
-    urls = []
+    urls, pushurls = [], []
     for entry in proc.stdout.split(b"\0"):
         key, _, value = entry.partition(b"\n")
         k = key.decode("utf-8", errors="replace").lower()
@@ -242,13 +242,17 @@ def _origin_url(data, timeout=None):
             return None
         # Exactly as git emits it: section and name come lowercased, the
         # subsection keeps its case, and `Origin` is another remote.
-        if key == b"remote.origin.url":
+        if key in (b"remote.origin.url", b"remote.origin.pushurl"):
             # An empty value resets the list in newer git and not in older
             # (#675 review), so which URL git uses depends on the host's git.
             if not value:
                 return None
-            urls.append(value)
-    return urls[0].decode("utf-8", errors="replace") if urls else None
+            pushurls.append(value) if key.endswith(b"pushurl") else urls.append(value)
+    if not urls:
+        return None
+    retval = ([u.decode("utf-8", errors="replace") for u in urls],
+              [u.decode("utf-8", errors="replace") for u in pushurls])
+    return retval
 
 
 # The scan runs before every turn, so it is bounded (#675 review): this many
@@ -296,7 +300,8 @@ def _global_rewrites(policy):
     rewrites in the system and
     global git config the channel's git also reads, or None when that
     cannot be established: the channel sets its own HOME or git config, that
-    config has a conditional include, or git fails (#675 review)."""
+    config has a conditional include or an origin of its own, or git fails
+    (#675 review)."""
     names = set(policy.get("env") or ())
     for key in ("user_env", "per_user_env"):
         for v in (policy.get(key) or {}).values():
@@ -307,7 +312,7 @@ def _global_rewrites(policy):
            if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
     try:
         proc = subprocess.run(
-            ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path)$"],
+            ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=env,
             timeout=_GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
@@ -322,7 +327,9 @@ def _global_rewrites(policy):
         k = key.decode("utf-8", errors="replace")
         # A conditional include loads rules that depend on the checkout git
         # runs in, which one reading from / cannot see (#675 review).
-        if k.lower().startswith("includeif."):
+        # Nor can it judge an origin defined there, which git adds to every
+        # checkout's own.
+        if k.lower().startswith(("includeif.", "remote.origin.")):
             return None
         kind = k.lower().rsplit(".", 1)[-1]
         if not k.lower().startswith("url.") or kind not in rules:
@@ -416,21 +423,30 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset(), rules=None):
     finally:
         os.close(fd)
         os.close(gfd)
-    url = _origin_url(data, timeout)
-    hit = _GITHUB_URL.fullmatch(url) if url else None
+    got = _origin_url(data, timeout)
+    if got is None:
+        return None
+    urls, pushurls = got
+    hit = _GITHUB_URL.fullmatch(urls[0])
     if hit is None:
         return None
-    # The name must survive the operator's own rewrites (an https-to-ssh
-    # rule keeps it); one that changes it is not the repository git uses.
-    # Fetch uses insteadOf; push uses pushInsteadOf, else insteadOf.
+    # Every place git would fetch from or push to must name this repository
+    # after the operator's own rewrites (an https-to-ssh rule keeps it), as
+    # git resolves them (#675 review): fetch from the first URL with
+    # insteadOf; push to each pushurl with insteadOf, or with none, to each
+    # URL with pushInsteadOf where one matches, else insteadOf.
     rules = rules or {"insteadof": [], "pushinsteadof": []}
-    push = rules["pushinsteadof"]
-    for rewritten in (_rewritten(url, rules["insteadof"]),
-                      _rewritten(url, push) if any(url.startswith(r[0]) for r in push)
-                      else _rewritten(url, rules["insteadof"])):
-        again = _GITHUB_URL.fullmatch(rewritten)
-        if again is None or (again.group(1).lower(), again.group(2).lower()) != (
-                hit.group(1).lower(), hit.group(2).lower()):
+    fetch_rw, push_rw = rules["insteadof"], rules["pushinsteadof"]
+    targets = [_rewritten(urls[0], fetch_rw)]
+    if pushurls:
+        targets += [_rewritten(u, fetch_rw) for u in pushurls]
+    else:
+        targets += [_rewritten(u, push_rw) if any(u.startswith(r[0]) for r in push_rw)
+                    else _rewritten(u, fetch_rw) for u in urls]
+    want = (hit.group(1).lower(), hit.group(2).lower())
+    for target in targets:
+        again = _GITHUB_URL.fullmatch(target)
+        if again is None or (again.group(1).lower(), again.group(2).lower()) != want:
             return None
     retval = f"{hit.group(1)}/{hit.group(2)}"
     return retval

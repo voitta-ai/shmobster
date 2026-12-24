@@ -208,6 +208,13 @@ _GITHUB_URL = re.compile(
     re.IGNORECASE | re.ASCII)
 
 
+def _scan_git():
+    """The git the checkout scan runs: an absolute path found on the
+    service's own PATH, never the channel's (#675 review), or plain "git"
+    when none is found, which then fails like any other git error."""
+    return shutil.which("git", path=os.environ.get("PATH", "/usr/bin:/bin")) or "git"
+
+
 def _origin_url(data, timeout=None):
     """([origin URLs], [origin push URLs]) of a config file's bytes, by git's own parser (#675
     review): git reads them from stdin, so it opens no path in the channel's
@@ -219,7 +226,7 @@ def _origin_url(data, timeout=None):
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull}
     try:
         proc = subprocess.run(
-            ["git", "config", "--file", "-", "--no-includes", "--null", "--list"],
+            [_scan_git(), "config", "--file", "-", "--no-includes", "--null", "--list"],
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd="/", env=env, timeout=timeout or _GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
@@ -311,13 +318,18 @@ def _global_rewrites(policy):
     # The environment the channel's own git runs with (#675 review): the
     # same floor, git config additions and passthrough, so the scan reads
     # the config files and GIT_CONFIG_* entries that git would.
-    env = child_env(policy)
-    # GIT_CONFIG selects the file `git config` reads, but remote operations
-    # ignore it (#675 review), so the probe must not see it either.
-    env.pop("GIT_CONFIG", None)
+    # The git config inputs the channel's own git gets (gitcfg's entries and
+    # any passed through) and nothing else: no channel PATH, loader or
+    # credential variable reaches this host-side run (#675 review). GIT_CONFIG
+    # selects the file `git config` reads but remote operations ignore it,
+    # so it is left out too.
+    child = child_env(policy)
+    env = {k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")}
+    env.update({k: os.environ[k] for k in ("HOME", "XDG_CONFIG_HOME") if k in os.environ})
+    env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
     try:
         proc = subprocess.run(
-            ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],
+            [_scan_git(), "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=env,
             timeout=_GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):

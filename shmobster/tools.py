@@ -341,9 +341,18 @@ def _global_rewrites(policy):
 
 
 def _rewritten(url, rules):
-    """`url` as git rewrites it: the longest matching insteadOf prefix wins."""
-    best = max((r for r in rules if url.startswith(r[0])), key=lambda r: len(r[0]), default=None)
-    return url if best is None else best[1] + url[len(best[0]):]
+    """`url` as git rewrites it: the longest matching insteadOf prefix wins.
+    None when different bases tie for it: git breaks that tie by the order
+    the bases first appear across every config it reads, which this does
+    not model (#675 review)."""
+    hits = [r for r in rules if url.startswith(r[0])]
+    if not hits:
+        return url
+    longest = max(len(r[0]) for r in hits)
+    bases = {r[1] for r in hits if len(r[0]) == longest}
+    if len(bases) != 1:
+        return None
+    return bases.pop() + url[longest:]
 
 
 _HEAD_RE = re.compile(rb"(ref: refs/\S+|[0-9a-f]{40}|[0-9a-f]{64})\n?")
@@ -447,7 +456,7 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset(), rules=None):
                     else _rewritten(u, fetch_rw) for u in urls]
     want = (hit.group(1).lower(), hit.group(2).lower())
     for target in targets:
-        again = _GITHUB_URL.fullmatch(target)
+        again = _GITHUB_URL.fullmatch(target) if target is not None else None
         if again is None or (again.group(1).lower(), again.group(2).lower()) != want:
             return None
     retval = f"{hit.group(1)}/{hit.group(2)}"

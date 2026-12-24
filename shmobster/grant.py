@@ -3308,10 +3308,13 @@ NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
 
 
 def _writes_no_file(redirect):
-    """Whether a redirect node can write no file: input, a here-string or
-    here-document, a descriptor duplication, or output to /dev/null."""
-    if redirect.type in ("heredoc_redirect", "herestring_redirect"):
-        return True
+    """Whether a redirect node can write no file and hides nothing: input, a
+    here-string of one plain word or string, a descriptor duplication, or
+    output to /dev/null. Never a here-document: tree-sitter puts the rest of
+    its opener line (`<<EOF || git push`) inside the redirect node (#675
+    review)."""
+    if redirect.type == "herestring_redirect":
+        return all(c.type in ("word", "raw_string") for c in redirect.named_children)
     if redirect.type != "file_redirect":
         return False
     ops = [c.type for c in redirect.children if not c.is_named]

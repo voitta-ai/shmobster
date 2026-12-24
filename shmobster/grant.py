@@ -3403,10 +3403,20 @@ def _cd_failure(target, policy):
     # link, so a directory swapped for a link mid-walk cannot lead it out of
     # the root (#675 review). Anything it cannot establish parks as before.
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # The root too, from / (#675 review): `base` is a realpath, so a link on
+    # the way to it means something was swapped, and the walk stops.
     try:
-        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return None
+    for part in [p for p in base.split(os.sep) if p]:
+        try:
+            nxt = os.open(part, flags, dir_fd=fd)
+        except OSError:
+            os.close(fd)
+            return None
+        os.close(fd)
+        fd = nxt
     try:
         for part in [p for p in os.path.relpath(target, base).split(os.sep) if p not in ("", ".")]:
             if part == "..":

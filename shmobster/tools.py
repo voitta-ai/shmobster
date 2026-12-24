@@ -233,6 +233,10 @@ def _origin_url(data, timeout=None):
         k = key.decode("utf-8", errors="replace").lower()
         if k.startswith("url.") and (k.endswith(".insteadof") or k.endswith(".pushinsteadof")):
             return None
+        # Per-worktree config (.git/config.worktree) is read on top (#675
+        # review); whatever its value, the file alone no longer decides.
+        if k == "extensions.worktreeconfig":
+            return None
         # An include could hold such a rule, or another origin (#675 review).
         if k == "include.path" or (k.startswith("includeif.") and k.endswith(".path")):
             return None

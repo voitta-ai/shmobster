@@ -293,6 +293,17 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
     gfd = _opendir(".git", dir_fd, hidden_ids)
     if gfd is None:
         return None
+    # A `commondir` entry points git at another directory's config (#675
+    # review): the checkout is left out unless it is established absent.
+    try:
+        os.stat("commondir", dir_fd=gfd, follow_symlinks=False)
+        os.close(gfd)
+        return None
+    except FileNotFoundError:
+        pass
+    except OSError:
+        os.close(gfd)
+        return None
     try:
         fd = os.open("config", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gfd)
     except OSError:
@@ -396,11 +407,22 @@ def checkouts(policy):
 
     if not seen_at("."):
         return (found, False)
+    # From / with no link followed (#675 review): `cwd` is a realpath, so a
+    # link on the way means a swap, and nothing is listed.
     try:
-        root = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY)
+        root = os.open(os.sep, os.O_RDONLY | os.O_DIRECTORY)
     except OSError:
         return (found, False)
-    if _ident(root) in hidden_ids:
+    parts = [p for p in cwd.split(os.sep) if p]
+    for i, part in enumerate(parts):
+        # Only the working directory itself is held to the exclusions, as
+        # before; with no link followed, the path cannot lead elsewhere.
+        nxt = _opendir(part, root, hidden_ids if i == len(parts) - 1 else frozenset())
+        os.close(root)
+        if nxt is None:
+            return (found, False)
+        root = nxt
+    if not parts and _ident(root) in hidden_ids:
         os.close(root)
         return (found, False)
     def scan_repos(fd):

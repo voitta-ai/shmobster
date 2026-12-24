@@ -204,7 +204,8 @@ def _publish(src, root, parts, name):
 _GITHUB_URL = re.compile(
     r"^(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/|(?:[^@/:\s]+@)?github\.com:)"
     r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
-    re.IGNORECASE)
+    # ASCII only: Unicode case folding matched gİthub.com (#675 review).
+    re.IGNORECASE | re.ASCII)
 
 
 def _origin_url(data, timeout=None):

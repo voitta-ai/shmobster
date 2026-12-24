@@ -308,8 +308,10 @@ def _global_rewrites(policy):
             names |= set(v) if isinstance(v, dict) else set()
     if any(n in _CONFIG_ENV or n.startswith("GIT_CONFIG") for n in names):
         return None
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+    # The environment the channel's own git runs with (#675 review): the
+    # same floor, git config additions and passthrough, so the scan reads
+    # the config files and GIT_CONFIG_* entries that git would.
+    env = child_env(policy)
     try:
         proc = subprocess.run(
             ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],

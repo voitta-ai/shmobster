@@ -208,24 +208,32 @@ _GITHUB_URL = re.compile(
 
 
 def _origin_url(data, timeout=None):
-    """The URL `git remote get-url origin` would give for a config file's
-    bytes, by git's own parser (#675 review): git reads them from stdin, so it
-    opens no path in the channel's tree, with includes off and no other
-    config consulted. None when there is none or git fails."""
+    """The origin URL of a config file's bytes, by git's own parser (#675
+    review): git reads them from stdin, so it opens no path in the channel's
+    tree, with includes off and no other config consulted. None when there is
+    none, when git fails, or when the file rewrites URLs (`url.*.insteadOf`,
+    `pushInsteadOf`): the stored value is then not the one git would use."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull}
     try:
         proc = subprocess.run(
-            ["git", "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url"],
+            ["git", "config", "--file", "-", "--no-includes", "--null", "--list"],
             input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             cwd="/", env=env, timeout=timeout or _GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
-    # NUL-terminated, whole: a value can hold a newline, and its first line
-    # alone could pass for an allowed URL (#675 review).
-    values = proc.stdout.split(b"\0") if proc.returncode == 0 else []
-    retval = values[0].decode("utf-8", errors="replace") if values and values[0] else None
-    return retval
+    if proc.returncode != 0:
+        return None
+    # `key\nvalue\0` per entry, whole: a value can hold a newline.
+    url = None
+    for entry in proc.stdout.split(b"\0"):
+        key, _, value = entry.partition(b"\n")
+        k = key.decode("utf-8", errors="replace").lower()
+        if k.startswith("url.") and (k.endswith(".insteadof") or k.endswith(".pushinsteadof")):
+            return None
+        if url is None and k == "remote.origin.url" and value:
+            url = value.decode("utf-8", errors="replace")
+    return url
 
 
 # The scan runs before every turn, so it is bounded (#675 review): this many

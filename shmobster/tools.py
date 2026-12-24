@@ -295,8 +295,8 @@ def _global_rewrites(policy):
     """{"insteadof": [(prefix, base)], "pushinsteadof": [...]} for the URL
     rewrites in the system and
     global git config the channel's git also reads, or None when that
-    cannot be established: the channel sets its own HOME or git config, or
-    git fails (#675 review)."""
+    cannot be established: the channel sets its own HOME or git config, that
+    config has a conditional include, or git fails (#675 review)."""
     names = set(policy.get("env") or ())
     for key in ("user_env", "per_user_env"):
         for v in (policy.get(key) or {}).values():
@@ -307,7 +307,7 @@ def _global_rewrites(policy):
            if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
     try:
         proc = subprocess.run(
-            ["git", "config", "--null", "--get-regexp", r"^url\..*\.(push)?insteadof$"],
+            ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path)$"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=env,
             timeout=_GIT_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
@@ -320,6 +320,10 @@ def _global_rewrites(policy):
     for entry in proc.stdout.split(b"\0"):
         key, _, value = entry.partition(b"\n")
         k = key.decode("utf-8", errors="replace")
+        # A conditional include loads rules that depend on the checkout git
+        # runs in, which one reading from / cannot see (#675 review).
+        if k.lower().startswith("includeif."):
+            return None
         kind = k.lower().rsplit(".", 1)[-1]
         if not k.lower().startswith("url.") or kind not in rules:
             continue

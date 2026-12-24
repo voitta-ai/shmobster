@@ -329,8 +329,14 @@ def _global_rewrites(policy):
         return None
     # The channel must run the same git the probe does: another install can
     # read another system config (#675 review).
-    theirs = shutil.which("git", path=child.get("PATH", ""))
-    if theirs is None or os.path.realpath(theirs) != os.path.realpath(_scan_git()):
+    # Only absolute PATH entries: a relative or empty one resolves from
+    # whatever directory the command runs in (#675 review).
+    their_path = child.get("PATH", "")
+    if any(not os.path.isabs(d) for d in their_path.split(os.pathsep)):
+        return None
+    theirs, ours = shutil.which("git", path=their_path), _scan_git()
+    if (theirs is None or not os.path.isabs(ours)
+            or os.path.realpath(theirs) != os.path.realpath(ours)):
         return None
     env = {k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")}
     # As channel git gets them, unset where it has them unset (#675 review).

@@ -235,7 +235,9 @@ def _origin_url(data, timeout=None):
         # An include could hold such a rule, or another origin (#675 review).
         if k == "include.path" or (k.startswith("includeif.") and k.endswith(".path")):
             return None
-        if url is None and k == "remote.origin.url" and value:
+        # Exactly as git emits it: section and name come lowercased, the
+        # subsection keeps its case, and `Origin` is another remote.
+        if url is None and key == b"remote.origin.url" and value:
             url = value.decode("utf-8", errors="replace")
     return url
 

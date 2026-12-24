@@ -239,9 +239,11 @@ def _origin_url(data, timeout=None):
         # Exactly as git emits it: section and name come lowercased, the
         # subsection keeps its case, and `Origin` is another remote.
         if key == b"remote.origin.url":
-            # An empty value resets the list, as git reads it (#675 review);
-            # git fetches from the first URL left.
-            urls = urls + [value] if value else []
+            # An empty value resets the list in newer git and not in older
+            # (#675 review), so which URL git uses depends on the host's git.
+            if not value:
+                return None
+            urls.append(value)
     return urls[0].decode("utf-8", errors="replace") if urls else None
 
 

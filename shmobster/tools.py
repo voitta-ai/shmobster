@@ -288,6 +288,51 @@ def _opendir(name, dir_fd, hidden_ids=frozenset()):
     return fd
 
 
+_CONFIG_ENV = ("HOME", "XDG_CONFIG_HOME")
+
+
+def _global_rewrites(policy):
+    """{"insteadof": [(prefix, base)], "pushinsteadof": [...]} for the URL
+    rewrites in the system and
+    global git config the channel's git also reads, or None when that
+    cannot be established: the channel sets its own HOME or git config, or
+    git fails (#675 review)."""
+    names = set(policy.get("env") or ())
+    for key in ("user_env", "per_user_env"):
+        for v in (policy.get(key) or {}).values():
+            names |= set(v) if isinstance(v, dict) else set()
+    if any(n in _CONFIG_ENV or n.startswith("GIT_CONFIG") for n in names):
+        return None
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("GIT_") or k.startswith("GIT_CONFIG")}
+    try:
+        proc = subprocess.run(
+            ["git", "config", "--null", "--get-regexp", r"^url\..*\.(push)?insteadof$"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=env,
+            timeout=_GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rules = {"insteadof": [], "pushinsteadof": []}
+    if proc.returncode == 1 and not proc.stdout:
+        return rules
+    if proc.returncode != 0:
+        return None
+    for entry in proc.stdout.split(b"\0"):
+        key, _, value = entry.partition(b"\n")
+        k = key.decode("utf-8", errors="replace")
+        kind = k.lower().rsplit(".", 1)[-1]
+        if not k.lower().startswith("url.") or kind not in rules:
+            continue
+        rules[kind].append((value.decode("utf-8", errors="replace"), k[4:-len(kind) - 1]))
+    return rules
+
+
+def _rewritten(url, rules):
+    """`url` as git rewrites it: the longest matching insteadOf prefix wins."""
+    best = max((r for r in rules if url.startswith(r[0])), key=lambda r: len(r[0]), default=None)
+    return url if best is None else best[1] + url[len(best[0]):]
+
+
 _HEAD_RE = re.compile(rb"(ref: refs/\S+|[0-9a-f]{40}|[0-9a-f]{64})\n?")
 
 
@@ -315,7 +360,7 @@ def _is_git_dir(gfd, hidden_ids):
     return len(data) <= 256 and _HEAD_RE.fullmatch(data) is not None
 
 
-def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
+def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset(), rules=None):
     """owner/name of the GitHub origin of the checkout open at `dir_fd`, read
     as text from its .git/config -- no git is run on a tree the channel
     writes -- or None. `seen(rel)` says whether a path under it may be read."""
@@ -369,7 +414,21 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
         os.close(gfd)
     url = _origin_url(data, timeout)
     hit = _GITHUB_URL.fullmatch(url) if url else None
-    retval = f"{hit.group(1)}/{hit.group(2)}" if hit else None
+    if hit is None:
+        return None
+    # The name must survive the operator's own rewrites (an https-to-ssh
+    # rule keeps it); one that changes it is not the repository git uses.
+    # Fetch uses insteadOf; push uses pushInsteadOf, else insteadOf.
+    rules = rules or {"insteadof": [], "pushinsteadof": []}
+    push = rules["pushinsteadof"]
+    for rewritten in (_rewritten(url, rules["insteadof"]),
+                      _rewritten(url, push) if any(url.startswith(r[0]) for r in push)
+                      else _rewritten(url, rules["insteadof"])):
+        again = _GITHUB_URL.fullmatch(rewritten)
+        if again is None or (again.group(1).lower(), again.group(2).lower()) != (
+                hit.group(1).lower(), hit.group(2).lower()):
+            return None
+    retval = f"{hit.group(1)}/{hit.group(2)}"
     return retval
 
 
@@ -402,6 +461,9 @@ def checkouts(policy):
         return not any(sandbox._under(path, h) for h in hidden)
 
     found = []
+    rules = _global_rewrites(policy)
+    if rules is None:
+        return (found, False)
     until = time.monotonic() + _SCAN_SECONDS
     budget = {"left": _SCAN_CANDIDATES, "entries": _SCAN_ENTRIES, "partial": False}
 
@@ -438,7 +500,7 @@ def checkouts(policy):
             return
         budget["left"] -= 1
         left = max(0.1, min(_GIT_TIMEOUT, until - time.monotonic()))
-        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)), left, hidden_ids)
+        repo = _origin(fd, lambda sub: seen_at(os.path.join(rel, sub)), left, hidden_ids, rules)
         if repo and (not allowed or any(fnmatch.fnmatch(repo.lower(), p.lower()) for p in allowed)):
             found.append((repo, rel))
 

@@ -312,6 +312,9 @@ def _global_rewrites(policy):
     # same floor, git config additions and passthrough, so the scan reads
     # the config files and GIT_CONFIG_* entries that git would.
     env = child_env(policy)
+    # GIT_CONFIG selects the file `git config` reads, but remote operations
+    # ignore it (#675 review), so the probe must not see it either.
+    env.pop("GIT_CONFIG", None)
     try:
         proc = subprocess.run(
             ["git", "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],

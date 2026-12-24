@@ -3322,16 +3322,20 @@ def _leading_cd(root):
     if len(stmts) != 1:
         return None
 
-    def later(n):
+    # Iterative and bounded (#675 review): a deeply nested later branch the
+    # walker never entered must not exhaust the stack; past the budget the
+    # shortcut is declined and the walker's own answer stands.
+    stack, budget = [stmts[0]], 2000
+    while stack:
+        budget -= 1
+        if budget < 0:
+            return None
+        n = stack.pop()
         if n.type == "heredoc_redirect":
-            return False
-        if n.type == "list":
-            if any(c.type != "&&" for c in n.children if not c.is_named):
-                return False
-        return all(later(c) for c in n.named_children)
-
-    if not later(stmts[0]):
-        return None
+            return None
+        if n.type == "list" and any(c.type != "&&" for c in n.children if not c.is_named):
+            return None
+        stack.extend(n.named_children)
     node = stmts[0]
     while node.type == "list":
         node = node.named_children[0]

@@ -3382,6 +3382,10 @@ def _cd_failure(target, policy):
     # case-insensitive volume included -- is never looked at.
     base = next((r for r in writes + reads if sandbox._under(target, r)), None)
     if base is None:
+        # Another case of a readable root may be that root itself on a
+        # case-insensitive volume, so it is not called unreadable (#675 review).
+        if any(sandbox._under(folded, r.casefold()) for r in writes + reads):
+            return None
         if any(sandbox._under(folded, d.casefold()) for d in deny):
             return UNREADABLE_DIR
         return None

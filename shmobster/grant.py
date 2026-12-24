@@ -1681,6 +1681,7 @@ class _Walker:
         # A literal `cd` to a directory that does not exist, as the command's
         # first segment, so nothing before it could have made it (#637).
         self.missing_dir = None
+        self.cd_seen = False
         # What each granted command rebuilds to (#650 step 3), by byte span.
         self.built = {}
         # Raised while walking a single command whose stdin is a heredoc.
@@ -2402,6 +2403,7 @@ class _Walker:
         if self.in_pipeline:
             # A pipeline's `cd` runs in its own subshell and moves nothing.
             return (True, "cd")
+        first_cd, self.cd_seen = not self.cd_seen, True
         env = self._env_names()
         word = _plain_word(args[0], self.src) if len(args) == 1 else None
         if not args:
@@ -2416,7 +2418,7 @@ class _Walker:
                 targets = [None]
             else:
                 targets = [_logical(_resolve(target, d, quoted)) for d in self.dirs]
-                if not self.reasons and targets and None not in targets:
+                if first_cd and not self.reasons and targets and None not in targets:
                     whys = [_cd_failure(t, self.policy) for t in targets]
                     if all(whys):
                         self.missing_dir = whys[0] + target
@@ -3307,56 +3309,39 @@ UNREADABLE_DIR = "cd: outside what this channel can read: "
 NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
 
 
-def _writes_no_file(redirect):
-    """Whether a redirect node can write no file and hides nothing: input, a
-    here-string of one plain word or string, a descriptor duplication, or
-    output to /dev/null. Never a here-document: tree-sitter puts the rest of
-    its opener line (`<<EOF || git push`) inside the redirect node (#675
-    review)."""
-    if redirect.type == "herestring_redirect":
-        return all(c.type in ("word", "raw_string") for c in redirect.named_children)
-    if redirect.type != "file_redirect":
-        return False
-    ops = [c.type for c in redirect.children if not c.is_named]
-    dest = redirect.named_children[-1] if redirect.named_children else None
-    if ops in (["<"],):
-        return True
-    if ops in ([">&"], ["<&"]) and dest is not None and dest.type == "number":
-        return True
-    retval = (ops in ([">"], [">>"], ["&>"], ["&>>"], [">|"]) and dest is not None
-              and dest.type == "word" and dest.text == b"/dev/null")
-    return retval
-
-
-def _and_only(root):
-    """Whether the program is one statement of commands and pipelines joined
-    only by `&&`, so a failed first `cd` leaves nothing in it to run."""
+def _leading_cd(root):
+    """The command node of a bare `cd WORD` that opens a program which is one
+    statement joined only by `&&`, or None (#675 review). A positive shape:
+    the `cd` has no redirect, no assignment and one argument, and is reached
+    only through `&&` lists, never through a pipeline or a redirected
+    statement, so a failed `cd` leaves nothing in the program to run. The
+    rest of the chain must be `&&` all the way down too (tree-sitter can nest
+    a `||` list inside a pipeline stage), and no here-document anywhere, as
+    tree-sitter puts the rest of its opener line inside the redirect node."""
     stmts = [c for c in root.named_children if c.type != "comment"]
+    if len(stmts) != 1:
+        return None
 
-    def ok(n):
-        if n.type == "command":
-            # A redirect can sit inside the command itself (`>log cd x`).
-            return all(_writes_no_file(c) for c in n.named_children if c.type.endswith("redirect"))
-        if n.type == "pipeline":
-            # tree-sitter can nest a list inside a stage (`cd x || a >f | b`
-            # parses the `||` list as the first stage), so each stage is
-            # held to the same rule (#675 review).
-            return all(ok(c) for c in n.named_children)
-        if n.type == "redirected_statement":
-            # The shell opens a statement's redirects before running it, so a
-            # write there happens even though the `cd` then fails (#675
-            # review): only redirects that write no file are allowed.
-            body = n.child_by_field_name("body")
-            redirects = [c for c in n.named_children
-                         if (c.start_byte, c.end_byte) != (body.start_byte, body.end_byte)] if body else []
-            return body is not None and ok(body) and all(_writes_no_file(c) for c in redirects)
+    def later(n):
+        if n.type == "heredoc_redirect":
+            return False
         if n.type == "list":
-            ops = [c.type for c in n.children if not c.is_named]
-            return all(o == "&&" for o in ops) and all(ok(c) for c in n.named_children)
-        return False
+            if any(c.type != "&&" for c in n.children if not c.is_named):
+                return False
+        return all(later(c) for c in n.named_children)
 
-    retval = len(stmts) == 1 and ok(stmts[0])
-    return retval
+    if not later(stmts[0]):
+        return None
+    node = stmts[0]
+    while node.type == "list":
+        node = node.named_children[0]
+    if node.type != "command":
+        return None
+    kids = node.named_children
+    if (len(kids) != 2 or kids[0].type != "command_name" or kids[0].text != b"cd"
+            or kids[1].type not in ("word", "string", "raw_string")):
+        return None
+    return node
 
 
 def _cd_failure(target, policy):
@@ -3496,7 +3481,7 @@ def judge(command, policy, channel=None, thread_ts=None):
     # Only when the whole command is one `&&` chain: past `;`, `||`, `&` or a
     # newline something still runs after the failed `cd`, and if that is what
     # parked, it is still a question for a human (#675 review).
-    if not ok and walker.missing_dir is not None and _and_only(tree.root_node):
+    if not ok and walker.missing_dir is not None and _leading_cd(tree.root_node) is not None:
         # The shell would fail at that `cd` -- and after `&&` run nothing --
         # so the agent gets the shell's error, not a card for a command that
         # could never work (#637). Nothing runs: a later segment that the

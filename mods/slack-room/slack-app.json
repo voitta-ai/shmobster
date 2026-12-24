@@ -1,0 +1,17 @@
+{
+  "display_information": {
+    "name": "Claude on my machine",
+    "description": "One Claude Code session, connected to a private channel"
+  },
+  "features": {
+    "bot_user": { "display_name": "claude-on-my-machine", "always_online": false }
+  },
+  "oauth_config": {
+    "scopes": { "bot": ["chat:write", "groups:history", "groups:read"] }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}

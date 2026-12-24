@@ -327,6 +327,11 @@ def _global_rewrites(policy):
     if any(k.startswith("GIT_") and not k.startswith("GIT_CONFIG")
            and k != "GIT_TERMINAL_PROMPT" for k in child):
         return None
+    # The channel must run the same git the probe does: another install can
+    # read another system config (#675 review).
+    theirs = shutil.which("git", path=child.get("PATH", ""))
+    if theirs is None or os.path.realpath(theirs) != os.path.realpath(_scan_git()):
+        return None
     env = {k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")}
     # As channel git gets them, unset where it has them unset (#675 review).
     env.update({k: child[k] for k in ("HOME", "XDG_CONFIG_HOME") if k in child})

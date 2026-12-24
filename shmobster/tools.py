@@ -297,6 +297,15 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset()):
     gfd = _opendir(".git", dir_fd, hidden_ids)
     if gfd is None:
         return None
+    # git does not take a directory without HEAD for a repository, and would
+    # find an enclosing one instead (#675 review).
+    try:
+        if not stat.S_ISREG(os.stat("HEAD", dir_fd=gfd, follow_symlinks=False).st_mode):
+            os.close(gfd)
+            return None
+    except OSError:
+        os.close(gfd)
+        return None
     # A `commondir` entry points git at another directory's config (#675
     # review): the checkout is left out unless it is established absent.
     try:

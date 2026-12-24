@@ -3361,24 +3361,34 @@ def _cd_failure(target, policy):
     Never a probe of what the sandbox hides. Under a root it denies, the
     answer is "outside what this channel can read" without touching the
     filesystem: an approved command runs in the same sandbox, so it could not
-    land there either. Elsewhere the path is walked one component at a time
-    with lstat, from a root the channel's own commands can read, and any
-    symlink on the way ends the walk with None: following one would resolve
-    it from outside the sandbox (#675 review). Excluded paths and the
-    deployment's own roots say nothing."""
+    land there either. Under a root the channel reads, the path is walked one
+    component at a time with lstat, and a symlink or an excluded directory on
+    the way ends the walk with None (#675 review). Anywhere else, and for
+    excluded paths and the deployment's own roots, it says nothing."""
     # normpath keeps exactly two leading slashes, which every prefix check
     # below would miss; the kernel reads them as one (#675 review).
     target = os.sep + target.lstrip(os.sep)
     writes, reads, deny = sandbox.roots(policy)
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
-    if any(sandbox._under(target, h) for h in hidden):
+    folded = target.casefold()
+    if any(sandbox._under(folded, h.casefold()) for h in hidden):
         return None
+    # Walked only from a root the channel reads, as spelled (#675 review): a
+    # path anywhere else -- another case of a denied root on a
+    # case-insensitive volume included -- is never looked at.
     base = next((r for r in writes + reads if sandbox._under(target, r)), None)
     if base is None:
-        if any(sandbox._under(target, d) for d in deny):
+        if any(sandbox._under(folded, d.casefold()) for d in deny):
             return UNREADABLE_DIR
-        base = os.sep
+        return None
+    hidden_ids = set()
+    for h in hidden:
+        try:
+            st = os.stat(h)
+        except OSError:
+            continue
+        hidden_ids.add((st.st_dev, st.st_ino))
     path = base
     for part in [p for p in os.path.relpath(target, base).split(os.sep) if p not in ("", ".")]:
         path = os.path.join(path, part)
@@ -3388,7 +3398,8 @@ def _cd_failure(target, policy):
             return MISSING_DIR
         except OSError:
             return None
-        if stat.S_ISLNK(st.st_mode):
+        # A link, or an excluded directory reached by another spelling.
+        if stat.S_ISLNK(st.st_mode) or (st.st_dev, st.st_ino) in hidden_ids:
             return None
         if not stat.S_ISDIR(st.st_mode):
             return MISSING_DIR

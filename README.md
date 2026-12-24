@@ -602,10 +602,13 @@ machine's channel layout is versioned separately from the token/key config:
     the working directory, its direct children and `repos/<owner>/<name>`,
     each named by the GitHub origin in its `.git/config`, kept when that
     origin is in `github_repos`. The scan follows no symlink and skips
-    `exclude`d paths and names with anything but plain name characters. A command that begins with a `cd` that cannot land (a
-    directory that does not exist, or one under a root the sandbox denies)
-    and would otherwise park gets the shell's error back instead, with no
-    card; nothing in it runs.
+    `exclude`d paths and names with anything but plain name characters.
+
+    A command that is one `&&` chain beginning with a `cd` that cannot
+    land (a missing directory under a root the channel reads, or any path
+    under a root the sandbox denies), with no redirect that writes a file,
+    and that would otherwise park, gets the shell's error back instead,
+    with no card; nothing in it runs.
 
     It resolves the **operation's target**, not just the checkout's origin
     (#150): `-R`/`--repo` in both spellings, a `GH_REPO=` environment prefix,

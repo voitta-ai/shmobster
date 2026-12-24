@@ -212,7 +212,8 @@ def _origin_url(data, timeout=None):
     review): git reads them from stdin, so it opens no path in the channel's
     tree, with includes off and no other config consulted. None when there is
     none, when git fails, or when the file rewrites URLs (`url.*.insteadOf`,
-    `pushInsteadOf`): the stored value is then not the one git would use."""
+    `pushInsteadOf`) or includes another file (`include.path`,
+    `includeIf.*.path`): the stored value may then not be the one git uses."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull, "HOME": os.devnull}
     try:
@@ -230,6 +231,9 @@ def _origin_url(data, timeout=None):
         key, _, value = entry.partition(b"\n")
         k = key.decode("utf-8", errors="replace").lower()
         if k.startswith("url.") and (k.endswith(".insteadof") or k.endswith(".pushinsteadof")):
+            return None
+        # An include could hold such a rule, or another origin (#675 review).
+        if k == "include.path" or (k.startswith("includeif.") and k.endswith(".path")):
             return None
         if url is None and k == "remote.origin.url" and value:
             url = value.decode("utf-8", errors="replace")

@@ -3335,7 +3335,10 @@ def _and_only(root):
             # A redirect can sit inside the command itself (`>log cd x`).
             return all(_writes_no_file(c) for c in n.named_children if c.type.endswith("redirect"))
         if n.type == "pipeline":
-            return True
+            # tree-sitter can nest a list inside a stage (`cd x || a >f | b`
+            # parses the `||` list as the first stage), so each stage is
+            # held to the same rule (#675 review).
+            return all(ok(c) for c in n.named_children)
         if n.type == "redirected_statement":
             # The shell opens a statement's redirects before running it, so a
             # write there happens even though the `cd` then fails (#675

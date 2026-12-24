@@ -325,6 +325,11 @@ def _global_rewrites(policy):
     # so it is left out too.
     child = child_env(policy)
     env = {k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")}
+    # A relative config file is found from wherever git runs, which differs
+    # per command (#675 review): nothing can be established.
+    if any(k in ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_GLOBAL") and not os.path.isabs(v)
+           for k, v in env.items()):
+        return None
     env.update({k: os.environ[k] for k in ("HOME", "XDG_CONFIG_HOME") if k in os.environ})
     env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
     try:

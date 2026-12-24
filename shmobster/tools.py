@@ -321,6 +321,12 @@ def _global_rewrites(policy):
     # selects the file `git config` reads but remote operations ignore it,
     # so it is left out too.
     child = child_env(policy)
+    # Any other git variable (GIT_DIR, GIT_COMMON_DIR, GIT_WORK_TREE, ...)
+    # can make channel git use metadata other than the checkout's own
+    # .git, which the scan reads (#675 review).
+    if any(k.startswith("GIT_") and not k.startswith("GIT_CONFIG")
+           and k != "GIT_TERMINAL_PROMPT" for k in child):
+        return None
     env = {k: v for k, v in child.items() if k.startswith("GIT_CONFIG_")}
     # As channel git gets them, unset where it has them unset (#675 review).
     env.update({k: child[k] for k in ("HOME", "XDG_CONFIG_HOME") if k in child})

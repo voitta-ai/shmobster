@@ -568,7 +568,7 @@ def checkouts(policy):
                     budget["entries"] -= 1
                     if spent():
                         break
-                    if _SAFE_NAME.match(entry.name):
+                    if _SAFE_NAME.fullmatch(entry.name):
                         got.append(entry.name)
         except OSError:
             pass

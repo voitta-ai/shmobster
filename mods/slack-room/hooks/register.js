@@ -38,6 +38,8 @@ let people = new Set();
 let agents = new Set();
 // What to call each of them, by ID. Read from Slack when the session connects. Decisions use only the IDs.
 let names = new Map();
+// Names that several of them have. Never a mention, not even of somebody whose name is the first part of one.
+let sharedNames = new Set();
 
 // Set while this session is connected: { id, botId }. A reload of the mod, such as after a changed option, clears it,
 // so a new list of allowed people takes effect only when the person at this machine connects again.
@@ -90,7 +92,11 @@ const readNames = async ($) => {
     if (name) found.set(id, name);
   }
   const all = [...found.values()].map((name) => name.toLowerCase());
-  return new Map([...found].filter(([, name]) => !ids.has(name) && all.filter((one) => one === name.toLowerCase()).length === 1));
+  const isShared = (name) => all.filter((one) => one === name.toLowerCase()).length > 1;
+  return {
+    own: new Map([...found].filter(([, name]) => !ids.has(name) && !isShared(name))),
+    shared: new Set([...found.values()].filter(isShared)),
+  };
 };
 
 // Only the configured people and agents can be mentioned, as @Name, @ID or <@ID>. Claude's text cannot ping the channel or
@@ -98,7 +104,7 @@ const readNames = async ($) => {
 const outgoing = (text) => {
   const ids = new Map([...people, ...agents].flatMap((id) => [[id, id], [nameOf(id), id]]));
   // Longer names first, so that @Ann Lee is not taken for @Ann.
-  const known = [...ids.keys()].sort((a, b) => b.length - a.length).map((name) => name.replaceAll('.', '\\.'));
+  const known = [...ids.keys(), ...sharedNames].sort((a, b) => b.length - a.length).map((name) => name.replaceAll('.', '\\.'));
   const mention = new RegExp(`&lt;@([A-Z0-9]+)&gt;${known.length ? `|(?<![\\p{L}\\p{N}_.])@(${known.join('|')})(?!-?[\\p{L}\\p{N}_])` : ''}`, 'gu');
   return escapeText(text).replace(mention, (whole, id, name) => {
     const retval = name === undefined ? id : ids.get(name);
@@ -117,14 +123,18 @@ const post = async ($, thread, text) => {
 // All messages after `oldest`, over as many pages as it takes.
 const readAll = async ($, method, params) => {
   const messages = [];
-  let cursor;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const answer = await slack($, method, { ...params, limit: PAGE, ...(cursor ? { cursor } : {}) });
+  let more = {};
+  for (let page = 0; more && page < MAX_PAGES; page += 1) {
+    const answer = await slack($, method, { ...params, limit: PAGE, ...more });
     messages.push(...answer.messages);
-    cursor = answer.has_more ? answer.response_metadata?.next_cursor : undefined;
-    if (!cursor) break;
+    const cursor = answer.response_metadata?.next_cursor;
+    if (!answer.has_more) more = undefined;
+    else if (cursor) more = { cursor };
+    // Slack can leave the cursor out. History comes newest first, so the next page is what is older than this one.
+    else if (method === 'conversations.history' && answer.messages.length) more = { latest: answer.messages.at(-1).ts };
+    else break;
   }
-  return { messages, isCut: Boolean(cursor) };
+  return { messages, isCut: Boolean(more) };
 };
 
 // For a notice that nothing depends on.
@@ -191,6 +201,17 @@ const disconnect = ($, why) => {
 const readLink = async ($) => {
   const { value, version } = await $.store.get(LINK, { isVersioned: true });
   return { value, version };
+};
+
+// Replaces the link, if `isWanted` still holds for the one that is there. `before` is the link that was replaced.
+const claim = async ($, wanted, isWanted) => {
+  for (let tries = 0; tries < 5; tries += 1) {
+    const { value, version } = await readLink($);
+    if (!isWanted(value)) break;
+    const { isSet } = await $.store.set(LINK, wanted, { ifVersion: version });
+    if (isSet) return { isSet, before: value };
+  }
+  return { isSet: false };
 };
 
 const track = async ($, thread, ts) => {
@@ -260,7 +281,7 @@ const writerOf = (message) => {
   return retval;
 };
 
-const take = async ($, message, isInThread) => {
+const take = async ($, message, isInThread, linkId) => {
   if (message.subtype && message.subtype !== 'file_share' && message.subtype !== 'bot_message') return;
   const kind = writerOf(message);
   if (!kind) return;
@@ -312,6 +333,8 @@ const take = async ($, message, isInThread) => {
     await tell($, thread, '_I am here. Write what you need after the mention._');
     return;
   }
+  // The connection can have ended during the calls above.
+  if (link?.id !== linkId) return;
   if (waiting >= MAX_WAITING) {
     await tell($, thread, '_Not run: too many messages are waiting already._');
     return;
@@ -325,7 +348,7 @@ const take = async ($, message, isInThread) => {
     agentTurns += 1;
   }
   const files = message.files?.length ? `\n\n[${message.files.length} attached file(s) were not passed on]` : '';
-  enqueue($, { kind, user: message.user, text: text + files, thread, linkId: link.id });
+  enqueue($, { kind, user: message.user, text: text + files, thread, linkId });
 };
 
 const tick = async ($) => {
@@ -373,7 +396,7 @@ const tick = async ($) => {
     if (!isSet) return;
     if (isCut) await tell($, undefined, '_Too many messages arrived while I was away, so I did not read the oldest ones. If one was for me, send it again._');
     found.sort(([a], [b]) => Number(a.ts) - Number(b.ts));
-    for (const [message, isInThread] of found) if (link?.id === linkId) await take($, message, isInThread);
+    for (const [message, isInThread] of found) if (link?.id === linkId) await take($, message, isInThread, linkId);
   } catch (error) {
     $.ui.log(`${reasonOf(error)}`, { level: 'debug' });
   } finally {
@@ -397,22 +420,29 @@ const connect = async ($) => {
     }
     let nameProblem = '';
     try {
-      names = await readNames($);
+      ({ own: names, shared: sharedNames } = await readNames($));
     } catch (error) {
       names = new Map();
+      sharedNames = new Set();
       nameProblem = `\nShowing Slack IDs, because the names could not be read: ${reasonOf(error)}.`;
     }
     const { ts } = await post($, undefined, `_A Claude Code session is connected. Mention <@${botId}> to talk to it._`);
-    disconnect($, 'connecting again');
-    const id = newId(16);
-    // Its own message is where it starts to read, so nothing older is ever run.
-    await $.store.set(LINK, { id, cursor: ts, threads: {} });
-    // The mode can have changed, or the person can have disconnected, during the calls above.
-    const modeNow = await modeOf($);
-    if (attempt !== mine || !MODES.has(modeNow)) {
+    const cancelled = async () => {
       await tell($, undefined, '_The Claude Code session is not connected after all._');
       return 'Not connected. The permission mode changed, or the connection was stopped, before it was ready.';
+    };
+    // The mode can have changed, or the person can have disconnected, during the calls above. This comes before the write,
+    // which ends the connection of any other session.
+    if (!MODES.has(await modeOf($)) || attempt !== mine) return await cancelled();
+    const id = newId(16);
+    // Its own message is where it starts to read, so nothing older is ever run.
+    const claimed = await claim($, { id, cursor: ts, threads: {} }, () => attempt === mine);
+    if (attempt !== mine) {
+      if (claimed.before) await claim($, claimed.before, (value) => value?.id === id);
+      return await cancelled();
     }
+    if (!claimed.isSet) return 'Not connected. Another session was writing at the same time. Type /slack-connect again.';
+    disconnect($, 'connecting again');
     link = { id, botId };
     agentTurns = 0;
     $.ui.invalidate('ui.render');

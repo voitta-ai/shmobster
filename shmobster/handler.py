@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -471,6 +471,11 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _proj = projectdocs.prompt_block(policy)
     if _proj:
         system += "\n\n" + _proj
+    # Where each repository really is (#637): without it the agent guessed
+    # repos/<owner>/<name> and parked a card for a directory that was not there.
+    _repos = checkouts.prompt_block(policy)
+    if _repos:
+        system += "\n\n" + _repos
     # From here on, this turn's own part (#606).
     turn_part = " ".join(_turn)
     if channel:

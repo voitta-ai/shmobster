@@ -175,8 +175,10 @@ const modeOf = async ($) => {
 
 const settle = (id, verdict) => {
   const ask = pending.get(id);
-  if (!ask) return;
-  pending.delete(id);
+  if (!ask || ask.verdict) return;
+  // An answer is kept until the approval hook has read it, as it can come between two of the hook's waits.
+  if (verdict === 'none') pending.delete(id);
+  else ask.verdict = verdict;
   for (const waiter of ask.waiters) waiter(verdict);
 };
 
@@ -214,10 +216,10 @@ const claim = async ($, wanted, isWanted) => {
   return { isSet: false };
 };
 
-const track = async ($, thread, ts) => {
+const track = async ($, thread, ts, linkId) => {
   for (let tries = 0; tries < 3; tries += 1) {
     const { value, version } = await readLink($);
-    if (!link || value?.id !== link.id) return;
+    if (link?.id !== linkId || value?.id !== linkId) return;
     const threads = { ...value.threads };
     threads[thread] ??= ts;
     const open = new Set([...pending.values()].map((ask) => ask.thread));
@@ -300,7 +302,7 @@ const take = async ($, message, isInThread, linkId) => {
     const ask = pending.get(id.toLowerCase());
     if (kind !== 'owner') {
       await tell($, thread, '_Only the owner of this machine can answer that._');
-    } else if (!ask || ask.thread !== thread) {
+    } else if (!ask || ask.verdict || ask.thread !== thread) {
       await tell($, thread, `_Nothing here is waiting for \`${id.toLowerCase()}\`._`);
     } else {
       settle(id.toLowerCase(), word.toLowerCase() === 'yes' ? 'allow' : 'deny');
@@ -309,7 +311,7 @@ const take = async ($, message, isInThread, linkId) => {
   }
 
   if (kind === 'owner' && /^(yes|no)[.!]?$/i.test(text)) {
-    const ids = [...pending].filter(([, ask]) => ask.thread === thread).map(([key]) => `\`${text.toLowerCase().replace(/[.!]$/, '')} ${key}\``);
+    const ids = [...pending].filter(([, ask]) => ask.thread === thread && !ask.verdict).map(([key]) => `\`${text.toLowerCase().replace(/[.!]$/, '')} ${key}\``);
     if (ids.length) {
       await tell($, thread, `_Add the request's id, so that it is clear which one you mean: ${ids.join(' or ')}._`);
       return;
@@ -324,7 +326,7 @@ const take = async ($, message, isInThread, linkId) => {
     $.ui.log('dropped a message that is more than a day old');
     return;
   }
-  await track($, thread, message.ts);
+  await track($, thread, message.ts, linkId);
   if (ageS > HOUR_S) {
     await tell($, thread, '_I was offline when this arrived, over an hour ago, so I did not run it. Send it again if you still want it._');
     return;
@@ -466,8 +468,8 @@ export const register = (on, options) => {
       // Resolves to 'allow', 'deny' or 'none', or to 'open' when nobody has answered yet.
       verdict: (id) => new Promise((resolve) => {
         const ask = pending.get(id);
-        if (!ask) {
-          resolve('none');
+        if (!ask || ask.verdict) {
+          resolve(ask?.verdict ?? 'none');
           return;
         }
         ask.waiters.add(resolve);
@@ -541,6 +543,7 @@ export const register = (on, options) => {
       const { thread } = active;
       active = undefined;
       withdrawAll();
+      pending.clear();
       if (e.reason === 'answer' && e.answer) await postReply($, thread, e.answer);
       else await tell($, thread, `_The turn ended without a reply (${e.reason})._`);
     }

@@ -218,6 +218,11 @@ def _scan_git():
     return shutil.which("git", path=os.environ.get("PATH", "/usr/bin:/bin")) or "git"
 
 
+_ORIGIN_KEYS = {b"remote.origin." + k for k in (
+    b"url", b"pushurl", b"fetch", b"push", b"prune", b"prunetags", b"tagopt",
+    b"gh-resolved", b"promisor", b"partialclonefilter")}
+
+
 def _origin_url(data, timeout=None):
     """([origin URLs], [origin push URLs]) of a config file's bytes, by git's own parser (#675
     review): git reads them from stdin, so it opens no path in the channel's
@@ -252,6 +257,11 @@ def _origin_url(data, timeout=None):
             return None
         # Exactly as git emits it: section and name come lowercased, the
         # subsection keeps its case, and `Origin` is another remote.
+        # Any other origin key (vcs picks a remote helper, proxy, receivepack,
+        # uploadpack ...) can change where or how git reaches it (#675
+        # review); only those that cannot are allowed.
+        if key.startswith(b"remote.origin.") and key not in _ORIGIN_KEYS:
+            return None
         if key in (b"remote.origin.url", b"remote.origin.pushurl"):
             # An empty value resets the list in newer git and not in older
             # (#675 review), so which URL git uses depends on the host's git.

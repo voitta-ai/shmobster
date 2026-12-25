@@ -43,7 +43,7 @@ _SCAN_SECONDS = 5
 # Names outside the plain set are skipped before git sees them. No runnable
 # git fails the scan, rather than reading as "none found".
 _SCRIPT = r"""
-command -v git >/dev/null 2>&1 || exit 1
+git --version >/dev/null 2>&1 || exit 1
 n=0
 for d in . ./*/ ./repos/*/*/; do
   d=${d%/}

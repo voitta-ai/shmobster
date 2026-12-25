@@ -218,8 +218,9 @@ def _scan_git():
     return shutil.which("git", path=os.environ.get("PATH", "/usr/bin:/bin")) or "git"
 
 
-_KNOWN_EXTENSIONS = {"extensions.noop", "extensions.preciousobjects",
-                     "extensions.partialclone"}
+# Only extensions whose value git does not parse as a boolean or a choice,
+# so a bad value cannot make it refuse the repository (#675 review).
+_KNOWN_EXTENSIONS = {"extensions.partialclone"}
 _ORIGIN_KEYS = {b"remote.origin." + k for k in (
     b"url", b"pushurl", b"fetch", b"push", b"prune", b"prunetags", b"tagopt",
     b"gh-resolved", b"promisor", b"partialclonefilter")}
@@ -261,7 +262,7 @@ def _origin_url(data, timeout=None):
         # subsection keeps its case, and `Origin` is another remote.
         # A format git may reject is not a checkout to send the agent to
         # (#675 review): version 0, or 1 with only extensions every git that
-        # reads version 1 knows; anything else is left out.
+        # reads version 1 accepts whatever their value; anything else is left out.
         if k == "core.repositoryformatversion" and value.strip() not in (b"0", b"1"):
             return None
         if k.startswith("extensions.") and k not in _KNOWN_EXTENSIONS:

@@ -598,6 +598,20 @@ machine's channel layout is versioned separately from the token/key config:
     (`user_env`): a clone in the shared tree would give everyone one person's
     access.
 
+    The system prompt lists the checkouts found where the agent works (#637),
+    so it stops guessing `repos/<owner>/<name>`: the working directory, its
+    direct children and `repos/<owner>/<name>`, each with the GitHub
+    repository its `origin` names, kept when that repository is in
+    `github_repos`. git answers, in one shell per turn confined like a granted
+    read (no network, no writes), so an `exclude`d path is never looked at.
+    A directory is listed only when its name is plain name characters, it
+    holds a real `.git` directory (the gate refuses a submodule or a linked
+    worktree whose `.git` is a file), and git reports it as its own top level,
+    so a symlink is skipped. The scan asks at most 40 checkouts and gives up after 5 seconds, leaving the list out
+    that turn. It is a hint only: it names the URL git reports, not where an
+    ssh `HostName` or a proxy setting would send the bytes, and the gate still
+    decides every command.
+
     It resolves the **operation's target**, not just the checkout's origin
     (#150): `-R`/`--repo` in both spellings, a `GH_REPO=` environment prefix,
     the `repos/OWNER/REPO/...` path `gh api` addresses, a clone or push URL,

@@ -22,6 +22,7 @@ import fnmatch
 import logging
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -354,12 +355,17 @@ def _global_rewrites(policy):
            and not os.path.isabs(v) for k, v in env.items()):
         return None
     env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    # Inside the channel's own sandbox, read-only and offline (#675 review):
+    # it reads exactly the config files channel git can, and skips the ones
+    # channel git cannot.
+    argv = [ours, "config", "--null", "--get-regexp",
+            r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"]
     try:
         proc = subprocess.run(
-            [_scan_git(), "config", "--null", "--get-regexp", r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"],
+            sandbox.wrap(shlex.join(argv), policy, network=False, writes=False),
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/", env=env,
             timeout=_GIT_TIMEOUT)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, subprocess.SubprocessError):
         return None
     rules = {"insteadof": [], "pushinsteadof": []}
     if proc.returncode == 1 and not proc.stdout:

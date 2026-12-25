@@ -257,6 +257,10 @@ def _origin_url(data, timeout=None):
             return None
         # Exactly as git emits it: section and name come lowercased, the
         # subsection keeps its case, and `Origin` is another remote.
+        # A working tree elsewhere, or a bare repository, is not the listed
+        # directory (#675 review).
+        if k == "core.worktree" or (k == "core.bare" and value.lower() not in (b"false", b"no", b"off", b"0")):
+            return None
         # Any other origin key (vcs picks a remote helper, proxy, receivepack,
         # uploadpack ...) can change where or how git reaches it (#675
         # review); only those that cannot are allowed.

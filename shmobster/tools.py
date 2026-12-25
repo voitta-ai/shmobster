@@ -592,10 +592,10 @@ def checkouts(policy):
     except OSError:
         return (found, False)
     parts = [p for p in cwd.split(os.sep) if p]
-    for i, part in enumerate(parts):
-        # Only the working directory itself is held to the exclusions, as
-        # before; with no link followed, the path cannot lead elsewhere.
-        nxt = _opendir(part, root, hidden_ids if i == len(parts) - 1 else frozenset())
+    for part in parts:
+        # Every component is held to the exclusions by identity (#675
+        # review): an ancestor excluded in another case is still excluded.
+        nxt = _opendir(part, root, hidden_ids)
         os.close(root)
         if nxt is None:
             return (found, False)

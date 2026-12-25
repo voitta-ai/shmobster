@@ -530,7 +530,11 @@ def _origin(dir_fd, seen, timeout=None, hidden_ids=frozenset(), rules=None):
                     else _rewritten(u, fetch_rw) for u in urls]
     want = (hit.group(1).lower(), hit.group(2).lower())
     for target in targets:
-        again = _GITHUB_URL.fullmatch(target) if target is not None else None
+        # https only: an ssh destination's real host is OpenSSH's to decide
+        # (a HostName in its config), which this cannot see (#675 review).
+        if target is None or not target.lower().startswith("https://"):
+            return None
+        again = _GITHUB_URL.fullmatch(target)
         if again is None or (again.group(1).lower(), again.group(2).lower()) != want:
             return None
     retval = f"{hit.group(1)}/{hit.group(2)}"

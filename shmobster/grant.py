@@ -3305,8 +3305,7 @@ def _vercel_deployment_project(target, names, team):
 # The refusals for a `cd` that cannot land (#637): the caller answers them as a
 # shell error, with no card.
 MISSING_DIR = "cd: no such directory: "
-UNREADABLE_DIR = "cd: outside what this channel can read: "
-NOT_A_DIR = (MISSING_DIR, UNREADABLE_DIR)
+NOT_A_DIR = (MISSING_DIR,)
 
 
 def _leading_cd(root):
@@ -3353,17 +3352,15 @@ def _cd_failure(target, policy):
     the channel's sandbox, as a refusal prefix, or None when it may land or
     this cannot say -- None parks the command as before.
 
-    Never a probe of what the sandbox hides. Under a root it denies, the
-    answer is "outside what this channel can read" without touching the
-    filesystem: an approved command runs in the same sandbox, so it could not
-    land there either. Under a root the channel reads, the path is walked one
-    component at a time with lstat, and a symlink or an excluded directory on
-    the way ends the walk with None (#675 review). Anywhere else, and for
-    excluded paths and the deployment's own roots, it says nothing."""
+    Never a probe of what the sandbox hides. Only under a root the channel
+    reads, as spelled, is the path walked, one component at a time by
+    descriptor, and a link, an excluded directory or an error on the way ends
+    the walk with None (#675 review). Anywhere else, and for excluded paths
+    and the deployment's own roots, it says nothing."""
     # normpath keeps exactly two leading slashes, which every prefix check
     # below would miss; the kernel reads them as one (#675 review).
     target = os.sep + target.lstrip(os.sep)
-    writes, reads, deny = sandbox.roots(policy)
+    writes, reads, _deny = sandbox.roots(policy)
     cwd = os.path.realpath(policy_mod.cwd_for(policy))
     hidden = [sandbox._real(p, cwd) for p in (policy.get("exclude") or [])] + sandbox.self_roots()
     folded = target.casefold()
@@ -3374,12 +3371,8 @@ def _cd_failure(target, policy):
     # case-insensitive volume included -- is never looked at.
     base = next((r for r in writes + reads if sandbox._under(target, r)), None)
     if base is None:
-        # Another case of a readable root may be that root itself on a
-        # case-insensitive volume, so it is not called unreadable (#675 review).
-        if any(sandbox._under(folded, r.casefold()) for r in writes + reads):
-            return None
-        if any(sandbox._under(folded, d.casefold()) for d in deny):
-            return UNREADABLE_DIR
+        # Not even "outside what this channel can read": a spelling outside
+        # every readable root can still be a link into one (#675 review).
         return None
     hidden_ids = set()
     for h in hidden:

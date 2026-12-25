@@ -604,13 +604,15 @@ machine's channel layout is versioned separately from the token/key config:
     origin is in `github_repos`. The scan follows no symlink and skips
     `exclude`d paths and names with anything but plain name characters.
 
-    A checkout whose config rewrites URLs (`insteadOf`) or includes another
-    file is left out, since its recorded origin may not be the one git uses.
+    A checkout is listed only when every place git would fetch from or push
+    to is the same GitHub repository over https, as the channel's own git
+    would resolve it; anything that makes that uncertain (URL rewrites,
+    includes, another git, ssh settings, unusual layouts) leaves it out.
 
     A command shaped exactly `cd WORD && ...` (one statement, `&&` only, the
     `cd` bare: no redirect, prefix or pipe, and no here-document anywhere)
     whose `cd` cannot land (a missing directory under a root the channel
-    reads, or any path under a root the sandbox denies), and that would
+    reads), and that would
     otherwise park, gets the shell's error back instead, with no card;
     nothing in it runs. Any other shape parks as before.
 

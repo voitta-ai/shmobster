@@ -1,0 +1,91 @@
+# slack-room
+
+A Claude Code mod that connects one session to a private Slack channel, through a Slack app of its own. People and
+agents you allow can mention it there, its replies come back in the thread, and you can answer its tool requests from
+Slack.
+
+It works in the terminal and in the Code tab of the Claude desktop app, on macOS and Windows. shmobster does not have to
+run on that machine, and nothing has to reach it: the mod asks Slack for new messages every 3 seconds, over HTTPS. If a
+shmobster agent is in the same channel, the two can mention each other.
+
+## Who can do what
+
+| | Ask for work | Approve a tool request |
+|---|---|---|
+| The owner of the machine | yes | yes |
+| `people` | yes | no |
+| `agents` | yes, by mention only | no |
+| anyone else | no, and they get no answer | no |
+
+**Asking for work is real power over the machine.** In Auto mode, Claude can do most of what it is asked with no request
+to approve. Whoever can talk to an agent in `agents` can influence the machine through it. List only those whom you would
+let use the machine.
+
+- **Only typed messages count as a person's.** Another app can post in a person's name, as Claude's own Slack connector
+  does, and Claude could then approve its own requests. The mod ignores such messages. It cannot tell when a program
+  types in a Slack window, so do not let Claude control one that is signed in as you.
+- **Approvals name the request:** `yes ab3d` or `no ab3d`, in the same thread. You can also answer on the machine, and
+  the first answer counts. No answer never means yes.
+- **Bypass permissions is refused.** A switch to it ends the connection and the turn that Slack started.
+- **The channel has to be private**, and not shared with another workspace. Tool requests show the tool's input there.
+- **Only turns that Slack started are posted.** Your own work in the session is not.
+- **You connect each session yourself**, and a line above the prompt shows it. One session on a machine is connected at
+  a time. A restart, `/clear` or a changed option disconnects it.
+- **Agents pause after 5 messages in a row** until a person writes something in the channel.
+- **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
+  dropped.
+
+## Set up
+
+You need Claude Code 2.1.339 or later (`/status` shows it).
+
+1. **Create the Slack app.** At <https://api.slack.com/apps>, choose *Create New App*, *From a manifest*, and paste
+   [`slack-app.json`](slack-app.json). Change its name if you like, install it to the workspace, and copy the *Bot User
+   OAuth Token*. Give each machine its own app, so that you can revoke one alone. The app must stay internal to the
+   workspace: Slack allows other apps one history call a minute.
+2. **Invite its bot** to the private channel.
+3. **Install the mod.**
+   - In the desktop app: *+* next to the prompt box, *Plugins*, *Add marketplace*, `voitta-ai/shmobster`, then add
+     `slack-room`.
+   - In a terminal session:
+
+     ```
+     /plugin install slack-room --marketplace voitta-ai/shmobster
+     ```
+4. **Set its options**, then restart Claude Code. The IDs are under *Copy member ID* in a Slack profile, and at the
+   bottom of the channel's details.
+   - In a terminal session: `/plugin configure slack-room@shmobster`.
+   - In the desktop app on Windows, that command opens the list of plugins instead. Paste this into PowerShell. It runs
+     [`configure-windows.ps1`](configure-windows.ps1), which asks for each option:
+
+     ```powershell
+     irm https://raw.githubusercontent.com/voitta-ai/shmobster/master/mods/slack-room/configure-windows.ps1 | iex
+     ```
+
+   The bot token is a secret. Claude Code keeps it in the macOS Keychain. On a system with no keychain it supports, which
+   we take to include Windows, it is in `.claude/.credentials.json` in your user folder, **not encrypted**. If it leaks,
+   revoke it in the Slack app's settings.
+5. **Type `/slack-connect`.** It says who can do what, by their Slack names. An app without the `users:read` scope still
+   works, but shows IDs. `/slack-disconnect` stops it.
+
+To remove it, uninstall the plugin, and delete the app at <https://api.slack.com/apps>.
+
+## Check a machine first
+
+[`../voitta-probe`](../voitta-probe) tests whether mods work on a machine, without Slack. Install `voitta-probe`
+from the same marketplace, start a new local session, **set the permission mode to Manual**, and type
+`/voitta-probe`. All five results should say PASS. In Auto or Accept edits, no request is made, so the last one says
+`no prompt appeared`.
+
+You can leave it installed. It does nothing until you type the command. Then it makes one request to
+`api.github.com/zen`, has Claude write one small `voitta-probe-*.txt` file, and approves only that file. To remove it,
+uninstall it and delete those files.
+
+## Limits
+
+- The machine has to be awake, with the session open.
+- Plan approvals, trust dialogs and sandbox requests are answered on the machine.
+- Attached files are not passed on. Text replies only.
+- A mention inside a thread that the mod is not part of is not seen. Start with a message in the channel.
+- On a Team or Enterprise login, or a machine with managed settings, Claude Code does not let a mod that you install
+  yourself answer tool requests. Messages and replies still work.

@@ -1,0 +1,1 @@
+{ "name": "voitta-probe", "version": "0.1.0", "description": "Adds /voitta-probe, which tests whether a mod can relay messages and approvals on this machine." }

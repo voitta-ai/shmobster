@@ -1,0 +1,36 @@
+{
+  "name": "slack-room",
+  "version": "0.1.0",
+  "description": "Connects one Claude Code session to a private Slack channel, so allowed people and agents can message it and its owner can approve its tool requests there.",
+  "license": "MIT",
+  "userConfig": {
+    "bot_token": {
+      "type": "string",
+      "title": "Slack bot token",
+      "description": "The bot token of this machine's own Slack app (xoxb-...). Kept in Claude Code's credential store.",
+      "sensitive": true
+    },
+    "channel": {
+      "type": "string",
+      "title": "Slack channel ID",
+      "description": "The private channel to connect to, such as C0123456789."
+    },
+    "owner": {
+      "type": "string",
+      "title": "Owner's Slack user ID",
+      "description": "The person who uses this machine, such as U0123456789. Only this person can approve tool requests from Slack."
+    },
+    "people": {
+      "type": "string",
+      "title": "Other people who can instruct Claude here",
+      "description": "Slack user IDs, separated by commas. They cannot approve tool requests. Leave empty for the owner only.",
+      "default": ""
+    },
+    "agents": {
+      "type": "string",
+      "title": "Agents that can instruct Claude here",
+      "description": "Bot user IDs, separated by commas. Whoever can talk to such an agent can influence this machine. They cannot approve tool requests.",
+      "default": ""
+    }
+  }
+}

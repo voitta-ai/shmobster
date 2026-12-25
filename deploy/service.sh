@@ -105,8 +105,12 @@ case "${1:-}" in
     # The policy file is optional: scan it only when it is there.
     _files=("$REPO/shmobster-config.json")
     [ -e "$REPO/shmobster-policies.json" ] && _files+=("$REPO/shmobster-policies.json")
-    _names=$( { grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "${_files[@]}" || true; } \
-      | tr -d '${}' | sort -u)
+    # grep exits 1 for no match, which is fine, and 2 for a file it could not
+    # read, which would leave that file's names unasked.
+    _refs=$(grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "${_files[@]}") || {
+      [ $? -eq 1 ] || { echo "could not read ${_files[*]}"; exit 1; }
+    }
+    _names=$(printf '%s\n' "$_refs" | tr -d '${}' | sort -u)
     [ -n "$_names" ] || { echo "no \${VAR} references found in ${_files[*]}"; exit 1; }
     _set=0
     for _n in $_names; do
@@ -126,7 +130,15 @@ case "${1:-}" in
       _set=$((_set + 1))
       _v=""
     done
-    if [ "$_set" -gt 0 ]; then echo "now run: $0 restart"; fi
+    # restart (kickstart) keeps the environment launchd gave the service when
+    # it was bootstrapped, so a value set now reaches it only through a reload.
+    if [ "$_set" -gt 0 ]; then
+      if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+        echo "now run: $0 update   (restart would keep the old environment)"
+      else
+        echo "now run: $0 install"
+      fi
+    fi
     ;;
   uninstall)
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true

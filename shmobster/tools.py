@@ -202,7 +202,9 @@ def _publish(src, root, parts, name):
 # The host must be github.com itself, in URL or scp form (#675 review): a
 # suffix match took notgithub.com/<owner>/<name> for a GitHub repository.
 _GITHUB_URL = re.compile(
-    r"^(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/|(?:[^@/:\s]+@)?github\.com:)"
+    # A user part of plain name characters only: `?`, `#` or `:` would let
+    # another host's query or port read as user info (#675 review).
+    r"^(?:(?:https?|ssh|git)://(?:[A-Za-z0-9._~%+-]+@)?github\.com(?::\d+)?/|(?:[A-Za-z0-9._~+-]+@)?github\.com:)"
     r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$",
     # ASCII only: Unicode case folding matched gİthub.com (#675 review).
     re.IGNORECASE | re.ASCII)

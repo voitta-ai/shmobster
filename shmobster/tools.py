@@ -218,6 +218,15 @@ def _scan_git():
     return shutil.which("git", path=os.environ.get("PATH", "/usr/bin:/bin")) or "git"
 
 
+_LOCAL_SAFE = re.compile(
+    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase"
+    r"|precomposeunicode|symlinks|autocrlf|eol|hookspath|editor|pager)"
+    r"|branch\..+\.(remote|merge|rebase|description)"
+    r"|remote\..+\.(url|fetch|pushurl|prune|tagopt|gh-resolved)"
+    r"|submodule\..+\.(url|active|branch|update|path)"
+    r"|filter\.lfs\.(smudge|clean|process|required)|lfs\.repositoryformatversion"
+    r"|(user|commit|tag|pull|merge|rebase|diff|color|gc|gui|init|log|status|push)\.[a-z0-9-]+",
+    re.ASCII)
 _ORIGIN_KEYS = {b"remote.origin." + k for k in (
     b"url", b"pushurl", b"fetch", b"push", b"prune", b"prunetags", b"tagopt",
     b"gh-resolved", b"promisor", b"partialclonefilter")}
@@ -244,6 +253,8 @@ def _origin_url(data, timeout=None):
     # `key\nvalue\0` per entry, whole: a value can hold a newline.
     urls, pushurls = [], []
     for entry in proc.stdout.split(b"\0"):
+        if not entry:
+            continue  # after the last NUL
         key, _, value = entry.partition(b"\n")
         k = key.decode("utf-8", errors="replace").lower()
         if k.startswith("url.") and (k.endswith(".insteadof") or k.endswith(".pushinsteadof")):
@@ -276,6 +287,11 @@ def _origin_url(data, timeout=None):
         # uploadpack ...) can change where or how git reaches it (#675
         # review); only those that cannot are allowed.
         if key.startswith(b"remote.origin.") and key not in _ORIGIN_KEYS:
+            return None
+        # Everything else must be a key known not to change where or how git
+        # connects (#675 review): an allow-list, since every round of review
+        # found another key that does (vcs, sshCommand, http.curloptResolve).
+        if not key.startswith(b"remote.origin.") and not _LOCAL_SAFE.fullmatch(k):
             return None
         if key in (b"remote.origin.url", b"remote.origin.pushurl"):
             # An empty value resets the list in newer git and not in older
@@ -384,7 +400,7 @@ def _global_rewrites(policy):
     # it reads exactly the config files channel git can, and skips the ones
     # channel git cannot.
     argv = [ours, "config", "--null", "--get-regexp",
-            r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*|core\.sshcommand|ssh\..*)$"]
+            r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*|core\.sshcommand|ssh\..*|http\..*)$"]
     try:
         proc = subprocess.run(
             sandbox.wrap(shlex.join(argv), policy, network=False, writes=False),
@@ -405,7 +421,9 @@ def _global_rewrites(policy):
         # Nor can it judge an origin defined there, which git adds to every
         # checkout's own.
         # An ssh command or variant there decides where ssh URLs go.
-        if k.lower().startswith(("includeif.", "remote.origin.", "ssh.")) or k.lower() == "core.sshcommand":
+        # And http.* (curloptResolve, sslVerify, proxy) decides where an https
+        # URL really connects.
+        if k.lower().startswith(("includeif.", "remote.origin.", "ssh.", "http.")) or k.lower() == "core.sshcommand":
             return None
         kind = k.lower().rsplit(".", 1)[-1]
         if not k.lower().startswith("url.") or kind not in rules:

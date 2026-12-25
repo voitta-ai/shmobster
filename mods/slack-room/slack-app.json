@@ -7,7 +7,7 @@
     "bot_user": { "display_name": "claude-on-my-machine", "always_online": false }
   },
   "oauth_config": {
-    "scopes": { "bot": ["chat:write", "groups:history", "groups:read"] }
+    "scopes": { "bot": ["chat:write", "groups:history", "groups:read", "users:read"] }
   },
   "settings": {
     "org_deploy_enabled": false,

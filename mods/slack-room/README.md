@@ -48,7 +48,8 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
    `%USERPROFILE%\.claude\skills\slack-room`), and start a new local session.
 4. **Set its options** with `/plugin configure slack-room@skills-dir`. The IDs are under *Copy member ID* in a Slack
    profile, and at the bottom of the channel's details.
-5. **Type `/slack-connect`.** It says who can do what. `/slack-disconnect` stops it.
+5. **Type `/slack-connect`.** It says who can do what, by their Slack names. An app without the `users:read` scope still
+   works, but shows IDs. `/slack-disconnect` stops it.
 
 To remove it, delete the folder, and the app at <https://api.slack.com/apps>.
 

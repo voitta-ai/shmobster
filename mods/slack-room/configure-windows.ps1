@@ -2,7 +2,9 @@
 # Wrapped in a block, so that pasting it into a console does not feed its own lines to the questions.
 & {
   $plugin = 'slack-room@shmobster'
-  $exe = Get-ChildItem "$env:LOCALAPPDATA\Claude-Data\*\claude-code" -Recurse -File -Filter 'claude.exe' -ErrorAction SilentlyContinue |
+  $exe = Get-ChildItem "$env:LOCALAPPDATA\Claude-Data" -Directory -ErrorAction SilentlyContinue |
+    ForEach-Object { Join-Path $_.FullName 'claude-code' } | Where-Object { Test-Path $_ } |
+    ForEach-Object { Get-ChildItem $_ -Recurse -File -Filter 'claude.exe' -ErrorAction SilentlyContinue } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
   if (-not $exe -and (Test-Path "$env:USERPROFILE\.local\bin\claude.exe")) { $exe = "$env:USERPROFILE\.local\bin\claude.exe" }
   if (-not $exe) { Write-Host 'STOP: claude.exe was not found. Nothing was saved.'; return }

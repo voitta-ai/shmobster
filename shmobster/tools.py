@@ -264,6 +264,10 @@ def _origin_url(data, timeout=None):
             return None
         if k.startswith("extensions."):
             return None
+        # An ssh command or variant decides where an ssh URL really goes
+        # (#675 review).
+        if k == "core.sshcommand" or k.startswith("ssh."):
+            return None
         # A working tree elsewhere, or a bare repository, is not the listed
         # directory (#675 review).
         if k == "core.worktree" or (k == "core.bare" and value.lower() not in (b"false", b"no", b"off", b"0")):
@@ -380,7 +384,7 @@ def _global_rewrites(policy):
     # it reads exactly the config files channel git can, and skips the ones
     # channel git cannot.
     argv = [ours, "config", "--null", "--get-regexp",
-            r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*)$"]
+            r"^(url\..*\.(push)?insteadof|includeif\..*\.path|remote\.origin\..*|core\.sshcommand|ssh\..*)$"]
     try:
         proc = subprocess.run(
             sandbox.wrap(shlex.join(argv), policy, network=False, writes=False),
@@ -400,7 +404,8 @@ def _global_rewrites(policy):
         # runs in, which one reading from / cannot see (#675 review).
         # Nor can it judge an origin defined there, which git adds to every
         # checkout's own.
-        if k.lower().startswith(("includeif.", "remote.origin.")):
+        # An ssh command or variant there decides where ssh URLs go.
+        if k.lower().startswith(("includeif.", "remote.origin.", "ssh.")) or k.lower() == "core.sshcommand":
             return None
         kind = k.lower().rsplit(".", 1)[-1]
         if not k.lower().startswith("url.") or kind not in rules:

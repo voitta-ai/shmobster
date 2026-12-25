@@ -2418,7 +2418,11 @@ class _Walker:
                 targets = [None]
             else:
                 targets = [_logical(_resolve(target, d, quoted)) for d in self.dirs]
-                if first_cd and not self.reasons and targets and None not in targets:
+                # A PWD the channel sets is what the shell resolves `..` in a
+                # relative target against, not the tracked realpath (#675
+                # review), so no answer then.
+                if (first_cd and not self.reasons and targets and None not in targets
+                        and not ("PWD" in env and not os.path.isabs(target))):
                     whys = [_cd_failure(t, self.policy) for t in targets]
                     if all(whys):
                         self.missing_dir = whys[0] + target

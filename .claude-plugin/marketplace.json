@@ -1,0 +1,17 @@
+{
+  "name": "shmobster",
+  "owner": { "name": "voitta-ai", "url": "https://github.com/voitta-ai" },
+  "description": "Claude Code mods that work alongside shmobster.",
+  "plugins": [
+    {
+      "name": "slack-room",
+      "source": "./mods/slack-room",
+      "description": "Connects one Claude Code session to a private Slack channel, so allowed people and agents can message it and its owner can approve its tool requests there."
+    },
+    {
+      "name": "voitta-probe",
+      "source": "./mods/voitta-probe",
+      "description": "Checks whether mods work on a machine, without Slack."
+    }
+  ]
+}

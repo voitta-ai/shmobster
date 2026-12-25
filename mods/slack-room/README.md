@@ -44,25 +44,42 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
    OAuth Token*. Give each machine its own app, so that you can revoke one alone. The app must stay internal to the
    workspace: Slack allows other apps one history call a minute.
 2. **Invite its bot** to the private channel.
-3. **Install the mod:** copy this folder to `~/.claude/skills/slack-room` (on Windows,
-   `%USERPROFILE%\.claude\skills\slack-room`), and start a new local session.
-4. **Set its options** with `/plugin configure slack-room@skills-dir`. The IDs are under *Copy member ID* in a Slack
-   profile, and at the bottom of the channel's details.
+3. **Install the mod.**
+   - In the desktop app: *+* next to the prompt box, *Plugins*, *Add marketplace*, `voitta-ai/shmobster`, then add
+     `slack-room`.
+   - In a terminal session:
+
+     ```
+     /plugin install slack-room --marketplace voitta-ai/shmobster
+     ```
+4. **Set its options**, then restart Claude Code. The IDs are under *Copy member ID* in a Slack profile, and at the
+   bottom of the channel's details.
+   - In a terminal session: `/plugin configure slack-room@shmobster`.
+   - In the desktop app on Windows, that command opens the list of plugins instead. Paste this into PowerShell. It runs
+     [`configure-windows.ps1`](configure-windows.ps1), which asks for each option:
+
+     ```powershell
+     irm https://raw.githubusercontent.com/voitta-ai/shmobster/master/mods/slack-room/configure-windows.ps1 | iex
+     ```
+
+   The bot token is a secret. Claude Code keeps it in the macOS Keychain. On a system with no keychain it supports, which
+   we take to include Windows, it is in `.claude/.credentials.json` in your user folder, **not encrypted**. If it leaks,
+   revoke it in the Slack app's settings.
 5. **Type `/slack-connect`.** It says who can do what, by their Slack names. An app without the `users:read` scope still
    works, but shows IDs. `/slack-disconnect` stops it.
 
-To remove it, delete the folder, and the app at <https://api.slack.com/apps>.
+To remove it, uninstall the plugin, and delete the app at <https://api.slack.com/apps>.
 
 ## Check a machine first
 
-[`../voitta-probe`](../voitta-probe) tests whether mods work on a machine, without Slack. Copy it to
-`~/.claude/skills/voitta-probe`, start a new local session, **set the permission mode to Manual**, and type
+[`../voitta-probe`](../voitta-probe) tests whether mods work on a machine, without Slack. Install `voitta-probe`
+from the same marketplace, start a new local session, **set the permission mode to Manual**, and type
 `/voitta-probe`. All five results should say PASS. In Auto or Accept edits, no request is made, so the last one says
 `no prompt appeared`.
 
 You can leave it installed. It does nothing until you type the command. Then it makes one request to
 `api.github.com/zen`, has Claude write one small `voitta-probe-*.txt` file, and approves only that file. To remove it,
-delete its folder and those files.
+uninstall it and delete those files.
 
 ## Limits
 

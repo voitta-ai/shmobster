@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -43,6 +43,17 @@ def _thread_messages(client, channel, thread_ts):
     except Exception:
         return None
     retval = resp.get("messages", [])
+    return retval
+
+
+def _thread_len(msgs):
+    """The thread's length in messages, parent included, or None (#606). The
+    read stops at `_MAX_THREAD_MSGS`, so the count comes from the parent's
+    `reply_count`, which Slack gives for the whole thread."""
+    retval = None
+    if msgs:
+        n = msgs[0].get("reply_count")
+        retval = n + 1 if isinstance(n, int) and not isinstance(n, bool) else len(msgs)
     return retval
 
 
@@ -273,7 +284,8 @@ def _post_full_command(client, channel, thread_ts, req_id, command):
     off instead. Slack shows and copies an escaped `&lt;` as `<`, and with
     mrkdwn off a backtick is just a backtick, so what is copied is exactly the
     command, at the cost of monospace."""
-    cmd = redact.scrub(command)
+    raw = redact.scrub(command)
+    cmd = policy_mod.show_controls(raw)
     shown = slack_blocks.head(cmd, _FULL_COMMAND_MAX)
     if len(shown) < len(cmd):
         label = (f"Command for [{req_id}], TRUNCATED: only the first {len(shown)} of its "
@@ -281,7 +293,10 @@ def _post_full_command(client, channel, thread_ts, req_id, command):
                  "on the host before approving.")
     else:
         label = f"Full command for [{req_id}]:"
-    if slack_blocks.altered(shown):
+    if cmd != raw:
+        message = {"text": (f"{label} {policy_mod.CONTROL_NOTICE}\n"
+                            f"{slack_blocks.code_block(shown)}")}
+    elif slack_blocks.altered(shown):
         message = {"text": (f"{label} (plain text, so it copies exactly)\n"
                             f"{slack_blocks.escape(shown)}"), "mrkdwn": False}
     else:
@@ -409,6 +424,12 @@ def _deliverable(client, channel, thread_ts):
     if why is None:
         return True
     logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
+    if why == [slack_privacy.UNREADABLE]:
+        # Not known to be open, only unread after retrying (#626): leave the
+        # cards unclaimed, so the next turn in the thread shows them, instead
+        # of destroying valid requests on a blip and calling the channel open.
+        # Not unsurface(): that counts a card-post failure and delays the retry.
+        return False
     for req_id, _req in approvals.claim_unsurfaced(channel, thread_ts):
         approvals.withdraw(req_id, channel, thread_ts, why="the channel is no longer private")
     for key, _prop in proposals.claim_unsurfaced(channel, thread_ts):
@@ -513,6 +534,19 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         admin_tools.refuse_click(action["value"], ctx, action.get("action_id"))
         return
     req_id = action["value"]
+    # A plan card (#603): the note box's text rides the press, and goes to the
+    # session as written. Change and Reject need one; without it the press
+    # does nothing to the card, and the thread is told why.
+    if queue is approvals and (((approvals.peek(req_id, channel) or {}).get("payload") or {}).get("kind")) == "plan":
+        ctx["note"] = slack_blocks.plan_note(body, req_id)
+        if not ctx["note"] and action.get("action_id") in ("change_plan", "deny_command"):
+            try:
+                client.chat_postEphemeral(channel=channel, thread_ts=thread_ts, user=ctx["user_id"],
+                                          text=f"[{req_id}]: write a note for the session in the box first, "
+                                               "then press the button again.")
+            except Exception:  # noqa: BLE001 -- the card is untouched either way
+                logging.exception("could not ask for a plan note")
+            return
     # Take the request before touching the card. Two deliveries of one press
     # land on two Bolt threads, and the loser -- whose pop finds nothing --
     # would otherwise overwrite the winner's output with "no pending request"
@@ -637,7 +671,8 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
     # stop meaning that once the answer is on the card. Denial is not failure,
     # so it gets its own mark rather than the one that reads as an error.
     slack_tools.react(client, channel, message_ts, remove="eyes",
-           add="white_check_mark" if action.get("action_id") == "approve_command" else "no_entry_sign")
+           add={"approve_command": "white_check_mark", "change_plan": "pencil2"}.get(
+               action.get("action_id"), "no_entry_sign"))
     if queue is approvals:
         _resume_thread(client, channel, thread_ts, req_id, req,
                        approved=action.get("action_id") == "approve_command",
@@ -741,6 +776,13 @@ def _peer_reply(channel, thread_ts, name, body):
         logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
         return
     context = _thread_context(client, channel, thread_ts, None)
+    # peers._received checked the key when the reply arrived; checked again
+    # here, after the Slack reads, so a reload that turned it off meanwhile
+    # starts no turn (#607 review).
+    if not policy_mod.claude_sessions(channel):
+        logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
+                        name, channel)
+        return
     try:
         reply = handler.handle(peers.reply_turn_text(name, body), thread_context=context,
                                channel=channel, thread_ts=thread_ts, user_id=None,
@@ -757,6 +799,11 @@ def _peer_reply(channel, thread_ts, name, body):
 @app.action("approve_command")
 def on_approve(ack, body, client, action):
     _resolve(ack, body, client, action, admin_tools.run_approved)
+
+
+@app.action("change_plan")
+def on_change_plan(ack, body, client, action):
+    _resolve(ack, body, client, action, admin_tools.run_changed)
 
 
 @app.action("deny_command")
@@ -783,6 +830,20 @@ def on_decline_skill(ack, body, client, action):
 
 
 def _turn(event, say, client, logger):
+    """_serve() with a trusted person's answer to the thread's cards held from
+    the moment it arrives (#620): reading the thread and its files comes first,
+    and a concurrent turn must not withdraw the card they mean meanwhile."""
+    channel = event.get("channel")
+    via_app = identity.posted_by_app(event) and not policy_mod.agents_as_users(channel)
+    hold = handler.answer_hold(event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
+                               None if event.get("bot_id") else event.get("user"), via_app=via_app)
+    try:
+        _serve(event, say, client, logger)
+    finally:
+        handler.end_answer_hold(hold)
+
+
+def _serve(event, say, client, logger):
     """One turn, from whichever Slack event carried it.
 
     A mention in a channel and a direct message are the same turn: the same
@@ -846,7 +907,18 @@ def _turn(event, say, client, logger):
     # it can ask for anything an untrusted message can, and nothing that needs
     # a trusted user. The person's own click on a card still works, because a
     # button press comes from a human in a Slack client.
-    if identity.posted_by_app(event):
+    # A channel whose policy sets `agents_as_users` (#598) has chosen the
+    # opposite for a controlled deployment: there the person's agent acts as
+    # the person, trust included. The turn and anything sent to a session still
+    # say it was an app, so the record never reads as the person's typing.
+    via_app = identity.posted_by_app(event)
+    if via_app and policy_mod.agents_as_users(channel):
+        logging.info("slack: message in %s was posted by app %s with user %s's token; served as that user "
+                     "(agents_as_users)", channel, event.get("app_id"), event.get("user"))
+        text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
+                f"{event.get('user')}'s token: it is their agent, and this channel's policy sets "
+                "agents_as_users, so it counts as them, with their trust]\n" + text)
+    elif via_app:
         logging.info("slack: message in %s was posted by app %s with user %s's token; served with no asker",
                      channel, event.get("app_id"), event.get("user"))
         text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
@@ -858,7 +930,8 @@ def _turn(event, say, client, logger):
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client), attachments=parts,
-                               earlier_images=_earlier_images(msgs, event.get("ts")))
+                               earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
+                               thread_len=_thread_len(msgs))
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is
@@ -877,6 +950,7 @@ def _turn(event, say, client, logger):
     try:
         if reply is not None:    # None: past the spending cap, and told so this hour (#496)
             say(thread_ts=thread_ts, **_reply_payload(reply))
+            handler.fresh_thread_posted(channel, thread_ts, reply)
     except Exception:
         # The answer never reached the thread, and a redelivery is deduplicated
         # away, so nothing would replace :eyes: (#476 review). Mark it failed
@@ -969,10 +1043,15 @@ def main():
     diag.start_heartbeat()
     if not config.AGENT_LABEL:
         config.AGENT_LABEL = _resolve_label(app.client)
+    _scopes = ()
     try:
-        config.BOT_USER_ID = app.client.auth_test().get("user_id", "")
+        _auth = app.client.auth_test()
+        config.BOT_USER_ID = _auth.get("user_id", "")
+        _scopes = [s.strip() for s in (_auth.headers.get("x-oauth-scopes") or "").split(",")]
     except Exception:
         logging.exception("could not resolve bot user id")
+    # Post under the mascot's face where the token allows it (#642).
+    mascot.install_slack_icon(_scopes)
     logging.info("agent: %s (%s) -- shmobster %s", config.AGENT_LABEL, config.BOT_USER_ID, build())
     if not config.BOT_USER_ID:
         # `identity.dm_turn` refuses every DM without it, on purpose: an agent
@@ -1055,8 +1134,8 @@ def main():
     # on every boot -- and the watchdog (#66) makes boots frequent. Fan-out
     # semantics live here rather than in announce, which owns the version
     # comparison and the state file and knows only post(text).
-    def _post(text):
-        delivered = 0
+    def _post(text, dance=False):
+        delivered = danced = 0
         for channel in sorted((_members | _listed_dms) if _members is not None else config.CHANNELS):
             why = slack_privacy.closed(app.client, channel)
             if why is not None:   # not served, so not announced to either (#524)
@@ -1069,9 +1148,25 @@ def main():
             except Exception:
                 logging.exception(
                     "announce: could not post to %s", config.CHANNEL_NAMES.get(channel, channel))
-        delivered += gateway_app.announce(text)  # listed gateway conversations too (#336)
+                continue
+            if dance:
+                # The mascot's dance (#642), as an image block on a public URL:
+                # it needs no files:write, which the manifest leaves out.
+                try:
+                    app.client.chat_postMessage(channel=channel, text="shmobster dancing", blocks=[{
+                        "type": "image", "image_url": mascot.dance_url(),
+                        "alt_text": "The shmobster cat, in a pinstripe suit, dancing"}])
+                    danced += 1
+                except Exception:
+                    logging.exception(
+                        "announce: could not post the dance to %s", config.CHANNEL_NAMES.get(channel, channel))
+        # Listed gateway conversations too (#336), each dance after its own text.
+        _sent, _danced = gateway_app.announce(text, mascot.dance_file() if dance else None)
+        delivered += _sent
+        danced += _danced
         if not delivered:
             raise RuntimeError("no configured channel accepted the announcement")
+        return danced > 0
 
     announce.check(_post)
     # Git runs over https with gh's token in every channel (gitcfg.py). Say
@@ -1185,7 +1280,11 @@ def main():
 
     gateway_app.start(slack_post=_mirror_post)
     # Replies from Claude sessions (#542), only when some channel may send.
-    _peer_channels = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("claude_sessions"))
+    _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
+    if _as_users:
+        logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
+                        "person, typed approvals included (#598)", _as_users)
+    _peer_channels = sorted(c for c in config.CHANNEL_POLICIES if policy_mod.claude_sessions(c))
     if _peer_channels:
         peers.start(_peer_reply)
         logging.warning("Claude sessions on this host can be messaged from %s, with a trusted "

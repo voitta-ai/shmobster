@@ -56,7 +56,7 @@ import httpx
 import litellm
 from litellm import CustomLLM
 
-from . import attachments
+from . import attachments, spend
 from litellm.utils import custom_llm_setup
 from litellm.types.utils import (
     ChatCompletionMessageToolCall,
@@ -348,6 +348,17 @@ class CodexLLM(CustomLLM):
             body["tool_choice"] = optional_params.get("tool_choice") or "auto"
 
         secs = timeout if isinstance(timeout, (int, float)) else _DEFAULT_TIMEOUT
+        # Noted as it is sent, in the requesting thread, for the channel's
+        # subscription call count (#605); a refusal is marked below.
+        try:
+            dial = spend.attempt(True)
+        except spend.CallsFull:
+            # Not sent. A 400 lets the Router fall through to a priced rung
+            # without cooling this one for other channels, and names nothing
+            # the budget or dead-rung rules act on (#671 review).
+            raise litellm.BadRequestError(
+                message="codex: not sent, this channel has no subscription calls left today",
+                model=model, llm_provider=PROVIDER)
         try:
             resp = httpx.post(_ENDPOINT, json=body,
                               headers=_headers(token, account_id), timeout=secs)
@@ -365,6 +376,8 @@ class CodexLLM(CustomLLM):
                 message=f"codex: {type(exc).__name__}",
                 llm_provider=PROVIDER, model=model)
         if resp.status_code != 200:
+            if 400 <= resp.status_code < 500 and resp.status_code != 408:
+                spend.refuse_dial(dial)
             _raise_for(resp.status_code, resp.text, model)
 
         content, tool_calls, usage = _parse(resp.text)

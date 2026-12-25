@@ -29,6 +29,31 @@ def resolve(channel, user_id=None):
     return retval
 
 
+def agents_as_users(channel):
+    """Whether this channel itself sets `agents_as_users` to true (#598).
+
+    Read from the channel's own entry (after a `link`), never from
+    default_policy: a default would widen every channel without a policy of
+    its own, and the boot warning lists only channels that set it. Only the
+    boolean true counts, so a malformed value leaves it off."""
+    channel = linked(channel) or channel
+    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("agents_as_users") is True
+    return retval
+
+
+def claude_sessions(channel):
+    """Whether this channel itself sets `claude_sessions` to true (#542, #607).
+
+    The one answer to "may this channel talk to Claude sessions": the tools,
+    the gate, a late reply, describe_capabilities and the rules block all read
+    it here, so an agent's own account of its clearance can only repeat it.
+    Read like agents_as_users: the channel's own entry, never default_policy,
+    and only the boolean true counts."""
+    channel = linked(channel) or channel
+    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("claude_sessions") is True
+    return retval
+
+
 USER_DEFAULT = "*"
 
 
@@ -615,6 +640,24 @@ def changes_tree(command):
             retval.append(sub)
     return retval
 
+
+# Every ASCII control character but tab and newline. The grant layer never
+# grants a command that holds one (grant.check), and a card shows such a
+# command escaped, so an approver sees every byte of it.
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+CONTROL_NOTICE = ("This command contains control characters, so it is shown as an escaped "
+                  "string literal (\\r is a carriage return, \\x1b an escape, \\\\ a "
+                  "backslash). Read it on the host before approving.")
+
+
+def show_controls(text):
+    """`text` as a card shows it. Unchanged unless it holds a CONTROL
+    character; then the whole of it as a Python string literal, where every
+    control byte, backslash and invisible character is spelled out, so no two
+    different commands can look alike. Only the display changes."""
+    retval = repr(text) if CONTROL.search(text) else text
+    return retval
 
 def tree_warning(command):
     """One plain sentence for an approval card when `command` changes files in

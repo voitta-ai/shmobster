@@ -24,6 +24,8 @@ oauth_config:
     bot:
       - app_mentions:read
       - chat:write
+      # Post under the mascot avatar (#642): icon_url on chat.postMessage.
+      - chat:write.customize
       - channels:history
       - groups:history
       - im:history
@@ -35,6 +37,9 @@ oauth_config:
       - channels:read
       - groups:read
       - mpim:read
+# Direct messages are OFF with this manifest (no app_home Messages tab, no message.im
+# event): the bot's DM is read-only. docs/slack.md, "Direct messages are off", has the
+# lines to add if you want them.
 settings:
   socket_mode_enabled: true
   # Approve/Deny buttons on parked commands (#50). Over Socket Mode this needs

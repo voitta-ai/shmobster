@@ -397,16 +397,30 @@ def profile(pol):
     return retval
 
 
-def wrap(command, pol, network=True):
+def wrap(command, pol, network=True, writes=True):
     """argv that runs `command` confined to the channel's tree. Raises
     RuntimeError when the sandbox is unavailable -- the caller must not fall
     back to running unconfined. `network=False` also denies every socket, for
-    a caller that runs nothing that should reach anywhere (gitstate's probes)."""
+    a caller that runs nothing that should reach anywhere (gitstate's probes,
+    a command granted as local, #651). `writes=False` also denies writes in the
+    channel's own roots, for a command granted as a read; the temp directory
+    and /dev stay writable, since bash backs a heredoc with a temp file and a
+    read may send its errors to /dev/null.
+
+    `(deny network*)` covers Unix sockets as well: measured on Darwin 25, an
+    ssh-agent and the DNS resolver are both refused, so a host name does not
+    resolve ("Could not resolve host"), and a socket left open to a local daemon
+    cannot be used to reach anywhere else."""
     exe = shutil.which("sandbox-exec")
     if not exe:
         raise RuntimeError(
             f"sandbox-exec not found on {sys.platform}; refusing to run unconfined (#116)"
         )
     prof = profile(pol) + ("" if network else "(deny network*)\n")
+    if not writes:
+        # Last, so it also wins over the live checkout's `.git` carve-back.
+        cwd = _real(policy.cwd_for(pol))
+        own = [cwd, cwd + ".worktrees"] + [_real(p, cwd) for p in (pol.get("allow_write") or [])]
+        prof += "(deny file-write* " + " ".join(f"(subpath {_quote(p)})" for p in dict.fromkeys(own)) + ")\n"
     retval = [exe, "-p", prof, "/bin/sh", "-c", command]
     return retval

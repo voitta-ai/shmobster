@@ -10,7 +10,13 @@ owns the transport and must wire the same cross-cutting pieces the Slack ingest
 does:
 
 - **Upgrade announcement (#77)** -- call `announce.check(post)` once at startup,
-  where `post(text)` delivers to that mode's channels. Skipping it does not
+  where `post(text)` delivers to that mode's channels. On the first
+  announcement with this feature and on each new major version, `announce`
+  calls `post(text, dance=True)` instead (#642): send the text as usual, then
+  the mascot's dance (`mascot.dance_url()` for a surface that shows a URL,
+  `mascot.dance_file()` for one that sends the file), and return whether any
+  channel got the dance. A failed dance must not fail the text: only a text
+  that reached nobody raises. Skipping it does not
   break anything visibly; it just means operators on that mode stop hearing
   which version they were upgraded to. Do not reimplement the version
   comparison or the state file -- `announce` owns both, so every mode announces
@@ -35,6 +41,14 @@ does:
   resume from `approvals.take_deferred(channel, thread_ts)` if it returns an
   outcome. A parked request no human can see still counts as parked, and holds
   the thread's resume forever.
+- **Answers to cards hold them (#620)** -- the moment a message arrives,
+  before reading history or files, call `handler.answer_hold(text, channel,
+  thread_ts, user_id, via_app)` and pass what it returns to
+  `handler.end_answer_hold()` once that message's turn is over. While it holds,
+  no turn can withdraw a card the person may be answering. Skipping it does not
+  look broken: a concurrent turn can withdraw the card a trusted person just
+  typed "approve" for, and the card they meant is gone when their turn reads
+  the thread.
 - **Skill proposals (#129)** -- after a turn, render `proposals.claim_unsurfaced(channel)`
   the way you render `approvals.claim_unsurfaced`: a card or a line naming the id,
   and a way for a trusted user to answer by id (`propose_skill` / `decline_skill`).
@@ -86,6 +100,12 @@ To ship a merged change, cut a release first (the version-bump PR with its
 live clone to that commit and restart. A master-only deploy also skips the
 upgrade announcement, which is keyed on `__version__` (#77), so channels never
 hear what changed.
+
+A release that touches the grant walk (`shmobster/grant.py`, or the parser it
+uses) runs `.venv/bin/python scripts/execdiff.py generated` on a Mac first, and
+`scripts/execdiff.py corpus <deployment-dir>` on the deployment host. Both must
+exit 0. A finding is a vulnerability: it goes to a private advisory
+(`SECURITY.md`), never into an issue, a PR or the handoff file (#650).
 
 ## Open conversations are refused unless the operator lists them
 

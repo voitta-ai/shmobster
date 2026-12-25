@@ -51,6 +51,7 @@ run that bootstrap. A log file is durable in a way an approval card is not, so
 the one place that must not depend on who booted us is this one."""
 import itertools
 import logging
+import re
 import secrets
 import threading
 import time
@@ -232,6 +233,70 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
 # have ever resumed -- a thread resumes once per round of parks, and there are
 # many rounds.
 _RESUMING = set()
+# (channel, thread_ts) -> {token: when it began}: trusted people's answers to
+# that thread's cards being handled right now (#620). withdraw() leaves alone
+# a request parked before any of them began.
+_ANSWERING = {}
+
+# A message that is nothing but a decision (#620): `approve`, `deny`, ignoring
+# any leading mentions. A sentence that also contains the word is not one.
+_BARE = re.compile(r"^\s*(?:<@\w+>[\s,:]*)*(approve|approved|deny|denied)\s*[.!]*\s*$", re.I)
+# A message that answers cards at all: the verb anywhere in it, as a word.
+_DECISION_WORD = re.compile(r"\b(?:approve|approved|deny|denied)\b", re.I)
+
+
+def bare_decision(text):
+    """True for a message that is only `approve`, False for only `deny`, None
+    for anything else (#620). The one shape a typed decision may have without
+    naming a card's id, and then only while one card is open in the thread."""
+    m = _BARE.match(text or "")
+    retval = None if m is None else m.group(1).lower().startswith("approve")
+    return retval
+
+
+def answers_cards(text):
+    """Whether a message reads as an answer to approval cards (#620)."""
+    retval = bool(_DECISION_WORD.search(text or ""))
+    return retval
+
+
+def begin_answer(channel, thread_ts):
+    """A trusted person's answer to this thread's cards has arrived: until
+    end_answer(token), the agent cannot withdraw a request here that was parked
+    before it (#620). In one incident a concurrent turn withdrew a card 1.8 s
+    after the person's "Approve" arrived; the card they meant was gone before
+    their turn read it. Cards parked after it are not ones they could mean, so
+    their own turn may still withdraw a request it supersedes (#350)."""
+    token = object()
+    with _LOCK:
+        _ANSWERING.setdefault((channel, thread_ts), {})[token] = _wall()
+    return token
+
+
+def end_answer(channel, thread_ts, token):
+    with _LOCK:
+        held = _ANSWERING.get((channel, thread_ts), {})
+        held.pop(token, None)
+        if not held:
+            _ANSWERING.pop((channel, thread_ts), None)
+
+
+def _answered(req):
+    """Whether an answer that began after `req` was parked is in flight in its
+    thread. Caller holds _LOCK."""
+    began = _ANSWERING.get((req.get("channel"), req.get("thread_ts")), {}).values()
+    retval = any(t >= req.get("parked_at", 0) for t in began)
+    return retval
+
+
+def answering(key, channel):
+    """Whether withdraw() would leave this request for a person's answer."""
+    with _LOCK:
+        req = _PENDING.get(canonical(key))
+        retval = req is not None and req.get("channel") == channel and _answered(req)
+    return retval
+
+
 # The latest outcome per thread that was refused a resume because other
 # requests were still parked (#356). Normally the last of those resolving
 # resumes the thread and this is simply dropped. It is kept for the one case
@@ -410,9 +475,12 @@ def pending_ids(channel, thread_ts):
     """The ids of the requests parked in exactly this thread, oldest first
     (#350). For the note a human reads when a resolved request is still
     waiting on others: a count alone could not show that the one left is a
-    request the agent already abandoned. Not for the model's tool loop -- an
-    id it was never shown is an id it could act on without a human having
-    quoted it (#109).
+    request the agent already abandoned. #109 kept these out of the model's
+    tool loop: an id it was never shown was an id it could approve without a
+    human having quoted it. Since #620 a typed decision counts only when the
+    person's own message names the id (or is a bare verb with that one card
+    open), so admin_tools may now list them when it refuses, for the person
+    to pick from; nothing the model does with one approves it.
 
     A request with no thread is counted by pending_in() but not named here
     (#350 review): it would be named in every thread of the channel, and
@@ -557,8 +625,10 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
     one does. That caller passes `channel` and `thread_ts`, and only a request
     parked in that very thread is withdrawn -- not another thread's, and not
     one with no thread, which counts against every thread in the channel and
-    so belongs to none of them in particular. `requester`, when given, must be
-    whose task the request is: an untrusted participant could otherwise drop
+    so belongs to none of them in particular. Nor one parked before a trusted
+    person's answer to that thread's cards arrived, while it is handled
+    (begin_answer, #620). `requester`, when given, must be whose task the
+    request is: an untrusted participant could otherwise drop
     someone else's request, which is a deny without the trusted-user gate
     deny_command has (#350 review). The caller passes None for a trusted user.
     Checked here, under the lock, with the rest of the match."""
@@ -568,7 +638,8 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
         if req is not None and channel is not None and (
                 req.get("channel") != channel or req.get("thread_ts") is None
                 or req.get("thread_ts") != thread_ts
-                or (requester is not None and req.get("requester") != requester)):
+                or (requester is not None and req.get("requester") != requester)
+                or _answered(req)):
             req = None
         if req is None:
             retval = None

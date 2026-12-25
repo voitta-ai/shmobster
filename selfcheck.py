@@ -84,7 +84,7 @@ import shutil  # noqa: E402
 _REAL_WRAP = sandbox.wrap
 _HAVE_SANDBOX = bool(shutil.which("sandbox-exec"))
 if not _HAVE_SANDBOX:
-    sandbox.wrap = lambda command, pol, network=True: ["/bin/sh", "-c", command]
+    sandbox.wrap = lambda command, pol, network=True, writes=True: ["/bin/sh", "-c", command]
 
 # 0) config parsed: waterfall + channels + exec block
 assert [v["name"] for v in config.WATERFALL] == [
@@ -348,7 +348,7 @@ _aud_seen = {}
 try:
     config.TRUSTED_USERS = {"UOPERATOR"}
     llm.complete = lambda messages, tools=None: (
-        _aud_seen.setdefault("system", messages[0]["content"]), _FakeMsg(content="ok"))[1]
+        _aud_seen.setdefault("system", "\n\n".join(m["content"] for m in messages if m["role"] == "system")), _FakeMsg(content="ok"))[1]
     handler.handle("what happened", user_id="UOPERATOR")
     assert "<@UOPERATOR>, a trusted operator" in _aud_seen["system"], _aud_seen["system"][:400]
     _aud_seen.clear()
@@ -393,7 +393,7 @@ captured = {}
 
 
 def _capture(messages, tools=None):
-    captured["sys"] = messages[0]["content"]
+    captured["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -581,7 +581,7 @@ _capch = {}
 
 
 def _cap_ch(messages, tools=None):
-    _capch["sys"] = messages[0]["content"]
+    _capch["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -660,7 +660,7 @@ assert "no pending request" in _other, _other
 # trusted, same channel -> runs, and the request is consumed
 _ran = admin_tools.dispatch(
     "approve_command", {"request_id": _req},
-    {"user_id": "U_TRUSTED", "channel": "C1", "surface": None},
+    {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"approve {_req}"},
 )
 assert "approved_marker_456" in _ran, _ran
 assert approvals.ids("C1") == [], approvals.ids("C1")
@@ -678,7 +678,7 @@ _dref = admin_tools.deny(_req2, {"user_id": "U_STRANGER", "channel": "C1", "surf
 assert _dref.startswith("REFUSED"), _dref
 assert approvals.ids("C1") == [_key2], approvals.ids("C1")
 
-_den = admin_tools.deny(_req2, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+_den = admin_tools.deny(_req2, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"deny {_req2}"})
 assert _den.startswith("DENIED"), _den
 assert approvals.ids("C1") == [], approvals.ids("C1")
 
@@ -808,7 +808,7 @@ approvals.pop(_dup, "C_DUP")
 # #59's, for the model path, and a button press has exactly one possible actor.
 assert "my own" not in _posted["text"], _posted
 
-_den3 = admin_tools.deny(_req3, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+_den3 = admin_tools.deny(_req3, {"user_id": "U_TRUSTED", "channel": "C1", "surface": None, "asker_text": f"deny {_req3}"})
 assert _den3.startswith("DENIED"), _den3
 assert approvals.ids("C1") == [], approvals.ids("C1")
 
@@ -840,7 +840,8 @@ assert approvals.status(_race, "C1")[0] == "absent" and approvals.ids("C1") == [
 # and a text approval that wins cleanly still works end to end
 _race2 = approvals.add("echo race2_marker", "C1", "mutating")
 _ans = admin_tools.dispatch("approve_command", {"request_id": _race2},
-                            {"user_id": "U_TRUSTED", "channel": "C1", "surface": None})
+                            {"user_id": "U_TRUSTED", "channel": "C1", "surface": None,
+                             "asker_text": f"approve {_race2}"})
 assert "race2_marker" in _ans and approvals.ids("C1") == [], _ans
 
 # a click on a stale card -- the request already claimed, denied, or cleared by
@@ -952,12 +953,13 @@ assert approvals.peek(f"[{_after}]", "C_BOOT") is not None, "a quoted id still r
 assert approvals.peek("[1]", "C_BOOT") is None, "brackets do not complete a bare number"
 _bracketed = admin_tools.dispatch(
     "approve_command", {"request_id": f"[{_after}]"},
-    {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None},
+    {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None, "asker_text": f"approve [{_after}]"},
 )
 assert "different_command" in _bracketed, _bracketed
 _denyable = approvals.add("echo never_runs_at_all", "C_BOOT", "mutating")
 assert admin_tools.deny(
-    f"[{_denyable}]", {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None},
+    f"[{_denyable}]", {"user_id": "U_TRUSTED", "channel": "C_BOOT", "surface": None,
+                       "asker_text": f"deny [{_denyable}]"},
 ).startswith("DENIED"), "deny takes a quoted id too"
 assert approvals.ids("C_BOOT") == [], approvals.ids("C_BOOT")
 
@@ -1068,7 +1070,7 @@ _capsk = {}
 
 
 def _cap_skill(messages, tools=None):
-    _capsk["sys"] = messages[0]["content"]
+    _capsk["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     _capsk["tools"] = [t["function"]["name"] for t in (tools or [])]
     return _FakeMsg(content="ok")
 
@@ -1103,7 +1105,7 @@ _capv = {}
 
 
 def _cap_ver(messages, tools=None):
-    _capv["sys"] = messages[0]["content"]
+    _capv["sys"] = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
     return _FakeMsg(content="ok")
 
 
@@ -1119,9 +1121,15 @@ _ann = os.path.join(tempfile.mkdtemp(), "state.json")
 state._PATH = _ann  # announce persists through the shared store now (#80)
 _said = []
 
+
+def _say(text, dance=False):
+    _said.append(text)
+    return dance
+
+
 # no state (a pre-state install OR a fresh one -- indistinguishable) -> announced,
 # because staying quiet here would skip the first rollout of this very feature
-_first = announce.check(_said.append)
+_first = announce.check(_say)
 assert _first is not None and _said == [_first], (_first, _said)
 assert f"v{__version__}" in _first and f"releases/tag/v{__version__}" in _first, _first
 assert "from v" not in _first, "must not claim a previous version it never recorded"
@@ -1129,19 +1137,19 @@ assert json.load(open(_ann))["announced_version"] == __version__
 
 # same version again (a watchdog restart) -> silent; restarts are not events
 _said.clear()
-assert announce.check(_said.append) is None, _said
+assert announce.check(_say) is None, _said
 assert _said == [], _said
 
 # version moved -> announced once, naming where it came from, then silent again
 _said.clear()
 with open(_ann, "w") as _f:
     json.dump({"announced_version": "0.0.1"}, _f)
-_text = announce.check(_said.append)
+_text = announce.check(_say)
 assert _text is not None and _said == [_text], (_text, _said)
 assert "from v0.0.1" in _text, _text
 assert f"v{__version__}" in _text and "0.0.1" in _text, _text
 assert f"releases/tag/v{__version__}" in _text, _text
-assert announce.check(_said.append) is None, _said
+assert announce.check(_say) is None, _said
 assert len(_said) == 1, _said
 
 # a post that raises is not recorded -- the next boot retries instead of skipping
@@ -1149,7 +1157,7 @@ with open(_ann, "w") as _f:
     json.dump({"announced_version": "0.0.1"}, _f)
 
 
-def _boom(_text):
+def _boom(_text, dance=False):
     raise RuntimeError("slack down")
 
 
@@ -2000,7 +2008,8 @@ _ya_good = _yolt_stub("good.py", (
     "flag = '--no-user-allow' in sys.argv[1:]\n"
     "cmd = sys.argv[-1]\n"
     "mutating = cmd.split(' ')[0] in ('rm', 'git')\n"
-    "print(json.dumps({'decision': 'unsafe' if mutating else 'unknown',\n"
+    "verdict = 'reject' if '2>&1 |' in cmd else 'unsafe' if mutating else 'unknown'\n"
+    "print(json.dumps({'decision': verdict,\n"
     "                  'reason': ' '.join(sys.argv[1:-1]),\n"
     "                  'allow_patterns': 0 if flag else 106}))\n"
 ))
@@ -2453,15 +2462,15 @@ assert "approvals.claim_unsurfaced(channel, thread_ts)" in _app_src, (
 # "in-tree write" for a command the classifier had already refused.
 approvals._PENDING.clear()
 _grant_asked = {"n": 0}
-_real_grant_check = grant.check
+_real_grant_judge = grant.judge
 
 
 def _counting_grant(command, policy, *_a, **_k):
     _grant_asked["n"] += 1
-    return _real_grant_check(command, policy)
+    return _real_grant_judge(command, policy)
 
 
-grant.check = _counting_grant
+grant.judge = _counting_grant
 try:
     # the control: an ordinary mutating verdict still gets the grant layer, and
     # an in-tree write still runs with no card
@@ -2483,7 +2492,7 @@ try:
     _out = tools.run_shell("touch a && rm -rf b && tee c", {"cwd": _tree}, "C_DENY2")
     assert _grant_asked["n"] == 0 and _out.startswith("REFUSED"), (_grant_asked, _out)
 finally:
-    grant.check = _real_grant_check
+    grant.judge = _real_grant_judge
 
 # the card says which it is, and keeps both buttons either way -- a human is
 # still the last word (#105)
@@ -2898,6 +2907,52 @@ try:
     _offpol = dict(_un, cwd=_off)
     _ok, _why = grant.check("git push", _offpol)
     assert not _ok and "elsewhere.test" in _why, (_ok, _why)
+
+    # 35b) read-only gh, unzip and tar (#617), the shapes an unattended
+    # channel parked over three days. gh output to a file gets the verdict
+    # it gets without the redirect there, as `cat > f` does; a ref query's
+    # unquoted `?` is read when it cannot name another repo.
+    _att = dict(_un, unattended=False)
+    for _c in ("gh --version && gh pr view 5 --json title",
+               "gh pr diff 5 > /tmp/x", "gh run view 1 --log > out.txt",
+               "gh api repos/o/r/tarball/abc > out.tgz",
+               "gh api repos/o/r/contents/p?ref=abc --jq .sha",
+               "unzip -l f.zip", "unzip -p f.zip a/b.xml | grep x",
+               "tar -tf f.tar | head", "tar tvzf f.tgz"):
+        _ok, _why = grant.check(_c, _un)
+        assert _ok, (_c, _ok, _why)
+    # Elsewhere the redirect and the glob still park; the version and the
+    # archive listings are reads everywhere.
+    for _c in ("gh pr diff 5 > /tmp/x", "gh api repos/o/r/contents/p?ref=abc"):
+        _ok, _why = grant.check(_c, _att)
+        assert not _ok, (_c, _ok, _why)
+        _ok, _why = grant.check(_c, dict(_att, github_write_free="all", github_write=["o/r"]))
+        assert not _ok, ("github_write_free", _c, _ok, _why)
+    for _c in ("gh --version", "unzip -l f.zip", "tar -tf f.tar"):
+        _ok, _why = grant.check(_c, _att)
+        assert _ok and _why.endswith("read-only"), (_c, _ok, _why)
+    for _c in (
+            # a glob that could name another repo or leave this one: bash 3.2,
+            # macOS /bin/sh, matches `.?` against `..`
+            "gh api repos/o/r/.?/.?/x/y", "gh api repos/o/r?/x",
+            "gh api repos/o/r/a?b/c", "gh api repos/o/r/contents/.?ref=x",
+            "gh api repos/o/r/contents/p*", "gh api repos/o/r/contents/p[a]x",
+            "gh api repos/o/r/{x,../../a/b}?",
+            # extraction, and options that run a program or reach a host
+            "unzip f.zip", "unzip -o f.zip -d out", "unzip -p f.zip -d out",
+            "unzip -l $F", "tar -xf f.tar", "tar -tf host:f.tar",
+            "tar -tf f.tar --to-command=sh", "tar --use-compress-program=sh -tf f.tar",
+            "tar -tf $F", "for f in 'a.tar --to-command=sh'; do tar -tf $f; done",
+            # the redirect target rules are the ones `cat > f` answers to, and
+            # the gh refusals are unchanged by a redirect
+            "gh pr diff 5 > $F", "gh pr diff 5 > /dev/disk0",
+            "gh --hostname h.test pr diff 1 > /tmp/x", "gh auth token > /tmp/t",
+            "gh extension exec x > /tmp/x"):
+        _ok, _why = grant.check(_c, _un)
+        assert not _ok, (_c, _ok, _why)
+    _dots = subprocess.run(["/bin/sh", "-c", "echo .?"], capture_output=True, text=True,
+                           cwd=tempfile.mkdtemp()).stdout.split()
+    assert ".." in _dots, ("the dot-led segment rule guards against this", _dots)
     _ok, _why = grant.check("git push origin master", _offpol)
     assert not _ok and "elsewhere.test" in _why, (_ok, _why)
     _ok, _why = grant.check("git push nosuchremote", _offpol)
@@ -4229,7 +4284,7 @@ finally:
 _saved51 = yolt_gate.classify
 _ran51 = []
 _real_exec51 = tools.execute
-tools.execute = lambda cmd, policy: _ran51.append(cmd) or "(execute reached)"
+tools.execute = lambda cmd, policy, effect=None: _ran51.append(cmd) or "(execute reached)"
 yolt_gate.classify = lambda cmd, cwd=None: ("safe", "curl: read-only")
 _pol51 = {"cwd": "/tmp", "allow_domains": ["api.figma.com"]}
 _H = "https://api.figma.com/v1/x"
@@ -4349,7 +4404,7 @@ try:
     # tool description it reads when already deciding to call something (#211)
     _seen = {}
     llm.complete = lambda messages, tools=None: (
-        _seen.setdefault("system", messages[0]["content"]), _FakeMsg(content="done"))[1]
+        _seen.setdefault("system", "\n\n".join(m["content"] for m in messages if m["role"] == "system")), _FakeMsg(content="done"))[1]
     handler.handle("hello", channel="C52", thread_ts="5.4", surface=SlackSurface(_fs))
     assert "When to flag this thread as a skill" in _seen["system"], _seen["system"][:200]
     assert "wrong and you now know why" in _seen["system"]
@@ -4668,7 +4723,7 @@ assert trajectory.disposition("approve_command", _grep_cmd) == "approved-failed"
 _saved54, llm.complete = llm.complete, (lambda messages, tools=None: _FakeMsg(content="ok"))
 _seen54 = {}
 llm.complete = lambda messages, tools=None: (
-    _seen54.setdefault("user", messages[1]["content"]), _FakeMsg(content="ok"))[1]
+    _seen54.setdefault("user", next(m["content"] for m in messages if m["role"] == "user")), _FakeMsg(content="ok"))[1]
 try:
     handler.resume("k-1", True, "gh api repos/o/r", _wrapped, channel=None)
     assert "it ran and FAILED" in _seen54["user"], _seen54["user"][:300]
@@ -5150,6 +5205,10 @@ try:
     _calls = {"n": 0}
 
     def _flaky(command, flags=(yolt_gate._NO_USER_ALLOW,), cwd=None):
+        if command == yolt_gate._REJECT_PROBE:
+            return ({"decision": "reject"}, None)
+        if command != yolt_gate._PROBE:
+            return ({"decision": "deny"}, None)
         _calls["n"] += 1
         if _calls["n"] < 3:
             return (None, "yolt error: [Errno 35] Resource temporarily unavailable")
@@ -5387,9 +5446,9 @@ config.LEARNING_REPO = _learn_repo_saved
 from shmobster import gateway_app as _gw528, mcp as _mcp528  # noqa: E402
 
 _why528 = "git fetch: remote host git.acme-enterprises.test is not on this channel's egress list"
-_saved528 = (yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send)
+_saved528 = (yolt_gate.classify, grant.judge, policy.resolve, handler.handle, approvals._wall, _gw528.send)
 yolt_gate.classify = lambda cmd, cwd=None: ("unsafe", "a classifier verdict that is not the reason")
-grant.check = lambda command, pol, channel=None, thread_ts=None: (False, _why528)
+grant.judge = lambda command, pol, channel=None, thread_ts=None: (False, _why528, None, None, None)
 _park528 = tools.run_shell("git fetch acme", {}, "C_528", thread_ts="t528")
 _id528 = _park528.split("[", 1)[1].split("]", 1)[0]
 # the reason is on its own labelled line, exactly the string the card shows
@@ -5523,7 +5582,7 @@ try:
     assert "SEKRET" not in _xl528 and _xl528.endswith("fatal: end") and len(_xl528) < 4100, _xl528[-100:]
 finally:
     redact.scrub = _scrub528
-(yolt_gate.classify, grant.check, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
+(yolt_gate.classify, grant.judge, policy.resolve, handler.handle, approvals._wall, _gw528.send) = _saved528
 
 # 566) A listed Matrix room gets the closed-group check Signal groups get, and a
 # listed conversation on a medium whose openness cannot be read is refused: the
@@ -5570,7 +5629,7 @@ _saved566b = (_gw566._call, _gw566._READY, dict(_gw566._MEMBERS), dict(_gw566._T
 _posts566 = []
 def _gwcall566(method, path, body=None, timeout=30):
     if path == "/v1/channels":
-        return {"gateway_version": "0.6.2", "channels": [
+        return {"gateway_version": "0.6.5", "channels": [
             {"channel": "signal", "messaging": {"max_text_bytes": 2000}},
             {"channel": "matrix", "messaging": {"max_text_bytes": 24000}},
             {"channel": "phone", "messaging": None}]}
@@ -5588,7 +5647,7 @@ def _gwcall566(method, path, body=None, timeout=30):
     raise urllib.error.HTTPError(path, 404, "no", {}, None)
 _gw566._call = _gwcall566
 _gw566._MEMBERS.clear()
-assert _gw566._gateway_version() == (0, 6, 2) and _gw566.GATEWAY_MIN == (0, 6, 2)
+assert _gw566._gateway_version() == (0, 6, 5) and _gw566.GATEWAY_MIN == (0, 6, 5)
 assert _gw566._text_limit("matrix:acme-room") == 23900
 assert _gw566._text_limit("signal:acme-group") == _gwt528.LIMIT == 1900
 assert _gw566._text_limit("phone:x") == _gwt528.LIMIT, "no limit reported: Signal's"
@@ -5777,5 +5836,469 @@ approvals.pop(_req566, _room566)
 _gw566._MEMBERS.clear(); _gw566._MEMBERS.update(_saved566b[2])
 _gw566._TEXT_LIMITS.clear(); _gw566._TEXT_LIMITS.update(_saved566b[3])
 handler.resume, admin_tools.run_approved, config.GATEWAY_ACCOUNT_NAME = _saved566b[4:]
+
+# --- #607: Claude-session clearance is the policy key, enforced by the gate ---
+from shmobster import peers as _peers607  # noqa: E402
+_saved607 = (dict(config.CHANNEL_POLICIES), config.DEFAULT_POLICY, llm.complete, _peers607._deliver)
+config.CHANNEL_POLICIES["C607ON"] = {"cwd": _sk_cwd, "claude_sessions": True}
+config.CHANNEL_POLICIES["C607STR"] = {"cwd": _sk_cwd, "claude_sessions": "yes"}
+config.CHANNEL_POLICIES["C607OFF"] = {"cwd": _sk_cwd}
+config.DEFAULT_POLICY = {**(config.DEFAULT_POLICY or {}), "claude_sessions": True}
+assert policy.claude_sessions("C607ON"), "boolean true on the channel's own entry: on"
+assert not policy.claude_sessions("C607STR"), "a truthy non-boolean is not true"
+assert not policy.claude_sessions("C607OFF"), "unset on the channel: off"
+assert not policy.claude_sessions("C607NONE"), "default_policy never turns it on"
+# the send is the gate, so a plan decision is refused too
+assert _peers607.send("C607OFF", "1.1", "ws:tab", "hi", "Ada", True) == _peers607.OFF
+_peers607._deliver = None
+assert _peers607.send("C607ON", "1.1", "ws:tab", "hi", "Ada", True) != _peers607.OFF, "on: past the key"
+# a late reply into a channel whose key is off is dropped before it is recorded
+_peers607._PENDING[("/s607", "/r607")] = {"at": time.time(), "channel": "C607OFF", "thread_ts": "1.1",
+                                          "name": "ws:tab", "hops": 0}
+_peers607._received(json.dumps({"msgV": 1, "from": "uds:/s607", "message": {"content": "plan"}}), "/r607")
+assert ("C607OFF", "1.1", "ws:tab") not in _peers607._LAST_REPLY, "off: the reply is not recorded"
+del _peers607._PENDING[("/s607", "/r607")]
+# describe_capabilities and the rules block say what the policy says
+assert "(claude_sessions): off" in tools.capabilities(policy.resolve("C607OFF"), "C607OFF")
+assert "(claude_sessions): on" in tools.capabilities(policy.resolve("C607ON"), "C607ON")
+assert "claude_sessions here: off" in _peers607.rules("C607OFF", "Ada")
+assert "claude_sessions here: on" in _peers607.rules("C607ON", "Ada")
+# a call made anyway, with the key off, is refused by the key's name
+_seen607 = []
+
+
+def _peer_call607(messages, tools=None):
+    done = [m for m in messages if isinstance(m, dict) and m.get("role") == "tool"]
+    if done:
+        _seen607.append(done[-1]["content"])
+        return _FakeMsg(content="reported")
+    return _FakeMsg(tool_calls=[_FakeCall("p1", "message_claude_session", '{"name": "ws:tab", "text": "hi"}')])
+
+
+llm.complete = _peer_call607
+handler.handle("ask the session", channel="C607OFF", thread_ts="1.1", user_id="U0TRUSTED")
+assert _seen607 and _seen607[-1] == _peers607.OFF, _seen607
+config.CHANNEL_POLICIES.clear(); config.CHANNEL_POLICIES.update(_saved607[0])
+config.DEFAULT_POLICY, llm.complete, _peers607._deliver = _saved607[1:]
+
+# --- #605: subscription rungs are capped by calls, not dollars ---
+from shmobster import spend as _spend605  # noqa: E402
+_saved605 = (state._PATH, dict(config.SPEND), llm._ensure, llm._complete)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.SPEND.clear(); config.SPEND.update({"model_call_reserve_usd": 0.25})
+_rungs605 = [("primary", "sub", {"model": "codex/y"}), ("fb0", "anth", {"model": "anthropic/x"})]
+_chain605 = list(_rungs605)
+_asked605 = []
+_answer605 = {"by": "sub"}
+
+
+class _Resp605:
+    def __init__(self, cost):
+        self._hidden_params = {"response_cost": cost}
+        self.usage = None
+        self.model = ""
+        self.choices = [type("C", (), {"message": _FakeMsg(content="ok")})()]
+
+
+def _complete605(router, rungs, kwargs, chain_len=None):
+    _asked605.append([r[1] for r in rungs])
+    by = _answer605["by"] if _answer605["by"] in [r[1] for r in rungs] else rungs[0][1]
+    for r in rungs:                     # each rung up to the one that answers is dialled
+        _spend605.attempt(_spend605.subscription(r[2]["model"]))
+        if r[1] == by:
+            break
+    return (_Resp605(0.1 if by == "anth" else None), by)
+
+
+llm._ensure = lambda: (None, list(_chain605))
+llm._complete = _complete605
+
+
+def _rec605(ch):
+    """Today's dollars and subscription calls for `ch`, from their two keys."""
+    day = _spend605._today()
+    usd = (state.get("spend") or {}).get(ch) or {}
+    calls = (state.get("spend_calls") or {}).get(ch) or {}
+    return {"date": day, "usd": usd.get("usd", 0.0) if usd.get("date") == day else 0.0,
+            "calls": calls.get("calls", 0) if calls.get("date") == day else 0}
+
+
+def _set605(ch, usd, calls):
+    day = _spend605._today()
+    state.update("spend", lambda t: dict(t or {}, **{ch: {"date": day, "usd": usd}}), {})
+    state.update("spend_calls", lambda t: dict(t or {}, **{ch: {"date": day, "calls": calls}}), {})
+
+
+def _call605(ch, pol, by):
+    _answer605["by"] = by
+    _spend605.begin(ch, pol)
+    try:
+        llm.complete([{"role": "user", "content": "hi"}])
+    finally:
+        _spend605.end()
+
+
+_pol605 = {"max_usd_per_day": 1, "max_subscription_calls_per_day": 2}
+# the subscription rung takes a call and no dollars
+_call605("C605", _pol605, "sub")
+assert _rec605("C605")["usd"] == 0 and _rec605("C605")["calls"] == 1, _rec605("C605")
+# a priced answer after the subscription rung was asked keeps that call too: it may have run
+_call605("C605", _pol605, "anth")
+assert _rec605("C605")["usd"] == 0.1 and _rec605("C605")["calls"] == 2, _rec605("C605")
+# calls spent: only priced rungs are asked
+_asked605.clear()
+_call605("C605", _pol605, "sub")
+assert _asked605 == [["anth"]] and _rec605("C605")["usd"] == 0.2, (_asked605, _rec605("C605"))
+# both spent: refused, naming both caps
+_set605("C605", 0.9, _rec605("C605")["calls"])
+try:
+    _call605("C605", _pol605, "anth")
+    raise AssertionError("both caps spent must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls == 2 and "subscription model calls" in _spend605.line(exc), _spend605.line(exc)
+    assert "$1.00" in _spend605.line(exc), _spend605.line(exc)
+# dollars spent, calls left: only the subscription rung is asked
+_set605("C605B", 0.9, 0)
+_asked605.clear()
+_call605("C605B", _pol605, "anth")
+assert _asked605 == [["sub"]] and _rec605("C605B") == {"date": _spend605._today(), "usd": 0.9, "calls": 1}, (
+    _asked605, _rec605("C605B"))
+# ... and with no subscription rung in the chain, the refusal names the dollar cap
+_chain605[:] = [_rungs605[1]]
+try:
+    _call605("C605B", _pol605, "anth")
+    raise AssertionError("no rung with room must refuse")
+except _spend605.CapReached as exc:
+    assert exc.calls is None and "spending cap of $1.00" in _spend605.line(exc), _spend605.line(exc)
+assert _rec605("C605B")["calls"] == 1, "a refused call gives its reservation back"
+_chain605[:] = list(_rungs605)
+# without the key, nothing changes: the subscription rung counts its dollar reserve
+_call605("C605C", {"max_usd_per_day": 1}, "sub")
+assert _rec605("C605C").get("usd") == 0.25 and not _rec605("C605C").get("calls"), _rec605("C605C")
+# a priced answer with no subscription rung asked frees the call it held
+_set605("C605D", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+_call605("C605D", _pol605, "anth")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.1, "calls": 0}, _rec605("C605D")
+# ... and a subscription answer after a priced rung was asked keeps the dollars
+_call605("C605D", _pol605, "sub")
+assert _rec605("C605D") == {"date": _spend605._today(), "usd": 0.35, "calls": 1}, _rec605("C605D")
+_chain605[:] = list(_rungs605)
+# a subscription rung the Router skipped (no dial) or that refused (4xx) does not keep its call
+def _skip605(router, rungs, kwargs, chain_len=None):
+    if _answer605.get("sub_refused"):
+        _spend605.refuse_dial(_spend605.attempt(True))  # as codex_llm marks its own 4xx
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+_set605("C605E", 0.0, 0)
+llm._complete = _skip605
+_call605("C605E", _pol605, "anth")
+_answer605["sub_refused"] = True
+_call605("C605E", _pol605, "anth")
+_answer605.pop("sub_refused")
+assert _rec605("C605E") == {"date": _spend605._today(), "usd": 0.2, "calls": 0}, _rec605("C605E")
+
+
+# a priced 400 re-raised after a codex fallback timed out does not refund the codex dial
+class _Br605(Exception):
+    status_code = 400
+
+
+def _reraise605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced fb0: 400
+    _spend605.attempt(True)             # codex fallback: timed out, may have run
+    raise _Br605()                      # the Router re-raises fb0's error
+
+
+_set605("C605H", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _reraise605
+try:
+    _call605("C605H", _pol605, "anth")
+except _Br605:
+    pass
+assert _rec605("C605H") == {"date": _spend605._today(), "usd": 0.25, "calls": 1}, _rec605("C605H")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# each subscription dial holds a call before it is sent; one past the cap is not sent
+def _twice605(router, rungs, kwargs, chain_len=None):
+    sent = 0
+    for _ in range(3):                  # a retry, then another codex rung
+        try:
+            _spend605.attempt(True)
+        except _spend605.CallsFull:
+            continue
+        sent += 1
+    _sent605.append(sent)
+    return (_Resp605(None), "sub")
+
+
+_sent605 = []
+_set605("C605G", 0.0, 0)
+llm._complete = _twice605
+_call605("C605G", _pol605, "sub")
+assert _sent605 == [2] and _rec605("C605G")["calls"] == 2, (_sent605, _rec605("C605G"))
+llm._complete = _complete605
+# a refused codex dial gives its call back at once, so the next codex dial can use it
+def _refund605(router, rungs, kwargs, chain_len=None):
+    _spend605.refuse_dial(_spend605.attempt(True))      # the last call, refused (4xx)
+    _spend605.attempt(True)                             # the next codex rung: not CallsFull
+    return (_Resp605(None), "sub")
+
+
+_set605("C605O", 0.0, 1)
+llm._complete = _refund605
+_call605("C605O", _pol605, "sub")
+assert _rec605("C605O")["calls"] == 2, _rec605("C605O")
+# a refund that fails at once is retried at settlement
+def _retryrefund605(router, rungs, kwargs, chain_len=None):
+    rec = _spend605.attempt(True)
+    real = _spend605._uncount_call
+    _spend605._uncount_call = lambda token, n=1: False
+    try:
+        _spend605.refuse_dial(rec)
+    finally:
+        _spend605._uncount_call = real
+    _spend605.attempt(False)
+    return (_Resp605(0.1), "anth")
+
+
+_set605("C605Q", 0.0, 0)
+llm._complete = _retryrefund605
+_call605("C605Q", _pol605, "anth")
+assert _rec605("C605Q")["calls"] == 0, _rec605("C605Q")
+llm._complete = _complete605
+# a full count stands even when its no-op write fails
+_set605("C605P", 0.0, 2)
+_upd605 = state.update
+
+
+def _failing_update605(key, fn, default):
+    fn(state.get(key, default))
+    return (None, False)
+
+
+state.update = _failing_update605
+try:
+    try:
+        _spend605._gate_call("C605P", 2)
+        raise AssertionError("a full count let a dial through")
+    except _spend605.CallsFull:
+        pass
+finally:
+    state.update = _upd605
+llm._complete = _complete605
+# a repeat codex dial whose count could not be written is not refunded when it is refused
+def _uncharged605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # first dial: the reserved call, timed out
+    real = _spend605._gate_call
+    _spend605._gate_call = lambda channel, limit: None  # the state write fails
+    try:
+        _spend605.refuse_dial(_spend605.attempt(True))  # the retry: 4xx
+    finally:
+        _spend605._gate_call = real
+    raise _Br605()
+
+
+_set605("C605I", 0.0, 0)
+llm._complete = _uncharged605
+try:
+    _call605("C605I", _pol605, "sub")
+except _Br605:
+    pass
+assert _rec605("C605I")["calls"] == 1, _rec605("C605I")
+llm._complete = _complete605
+# a repeat codex dial sent after midnight is counted on the new day
+def _midnight605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(True)             # before midnight: the reserved call
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-01"
+    try:
+        _spend605.attempt(True)         # after midnight: the retry
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605K", 0.0, 0)
+llm._complete = _midnight605
+_call605("C605K", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605K"] == {"date": "2999-01-01", "calls": 1}, state.get("spend_calls")["C605K"]
+llm._complete = _complete605
+# the first codex dial, sent after midnight on a reservation from the day before, is counted on the new day
+def _late605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced primary, before midnight
+    real = _spend605._today
+    _spend605._today = lambda: "2999-01-02"
+    try:
+        _spend605.attempt(True)         # first codex dial, after midnight
+    finally:
+        _spend605._today = real
+    return (_Resp605(None), "sub")
+
+
+_set605("C605L", 0.0, 0)
+llm._complete = _late605
+_call605("C605L", _pol605, "sub")
+assert (state.get("spend_calls") or {})["C605L"] == {"date": "2999-01-02", "calls": 1}, state.get("spend_calls")["C605L"]
+llm._complete = _complete605
+# a priced rung that fails before it dials (a local 400) does not refund another priced dial that timed out
+def _local400605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "c1")      # priced primary: timed out, may have run
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c2", "litellm_params": {"metadata": {"deployment": "anthropic/z"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605N", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _local400605
+_call605("C605N", _pol605, "sub")
+assert _rec605("C605N")["usd"] == 0.25, _rec605("C605N")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a codex fallback that fails before it dials (a local 401) does not refund a priced dial that timed out
+class _Auth605(Exception):
+    status_code = 401
+
+
+def _authfail605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False)            # priced primary: timed out, may have run
+    raise _Auth605()                    # codex could not read its auth file: no dial
+
+
+_set605("C605M", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _authfail605
+try:
+    _call605("C605M", _pol605, "anth")
+except _Auth605:
+    pass
+assert _rec605("C605M") == {"date": _spend605._today(), "usd": 0.25, "calls": 0}, _rec605("C605M")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a priced rung's 4xx, seen by the failure callback, gives its dollars back when codex then answers
+def _pricedrefused605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "c1")
+    llm._BudgetWatch().log_failure_event({"exception": _Br605(), "litellm_call_id": "c1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(True)
+    return (_Resp605(None), "sub")
+
+
+_set605("C605J", 0.0, 0)
+_chain605[:] = [_rungs605[1], _rungs605[0]]
+llm._complete = _pricedrefused605
+_call605("C605J", _pol605, "sub")
+assert _rec605("C605J") == {"date": _spend605._today(), "usd": 0.0, "calls": 1}, _rec605("C605J")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# a failed request whose retry may have run keeps its hold, though the error raised is the first 429
+class _Rl605(Exception):
+    status_code = 429
+
+
+def _retried605(router, rungs, kwargs, chain_len=None):
+    _spend605.attempt(False, "p1")
+    llm._BudgetWatch().log_failure_event({"exception": _Rl605(), "litellm_call_id": "p1", "litellm_params": {"metadata": {"deployment": "anthropic/x"}}}, None, None, None)
+    _spend605.attempt(False, "p2")      # the direct retry, timed out: may have run
+    raise _Rl605()                      # the first 429 escapes
+
+
+_set605("C605F", 0.0, 0)
+_chain605[:] = [_rungs605[1]]
+llm._complete = _retried605
+try:
+    _call605("C605F", _pol605, "anth")
+except _Rl605:
+    pass
+assert _rec605("C605F")["usd"] == 0.25, _rec605("C605F")
+_chain605[:] = list(_rungs605)
+llm._complete = _complete605
+# the pre-call hook notes priced dials, and leaves the codex rung to note its own
+_spend605.attempts_begin()
+llm._BudgetWatch().log_pre_api_call("x", [], {"litellm_params": {"metadata": {"deployment": "anthropic/x"}}})
+llm._BudgetWatch().log_pre_api_call("y", [], {"litellm_params": {"metadata": {"deployment": "codex/y"}}})
+assert [(a["sub"], a["ran"]) for a in _spend605.attempts()] == [(False, True)], _spend605.attempts()
+# a request held to a prefix of the chain names its fallbacks, so it cannot reach the rest
+_fb605 = []
+
+
+class _Router605:
+    def completion(self, model, **kw):
+        _fb605.append((model, kw.get("fallbacks", "router default")))
+        return "resp"
+
+
+_complete605_saved = llm._complete
+llm._complete = _saved605[3]
+llm._complete(_Router605(), [("primary", "a", {}), ("fb0", "b", {})], {}, chain_len=3)
+assert _fb605 == [("primary", [])], _fb605
+llm._complete = _complete605_saved
+# an older process's dollar write ({date, usd}) cannot drop the subscription count
+state.update("spend", lambda t: dict(t, C605={"date": _spend605._today(), "usd": 0.5}), {})
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+# images keep the call count when they reserve and settle dollars
+_tok605 = _spend605.reserve("C605", 0.05, 5)
+_spend605.settle(_tok605, 0.01)
+assert _rec605("C605")["calls"] == 2, _rec605("C605")
+state._PATH = _saved605[0]
+config.SPEND.clear(); config.SPEND.update(_saved605[1])
+# the real hooks, through a real Router: a priced rung's 400 (matched to its dial by
+# litellm_call_id) gives the dollars back; codex timing out twice, retried by the Router,
+# holds a call for each dial
+import http.server as _hs605
+import threading as _th605
+import httpx as _httpx605
+from shmobster import codex_llm as _codex605
+
+
+class _Stub605(_hs605.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        body = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}).encode()
+        self.send_response(400)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+_srv605 = _hs605.HTTPServer(("127.0.0.1", 0), _Stub605)
+_th605.Thread(target=_srv605.serve_forever, daemon=True).start()
+_codex_saved605 = (_codex605._auth, _codex605.httpx.post)
+_codex_dials605 = []
+
+
+def _codex_post605(*a, **k):
+    _codex_dials605.append(1)
+    raise _httpx605.ReadTimeout("stub")
+
+
+_codex605._auth = lambda model: ("t", "a")
+_codex605.httpx.post = _codex_post605
+llm._watch()
+_codex605.register()
+_real_rungs605 = [("primary", "anth", {"model": "anthropic/claude-sonnet-4-5", "api_key": "k",
+                                       "api_base": f"http://127.0.0.1:{_srv605.server_port}"}),
+                  ("fb0", "sub", {"model": "codex/y"})]
+_router605 = litellm.Router(model_list=[{"model_name": r[0], "litellm_params": dict(r[2])} for r in _real_rungs605],
+                            fallbacks=[], num_retries=1, cooldown_time=60, allowed_fails=0)
+llm._ensure = lambda: (_router605, list(_real_rungs605))
+llm._complete = _saved605[3]
+_set605("C605R", 0.0, 0)
+try:
+    _call605("C605R", _pol605, "anth")
+except Exception:  # noqa: BLE001 -- the request fails; what it held is the point
+    pass
+_codex605._auth, _codex605.httpx.post = _codex_saved605
+_srv605.shutdown()
+assert len(_codex_dials605) == 2, _codex_dials605
+assert _rec605("C605R") == {"date": _spend605._today(), "usd": 0.0, "calls": 2}, _rec605("C605R")
+llm._ensure, llm._complete = _saved605[2:]
 
 print(f"selfcheck OK -- shmobster {_b}")

@@ -12,6 +12,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # Advisories with no fixed release that this code does not reach. One entry
+  # per advisory; remove it as soon as a fixed version can be pinned.
+  #
+  # CVE-2026-137940 (pillow <= 13.0.0, no fix released as of 2026-12-24):
+  # ImageMath integer divide or modulo by -1 crashes the process. shmobster
+  # does not use ImageMath.
+  AUDIT_IGNORE: --ignore-vuln CVE-2026-137940
+
 jobs:
   check:
     if: github.event_name != 'schedule'
@@ -54,7 +63,7 @@ jobs:
           # --strict so a package pip-audit cannot resolve fails the build
           # instead of being skipped. Without it the gate is quietly narrower
           # than it looks: the audit passes having audited less than everything.
-          pip-audit --strict
+          pip-audit --strict $AUDIT_IGNORE
 
       # The repo's whole test surface. Offline by design: no Slack, no network,
       # no real keys -- it stubs the env refs the example config makes.
@@ -96,7 +105,7 @@ jobs:
         run: |
           pip install --require-hashes -r requirements.txt
           pip install pip-audit
-          pip-audit --strict
+          pip-audit --strict $AUDIT_IGNORE
 
   # Coverage of the selfcheck run, reported and not gated. On a PR the action
   # comments the coverage of the lines the PR touches; on master it pushes the

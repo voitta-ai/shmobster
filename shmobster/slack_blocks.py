@@ -101,8 +101,9 @@ def tail(text, budget):
 
 def command_fits(command):
     """Whether a command can go on a card whole. Measured after scrubbing and
-    encoding, because that is the text the card actually carries."""
-    retval = len(_inert(redact.scrub(command))) <= CARD_COMMAND_MAX
+    encoding, and after a control-bearing command is escaped, because that is
+    the text the card actually carries."""
+    retval = len(_inert(policy.show_controls(redact.scrub(command)))) <= CARD_COMMAND_MAX
     return retval
 
 
@@ -113,7 +114,8 @@ def _command(req):
     Scrubbed before it is cut, not after: cutting first could split a
     credential so the redactor no longer recognizes either half. Encoded after
     it is cut, so the cut is measured in the characters Slack counts."""
-    cmd = redact.scrub(req["command"])
+    raw = redact.scrub(req["command"])
+    cmd = policy.show_controls(raw)
     link = req.get("full_link")
     if command_fits(cmd):
         changed = altered(cmd)
@@ -125,7 +127,10 @@ def _command(req):
                  f"full command ({len(cmd)} chars) could not be linked -- "
                  f"look for it just above in this thread")
         retval = f"```{_inert(first)}\n...\n{_inert(last)}```\n{where}"
-    if changed:
+    if cmd != raw:
+        # Shown escaped: no copy of the card or the reply is the command.
+        retval += f"\n_{policy.CONTROL_NOTICE}_"
+    elif changed:
         # A zero-width space went into the shown text, and a copy carries it
         # (#376): say so, and point at the reply that copies exactly.
         reply = f"<{link}|the full-command reply>" if link else "the full-command reply in this thread"
@@ -141,7 +146,7 @@ def approval_text(req_id, req):
     cmd = redact.scrub(req["command"])
     if not command_fits(cmd):
         cmd = cmd[:200] + " ..."
-    retval = f"Needs approval [{req_id}]: {escape(cmd)}"
+    retval = f"Needs approval [{req_id}]: {escape(policy.show_controls(cmd))}"
     return retval
 
 
@@ -154,6 +159,9 @@ def approval(req_id, req):
     message that outlives the process, and both ways of acting on it -- the
     button and a human typing the id -- must resolve to nothing after a restart
     rather than to whichever request inherited its number."""
+    if ((req.get("payload") or {}).get("kind")) == "plan":
+        retval = _plan(req_id, req)
+        return retval
     reason = escape(redact.scrub(req["reason"]))
     warning = policy.tree_warning(req["command"])
     retval = [
@@ -201,6 +209,40 @@ def approval(req_id, req):
             ],
         },
     ]
+    return retval
+
+
+PLAN_NOTE = "plan_note"
+
+
+def _plan(req_id, req):
+    """A plan card (#603): the session's plan, inert, a note box, and Approve,
+    Change, Reject. The note is read from the box when a button is pressed and
+    goes to the session as written; Change and Reject need one."""
+    session = escape(redact.scrub((req.get("payload") or {}).get("session") or ""))
+    retval = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": (
+            f":clipboard: *Plan for approval* [{req_id}] from Claude session `{session}`\n"
+            + _command(req))}},
+        {"type": "input", "block_id": f"{PLAN_NOTE}_{req_id}", "optional": True,
+         "label": {"type": "plain_text", "text": "Note to the session (needed for Change and Reject)"},
+         "element": {"type": "plain_text_input", "action_id": PLAN_NOTE, "multiline": True}},
+        {"type": "actions", "block_id": f"approval_{req_id}", "elements": [
+            {"type": "button", "action_id": "approve_command", "style": "primary",
+             "text": {"type": "plain_text", "text": "Approve"}, "value": req_id},
+            {"type": "button", "action_id": "change_plan",
+             "text": {"type": "plain_text", "text": "Change"}, "value": req_id},
+            {"type": "button", "action_id": "deny_command", "style": "danger",
+             "text": {"type": "plain_text", "text": "Reject"}, "value": req_id},
+        ]},
+    ]
+    return retval
+
+
+def plan_note(body, req_id):
+    """The note typed into a plan card's box, from a button press's state."""
+    vals = (((body or {}).get("state") or {}).get("values") or {}).get(f"{PLAN_NOTE}_{req_id}") or {}
+    retval = ((vals.get(PLAN_NOTE) or {}).get("value") or "").strip()
     return retval
 
 
@@ -284,7 +326,7 @@ def receipt(result):
     return retval
 
 
-_CLAIMED_VERB = {"approve_command": "Approving", "deny_command": "Denying"}
+_CLAIMED_VERB = {"approve_command": "Approving", "deny_command": "Denying", "change_plan": "Sending changes for"}
 
 
 def claimed(action_id, req_id, user_id, req):

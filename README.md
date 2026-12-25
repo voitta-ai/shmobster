@@ -56,7 +56,7 @@ check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test s
 service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
-  - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.2
+  - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.5
 files:
   config:       shmobster-config.json       # $SHMOBSTER_CONFIG       gitignored, chmod 600
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
@@ -65,7 +65,7 @@ files:
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v2.18.0   # a clone, not a package: exec classifier + secret_redact; boot refuses < 2.0.1
+  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -449,6 +449,13 @@ One JSON config, no `.env`. Copy the example and fill it in:
   `allow_domains`; install/ci/run/exec/publish and all of `npx` park. `vercel`
   parks entirely until it is a per-channel, project-scoped grant.
 
+  Archives are read in one shape each (#617): `unzip -l` or `unzip -p` (with
+  `-q` at most), and `tar -tf` (letters `t`, `v`, `z`, `j`, `J`, `f` only,
+  archive name with no `:`, which GNU tar fetches over rsh). Every word must be
+  a literal. Anything else -- `-d`, `-o`, `tar -x`, `--to-command`,
+  `--use-compress-program` -- extracts or runs something and parks. `gh
+  --version` alone is a read too.
+
   Two more classes are excluded although they never mutate. AWS operations that
   write a local file (`s3api get-object` and kin) are excluded because the CLI
   spells that destination as a bare trailing positional, with no option name to
@@ -596,6 +603,20 @@ machine's channel layout is versioned separately from the token/key config:
     submodules. It is off in a channel with per-user GitHub credentials
     (`user_env`): a clone in the shared tree would give everyone one person's
     access.
+
+    The system prompt lists the checkouts found where the agent works (#637),
+    so it stops guessing `repos/<owner>/<name>`: the working directory, its
+    direct children and `repos/<owner>/<name>`, each with the GitHub
+    repository its `origin` names, kept when that repository is in
+    `github_repos`. git answers, in one shell per turn confined like a granted
+    read (no network, no writes), so an `exclude`d path is never looked at.
+    A directory is listed only when its name is plain name characters, it
+    holds a real `.git` directory (the gate refuses a submodule or a linked
+    worktree whose `.git` is a file), and git reports it as its own top level,
+    so a symlink is skipped. The scan asks at most 40 checkouts and gives up after 5 seconds, leaving the list out
+    that turn. It is a hint only: it names the URL git reports, not where an
+    ssh `HostName` or a proxy setting would send the bytes, and the gate still
+    decides every command.
 
     It resolves the **operation's target**, not just the checkout's origin
     (#150): `-R`/`--repo` in both spellings, a `GH_REPO=` environment prefix,
@@ -756,7 +777,12 @@ machine's channel layout is versioned separately from the token/key config:
     --force`, `gh pr merge`, `gh api -X POST`. It is for a channel that exists
     to work on one or two repos, where the people in it are being enabled
     rather than supervised, and a mess in their own workspace is theirs to
-    make.
+    make. A `gh` command whose output goes to a file (`gh pr diff 5 > x`, `gh
+    api repos/o/r/tarball/sha > x.tgz`) runs too, as `cat > x` does (#617):
+    the target must be a literal path, and the sandbox holds the write. A `gh
+    api` endpoint may carry an unquoted `?` (`...contents/p?ref=sha`)
+    when `repos/OWNER/REPO/` is literal and the glob is in the last segment,
+    which may not start with a dot, so no expansion can name another repo.
 
     What it does not change, because each of these leaves that workspace:
     `github_repos` still decides which repo a `git`/`gh` command may name,
@@ -779,18 +805,80 @@ machine's channel layout is versioned separately from the token/key config:
     outside shmobster's sandbox, so give it only to a channel whose people you
     would hand your terminal. Policy-file only; Slack channels only.
 
+    Only the boolean `true` in the channel's own entry turns it on (#607):
+    `default_policy` never does, so a channel without a policy and a DM stay
+    off, and `"yes"` or `1` is off. The key is the whole of the clearance. With
+    it off, the session tools are not offered, a call made anyway is refused
+    with a line naming the key, a plan decision is not sent, and a reply that
+    arrives after the key was turned off starts no turn. `describe_capabilities`
+    and the rules block a session receives both show the key's value, so the
+    agent reports what the policy says, never a clearance of its own.
+
     A trusted user lists the host's sessions with each one's grant
     (`list_claude_sessions`) and grants or revokes a session by name
     (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the
     state file, so they survive a restart, and are keyed by session name: keep
     names stable (for example `<workspace>:<tab>`), and know that a session can
-    rename itself. Once granted, anyone in the channel can have the agent
+    rename itself. The listing marks a session whose name was generated
+    rather than given by a person as possibly started by another Claude
+    session (#588): if it is a worker, message the session that started it,
+    since a worker's task changes through its parent. The session registry
+    records no parent, so this is a hint and refuses nothing.
+    Each line also shows the session's health (#600): context tokens in use
+    (the last assistant turn's input, cache-read and cache-creation tokens),
+    compactions so far, how long it has been up, when it was last active, and
+    whether a person or possibly another Claude session started it. They come
+    from the session's registry record (`startedAt`, `updatedAt`) and its
+    transcript under `~/.claude/projects/<cwd with / and . as ->/<sessionId>.jsonl`
+    (`message.usage`, `"subtype":"compact_boundary"`), counted and never
+    read as text. A figure that cannot be read shows as unknown, never 0.
+    None of these is a published Claude Code format.
+    A message to an overloaded session is held, not sent (#601). A session is
+    overloaded when its context is over `claude_session_max_context` tokens
+    (default 200000) or it has compacted more than
+    `claude_session_max_compactions` times (off by default). Set either key to
+    0 or null to turn it off. The agent tells the thread the figures and two
+    choices: start a fresh session from a handoff, or send anyway. It counts
+    only when a trusted user's own message, after the warning and within an
+    hour, says "send anyway"; what goes out is the message that was held, as it
+    was held, and the agent says in the thread that they chose it. When a
+    figure cannot be read, the message is sent and the thread is told it was
+    not checked. Nothing is said about a session this channel has no grant
+    for.
+
+    **Plan cards (#603, Slack).** When a session replies with a plan and asks
+    for approval, the agent can call `request_plan_approval` with the session's
+    name. The card quotes the session's latest reply in this thread exactly. It
+    does not quote the model's retelling of it. The card has a note box and
+    three buttons: Approve, Change and Reject. Change and Reject need a note.
+    Only a trusted user's press decides. The decision and the note go straight
+    to the session, written by shmobster, not by the model. The note goes as it
+    was typed, after the usual redaction of credentials. The typed twins are
+    `approve <id> [note]`, `change <id> <note>` and `reject <id> <note>`
+    (`deny` works too). A typed decision counts only when the person's own
+    message has the verb and the card's id, and the note is read from that
+    message. Each decision names the plan it answers, by an id and its first
+    line. A card goes stale once the session replies again in the thread:
+    deciding it sends nothing and asks for a new card.
+
+    A plan card is an ordinary parked request. It uses the same ids, holds the
+    thread's resume like any other card, and is dropped by a restart. The
+    receipt says when the decision could not reach the session. A decision is
+    not held for an overloaded session (#601), since the session asked for it.
+    Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
     shmobster writes from the turn's asker, not from the model: the channel,
     and whether the person who asked is a trusted user there, is not, or is
     no human at all (a reply turn, a bot, an app posting as a person). The
     receiving session acts with the operator's permissions, so it should treat
-    anything not from a trusted user as a request from someone else. The
+    anything not from a trusted user as a request from someone else. The line
+    carries the shmobster version, and a message an app posted as a person
+    under `agents_as_users` reads `asked by <user> via an app
+    (agents_as_users)`. Each message ends with a short rules block built from
+    the channel's policy at send time (#599): how to reach the agent, whether
+    a typed approve or deny from the session is refused or accepted, and who
+    the approvers are. Nobody has to post those rules to a session by hand,
+    and they change when the policy does. The
     session's reply arrives later in the same
     thread as a new turn with no asker, so it can never satisfy a trusted-user
     check; five reply turns in a row without a human message in between stop
@@ -803,11 +891,24 @@ machine's channel layout is versioned separately from the token/key config:
     binds for each thread under `~/.shmobster/peers/`, which no session lists,
     so several threads can talk to one session at once and each reply lands in
     the thread it answers. A reply is accepted only from a session that thread
-    wrote to in the last hour. Every channel's
+    wrote to in the last day, so a session busy with its own work can still
+    answer late (#614). Every channel's
     sandbox, this one included, is denied connections to those sockets and to
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a
     restart: a reply that arrives after one is dropped and logged.
+
+  - `agents_as_users` -- `true` makes a message an app posts with a person's
+    own Slack token (a Claude session through the claude.ai connector) count
+    as that person in this channel, with their trust, typed approvals
+    included (#598). Off, the default, such a message has no asker and cannot
+    approve (see "An agent posting as a person is not that person" under
+    Approving mutating commands). **A deliberate widening for a controlled
+    deployment**, where the operator writes the policy and knows whose agents
+    post in the channel: the agent that asked for a command can then approve
+    it in that person's name. The turn, thread history and every message to a
+    Claude session still say the message came through an app. Policy-file
+    only, and every boot logs which channels have it.
 
   - `show_usage` -- `true` ends every answer in this channel with one line
     naming the model(s) that answered and what the turn spent, e.g.
@@ -819,6 +920,15 @@ machine's channel layout is versioned separately from the token/key config:
     separately rather than as $0. The figure covers the turn that produced the
     message; a task resumed after an approval reports each turn on its own.
     Off by default.
+
+  - `fresh_thread_after` -- the thread length, in messages, at which the
+    agent suggests continuing in a fresh thread (#606), with a short summary
+    to paste as the new thread's first message. Default 20; 0 or `null` turns
+    it off. Made once per thread: it is recorded, across restarts, once a
+    reply carrying it is posted. Slack only: a turn there reads the thread's
+    first 25 messages, oldest first, so past that the agent stops seeing what
+    was said most recently. A Signal or Matrix conversation reads its newest
+    messages and has no thread to leave.
 
   - `skill_check` -- `true` runs the post-answer skill check (#232) in this
     channel. `flag_skill` is a tool the model may call *while composing*, so the
@@ -1015,7 +1125,7 @@ and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
 X" means their `git pull`, not this repo's. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v2.18.0   # yolt_gate.YOLT_PIN
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
     git -C /path/to/skillz pull            # and each other skills.paths entry
     git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
     git pull && .venv/bin/pip install --require-hashes -r requirements.txt
@@ -1111,6 +1221,15 @@ A command has to clear all of these. The model's opinion is not one of them.
 Everything the agent then says is scrubbed on the way out
 ([Credential redaction](#credential-redaction-72)).
 
+The grant layer vouches only for text it parsed the way the shell will run it.
+A command that contains an ASCII control character other than tab and newline
+(a carriage return, an escape, a NUL) is never granted: around such a byte the
+parser and the shell can split the text into different commands. It parks for
+a card, whose reason names the character. The card, its full-command reply and
+the gateway card show such a command as an escaped string literal (`\r`,
+`\x1b`, `\\`) under a notice saying so, so no control byte is hidden and no
+two commands look alike; read it on the host before approving.
+
 ### A refusal is not a question (#172)
 
 voitta-yolt 2.0.0 adds a fourth verdict, `deny`: an already-mutating command
@@ -1127,6 +1246,35 @@ going to park -- two things about it are deliberate rather than incidental:
   both buttons. A human is still the last word here as everywhere else (#105);
   overriding a refusal should read as a decision rather than as a click in a
   queue.
+
+### A shape the classifier will not judge (#647)
+
+voitta-yolt 3.0.0 adds a fifth verdict, `reject`, for shell shapes the
+tree-sitter bash parser reads wrongly. The first is a redirect hung on an
+`&&` list that is a pipeline stage: `cd d && git log 2>&1 | head` parses as
+`(cd d && git log) 2>&1 | head`, while bash runs `cd d && (git log 2>&1 |
+head)` (#620).
+
+Here a `reject` is treated like any verdict other than `deny`: the grant layer
+decides, as it does for every command. That is deliberate. YOLT rejects
+because it cannot trust its reading of the shape; the grant layer models the
+redirect where bash binds it (#645), so it judges the command bash will run,
+and a reject adds nothing a second time. Making it final would only cost the
+agent rewrites, and the exact rewrite -- a `{ ...; }` group -- is one the
+grant layer does not grant. YOLT's reject still matters to Claude Code sessions,
+whose hook has no grant layer behind it.
+
+A reject does not hide a refusal. 3.0.0 returned `reject` before running its
+git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
+`deny` a plain push to the default branch gets, and a `github_write_free`
+channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
+command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
+
+What the pin buys is a tested classifier: the boot asks it about such a shape
+and requires `reject`, rather than trusting the tag the clone is on. It
+also makes a throwaway repository on `main` and requires `deny` for
+`true && git push origin main 2>&1 | tail` whenever a plain push there is
+`deny`, which 3.0.0 fails.
 
 ### After an approval, the turn carries on (#169)
 
@@ -1174,7 +1322,11 @@ room ([docs/matrix.md](docs/matrix.md)). It also refuses one whose
 privacy it cannot read, and says why there at most once an hour. DMs pass. A
 refused channel gets no turns, no upgrade announcement, no mirror and no post
 from the agent's Slack tools; a task whose channel is opened mid-approval stops
-at the approval.
+at the approval. On Slack a failed privacy read is retried twice, after 1 s and 3 s, before
+it counts as unreadable; an error that is an answer (a missing scope, a channel
+not found) is not retried. A turn whose channel stays unreadable at delivery
+posts nothing, but its cards are left for the next turn to show rather than withdrawn
+as if the channel had opened (#626).
 
 The operator may serve specific open conversations anyway, by id, in the config
 file:
@@ -1341,6 +1493,10 @@ command cannot also approve it. The person's own click on the card works as
 before: a connector cannot press a button. The one sender this cannot see is a
 script driving the Slack web client's own session token, which Slack records as
 the client typing.
+A channel can choose the opposite with `agents_as_users` (#598): there such a
+message counts as the token's owner, typed approvals included. That is for a
+controlled deployment where the operator knows whose agents post in the
+channel; the default stays off.
 
 The in-flight hold is ownership, not a flag (#105): the moment any surface --
 a button click or a typed `approve <id>` -- takes a request, it leaves the
@@ -1350,6 +1506,22 @@ a click could leave the card saying `no pending request` for a command that
 did run -- two surfaces telling the thread opposite stories about one
 execution. Exactly one consumer ever gets a request; a surface that fails
 mid-flight puts it back pending rather than consuming it.
+
+**A typed decision names its card (#620).** The model never chooses which card
+a person's words approve. A typed approve or deny counts when the person's own
+message names the card (`approve <id>`), or when it is only `approve` or
+`deny` and exactly one card is open in that thread. Anything else is refused
+with the open ids, and the agent asks which one is meant. "Looks fine,
+approve" with three cards open approves none of them. On the gateway a bare
+`approve` or `deny` is answered without a model turn: it decides the card
+that was the one open when the message arrived, or replies with the open ids.
+A typed decision opens the message (after any mention or the agent's name):
+"do not approve <id>" names no decision. While a trusted person's message that answers cards (it says
+approve or deny) is being handled, from the moment it arrives, the agent
+cannot withdraw a card parked in that thread before it: a concurrent turn once
+withdrew the card a person had just typed "Approve" for. Cards parked after it
+can still be withdrawn, so the person's own turn may replace one it
+supersedes.
 
 Buttons need **Interactivity** enabled on the Slack app. Apps created from the
 current [`deploy/slack-app-manifest.yaml`](deploy/slack-app-manifest.yaml) get it;
@@ -1389,7 +1561,11 @@ A mutating command runs without a card when **every** segment is one of:
 
 The command is walked as a bash AST, and a literal `cd` moves the directory the
 `git commit` predicates are asked about; `cd "$DIR"` makes every later commit
-ungrantable rather than judged against the wrong tree. Anything the walker does
+ungrantable rather than judged against the wrong tree. tree-sitter-bash reads
+`cd d && git log 2>&1 | head` as `(cd d && git log) 2>&1 | head`; bash runs
+`cd d && (git log 2>&1 | head)`, so that `cd` moves the directory git is
+judged in, as it does without the `2>&1` (#620). A `cd` inside a pipeline
+stage (`ls | cd d`) still moves nothing. Anything the walker does
 not model -- a subshell, `$(...)` in an allowlisted verb's arguments, `FOO=1
 cmd`, `for`/`if` -- is refused, not guessed at.
 
@@ -1452,8 +1628,45 @@ channel its keys through `env` (`AWS_ACCESS_KEY_ID: "${...}"`), not a read of
 `~/.aws/credentials`, which holds every profile's keys.
 
 Fail closed: no `sandbox-exec`, no command -- never a fallback to running
-unconfined. Not contained: the network. `git push`, `gh`, `aws`, `curl -X POST`
-are external effects and stay behind the approval card.
+unconfined. Not contained by the profile above: the network. `git push`, `gh`,
+`aws`, `curl -X POST` are external effects and stay behind the approval card.
+
+**The shell runs what was judged (#650).** A command granted without a card is
+not handed to `/bin/sh` as written. It is rebuilt from the grant walk: each
+command's words are the values the walk decoded, quoted for the shell, joined by
+the same `&&`, `||`, `;` and `|`. An unquoted glob or a leading `~` is kept as
+written, and only when every character in it reads the same to both. Descriptor
+duplications (`2>&1`) and redirections to `/dev/null` are kept too. So a place
+where the parser and the shell read a command differently produces a different
+rebuilt command, not a program nobody judged. Whatever the rebuild does not
+cover parks for a card with the shape named: redirections to or from a file,
+heredocs, substitutions, variables, loops and other compound statements,
+subshells, `&`. On one deployment's recorded commands that is about 2% of what
+ran without a card before. A card runs the command as approved. The log shows
+the rebuilt command when it differs (`run_shell: rebuilt as: ...`).
+
+**Held to the grant's claim (#651).** The grant layer says what each command it
+grants can affect, decided where it judges the verb: a **read** (`cat`, `grep`,
+`git log`, `npm ls`), a **local write** (`cp`, `sed`, `git add`,
+a redirect to a file), or **network** (`curl`, `gh`, `aws`, `vercel`,
+`git fetch`, `git push`). A command takes the widest class among its segments,
+and the sandbox holds it to that class:
+
+- A read runs with no network and no write in the channel's `cwd`, its
+  `.worktrees/` or its `allow_write`. The temp dir and `/dev` stay writable,
+  for heredocs and `2>/dev/null`.
+- A local write runs with no network.
+- Network, a command a card approved, and a command with any segment granted
+  without a class run as before: an unattended channel's `git`, `git
+  commit` anywhere, which may sign through an agent's socket or run hooks that
+  reach out, and `git checkout -b`, `git switch -c` and `git stash`, whose
+  smudge filters (Git LFS) may download.
+
+So a mistake in the walk cannot reach further than the class it claimed. No
+network means no socket of any kind: on Darwin 25 a host name does not resolve,
+and ssh-agent cannot be reached. When a narrowed command fails, its result says
+so, so a refusal is not read as an ordinary failure and retried. The run_shell
+log names the class on every grant (`granted in <channel> (<reasons>) as read`).
 
 #### Where channel content goes (#156)
 
@@ -1994,6 +2207,32 @@ than late. The worst cases are deployment settings in `shmobster-config.json`:
   call counts the full reserve against the cap. A call the vendor
   refused (a 4xx) is settled to 0; one that may have been carried out (a
   timeout, a reset, a 5xx) keeps its reservation, model call or image.
+- **`max_subscription_calls_per_day`** counts the subscription rung (a
+  `codex/` model, billed by plan rather than per call) by calls instead of
+  dollars (#605):
+
+  ```json
+  "max_usd_per_day": 15,
+  "max_subscription_calls_per_day": 200
+  ```
+
+  With it set, a call the subscription rung answers takes one of the day's
+  calls and releases its dollar reservation, and a call another rung answers
+  counts in dollars only. Which rung will answer is not known in advance, so
+  each call reserves in both caps that have room and goes only to the rungs
+  whose cap had room: with the dollars spent, the subscription rung still
+  answers; with the calls spent, only priced rungs do. The turn is refused
+  only when no rung has room, and the refusal names the cap. When a rung of
+  the other kind was dialled first and may have carried the request out (it
+  timed out or failed with no 4xx), its hold is kept too; a rung skipped in
+  cooldown or refused with a 4xx gives its hold back. Every subscription dial
+  holds one of the day's calls before it is sent, a retry or a second
+  subscription rung included; with none left it is not sent, and the request
+  falls through to a priced rung if it may use one. A model missing
+  from LiteLLM's price list is not a subscription rung and still counts at
+  its reserve. Without the key, nothing changes. It also works without
+  `max_usd_per_day`, as a cap on subscription calls alone. The count resets
+  with the dollar total, at local midnight.
 - **Past the cap**, a new turn is refused with one line saying why and that it
   resets at local midnight, at most once an hour per channel; other messages
   in that hour get no reply. A turn that reaches the cap partway through says
@@ -2323,6 +2562,15 @@ anything an operator has to act on -- see
 naming new config keys and dependencies, since every operator holds their own
 `shmobster-config.json` and a `git pull` will not fix it for them.
 
+**Grant walk changes** run the differential harness before the release (#650).
+`scripts/execdiff.py` executes each command under the real `/bin/sh` with every
+program replaced by a logging stub, inside a `sandbox-exec` profile, and compares
+what reached exec with what the grant walk judged: every program, and each one's
+exact arguments (a glob may expand to the words it matches). It runs the command
+as `run_shell` would, rebuilt from the walk. `generated` builds the inputs
+itself; `corpus <deployment-dir>` replays the deployment's recorded commands and
+stays on that host. It is macOS-only, so it is not in CI. Any finding exits 1.
+
 **0.x** holds until the config schema is stable enough that someone else's config
 survives an upgrade.
 
@@ -2400,6 +2648,50 @@ announcement.
 
 `announce` knows nothing about Slack -- it takes a `post(text)` callable. A new
 ingest mode wires its own poster; see [CLAUDE.md](CLAUDE.md).
+
+#### The mascot (#642)
+
+<img src="assets/avatar.png" width="96" alt="The shmobster cat"> <img src="assets/dance.gif" width="96" alt="The shmobster cat dancing">
+
+shmobster's mascot is a serious grey tabby in a pinstripe suit and fedora,
+holding a tommy gun. The art is in [`assets/`](assets/).
+
+- **The dance.** The first announcement on a version that has this feature,
+  and the first on each new major version, is followed by the cat dancing:
+  on Slack as an image, through the gateway as a GIF. Which major version last
+  danced is kept in the state file as `danced_major`, once a dance reached at
+  least one channel; a dance that reached none is tried again with the next
+  announcement, and a failed dance never costs the announcement. Each channel
+  gets the dance only after it took the announcement's text. The dance goes wherever the announcement goes.
+- **The avatar on Slack.** Every post carries the avatar as its icon, when the
+  bot token holds `chat:write.customize` (in the manifest since #642). An app
+  installed from an older manifest lacks it: the boot log says so, and posts
+  keep the app's own icon until the app is reinstalled from the manifest. The
+  app's profile picture is separate: upload `assets/avatar.png` under the app's
+  **Basic Information > Display Information**.
+- **The avatar on Signal and Matrix** is set on the gateway's accounts at
+  every boot, through voitta-gateway's `POST /v1/profile/avatar` (0.6.5, which
+  this shmobster requires). The consumer token needs the gateway's
+  `profile:write` scope; without it the boot log says so and nothing else
+  changes. On Signal the picture is the shared account's, so with several
+  agents on one gateway the last one to boot wins; on Matrix it is this
+  consumer's own account. The gateway reports "unchanged" for an image it
+  last set, so a restart does not touch a picture changed by hand since.
+- **Your own art.** In `shmobster-config.json`:
+
+  ```json
+  "mascot": {
+    "avatar_url": "https://example.invalid/avatar.png",
+    "avatar_file": "/path/to/avatar.png",
+    "dance_url": "https://example.invalid/dance.gif",
+    "dance_file": "/path/to/dance.gif"
+  }
+  ```
+
+  Slack fetches the URLs itself, so they must be public; the defaults point at
+  `assets/` under the running release's tag in this repository. An empty
+  `avatar_url` keeps the app's own icon, and an empty `avatar_file` leaves the
+  Signal and Matrix pictures alone.
 
 ### Where it is going
 

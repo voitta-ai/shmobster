@@ -633,6 +633,27 @@ class _BudgetWatch(CustomLogger):
 
     def log_failure_event(self, kwargs, response_obj, start_time, end_time):
         _on_failure(kwargs)
+        # Runs in the requesting thread, before any fallback is sent: a priced
+        # rung that refused (4xx) gives its dollar hold back even when a later
+        # rung answers (#671 review). The codex rung marks its own refusals.
+        try:
+            md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
+            exc = (kwargs or {}).get("exception")
+            if exc is not None and not spend.subscription(md.get("deployment") or ""):
+                spend.refused_priced(_refused(exc), kwargs.get("litellm_call_id"))
+        except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
+            logging.exception("spend: could not note a refusal")
+
+    def log_pre_api_call(self, model, messages, kwargs):
+        # Called in the requesting thread just before a priced rung is sent,
+        # and not for one the Router skips in cooldown (#671 review). The codex
+        # rung is a custom provider and notes its own dials (codex_llm).
+        try:
+            md = ((kwargs or {}).get("litellm_params") or {}).get("metadata") or {}
+            if not spend.subscription(md.get("deployment") or model):
+                spend.attempt(False, (kwargs or {}).get("litellm_call_id"))
+        except Exception:  # noqa: BLE001 -- bookkeeping must not fail a call
+            logging.exception("spend: could not note a dial")
 
     async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         _on_failure(kwargs)
@@ -703,13 +724,16 @@ def _deployment(model_name, vendor):
     # of each prompt is the previous step's prompt again; without a marker
     # Anthropic re-bills all of it at the full input rate. litellm adds the
     # markers per request when this rung is the one dialled, so a fallback
-    # rung gets the same request as before. Two points: the system prompt
-    # (tool definitions sit before it in Anthropic's order, so they are in the
-    # cached prefix too) and the last message, which makes the next step's
-    # prefix a cache read. Nothing in the prompt's content or order changes.
+    # rung gets the same request as before. Two points: the first message,
+    # the system prompt's part that is the same on every turn in a channel
+    # (#606; tool definitions sit before it in Anthropic's order, so they are
+    # in the cached prefix too), which makes a turn's first call read what the
+    # last turn wrote; and the last message, which makes the next step's
+    # prefix a cache read. Marking by index, not by role: a role point marks
+    # the per-turn system message too, a breakpoint no later call can match.
     if vendor["model"].startswith("anthropic/"):
         params["cache_control_injection_points"] = [
-            {"location": "message", "role": "system"},
+            {"location": "message", "index": 0},
             {"location": "message", "index": -1},
         ]
     retval = {"model_name": model_name, "litellm_params": params}
@@ -864,18 +888,46 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
+    spend.attempts_begin(held)
+    chain_len = len(rungs)
+    # Only the rungs whose cap had room (#605): with the dollars spent, the
+    # subscription rungs; with the subscription calls spent, the rest.
+    if held is not None:
+        allowed = [r for r in rungs if held.allows(r[2].get("model"))]
+        if not allowed:
+            spend.release(held)
+            spend.attempts_end()
+            raise held.refusal()
+        rungs = allowed
     try:
-        resp, vendor = _complete(router, rungs, kwargs)
+        resp, vendor = _complete(router, rungs, kwargs, chain_len)
     except BaseException as exc:
-        if _refused(exc):
-            spend.after_call(held, 0.0)
+        if held is not None and not held.metered:
+            if _refused(exc):           # as before #605: the default is unchanged
+                spend.release(held)
+            spend.attempts_end()
+            raise
+        # The escaping error is never tied to a dial (#671 review): after
+        # fallbacks litellm re-raises the first rung's error, and a rung can
+        # fail before it dials. Each dial's refusal was already noted by the
+        # failure callback, codex_llm or the direct retry.
+        try:
+            spend.after_call(held, answered=False)
+        finally:
+            spend.attempts_end()
         raise
     # What it cost, on the rung that actually answered (#190). The Router may
     # have failed over, so the vendor is read back off the response rather than
     # assumed to be the primary. A direct retry carries no Router id, so it is
     # credited to the rung it was sent to. An unpriced answer (None) keeps the
-    # reservation: unknown cost is never 0.
-    spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    # reservation: unknown cost is never 0, except on a subscription rung in a
+    # channel that counts those by calls (#605).
+    # Which kind answered, and which kinds may have run, come from the dials
+    # this request made (spend.attempts), not from the rung order (#671 review).
+    try:
+        spend.after_call(held, cost.note(resp, vendor or _answering_vendor(resp)))
+    finally:
+        spend.attempts_end()
     retval = resp.choices[0].message
     return retval
 
@@ -935,16 +987,19 @@ def _images_first(rungs):
     return retval
 
 
-def _complete(router, rungs, kwargs):
+def _complete(router, rungs, kwargs, chain_len=None):
     """(response, the rung it came from when that is known here, else None).
 
     `rungs` is the order for this request. The Router's own fallbacks follow
     the configured order, so a reordered request (#568) names its fallbacks
-    itself; litellm takes a per-call list in place of the Router's."""
+    itself; litellm takes a per-call list in place of the Router's. So does a
+    request held to fewer rungs than the Router has (`chain_len`, #605): a
+    prefix of the chain would otherwise fall over to the rungs it excluded."""
     # Only on Router calls: litellm.completion (the #351 direct retry) reads a
     # `fallbacks` kwarg as its own chain to run.
     first, rest = {}, {}
-    if [r[0] for r in rungs] != ["primary"] + [f"fb{i}" for i in range(len(rungs) - 1)]:
+    if ([r[0] for r in rungs] != ["primary"] + [f"fb{i}" for i in range(len(rungs) - 1)]
+            or (chain_len is not None and len(rungs) != chain_len)):
         first = {"fallbacks": []}
         rest = {"fallbacks": [{rungs[1][0]: [r[0] for r in rungs[2:]]}] if len(rungs) > 2 else []}
     try:

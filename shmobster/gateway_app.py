@@ -48,14 +48,14 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, policy, proposals, redact, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
 # parameters it does not know (`unaddressed`, history paging) and answers as
 # if they were not asked, so the agent would degrade silently; below this, or
 # when the gateway does not say its version, nothing is served from it.
-GATEWAY_MIN = (0, 6, 2)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer
+GATEWAY_MIN = (0, 6, 5)   # Matrix (#566): threads, max_text_bytes, grown DMs, edit thread, own-row consumer; 0.6.3: history attachment_id (#618); 0.6.5: POST /v1/profile/avatar (#642)
 _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old or unreachable
 # Whether the gateway last answered the version check with a supported version.
 # Only an answer changes it: an unreachable gateway fails posts on its own
@@ -484,6 +484,10 @@ def _card_command(cmd):
     there, and two different commands could show the same card (#386 review). Too
     long for one message: its head and tail exactly as written, and in between a
     line no command contains, saying how much is not shown."""
+    if policy.CONTROL.search(cmd):
+        # Escaped, with the notice inside the body, so it stays when a long
+        # reason is dropped from the card.
+        cmd = f"{policy.CONTROL_NOTICE}\n{policy.show_controls(cmd)}"
     if gateway_text.size(cmd) <= _CARD_BUDGET:
         return cmd
     half = _CARD_BUDGET // 2 - 100
@@ -1926,11 +1930,37 @@ def _approval(data):
     user's `approve <id>` / `deny <id>`, else None."""
     medium = data.get("channel", "gateway")
     user = f"{medium}:{(data.get('sender') or {}).get('id')}"
-    m = _APPROVAL.match(_unaddressed(_text(data, names=False)))
-    if not (m and admin_tools.is_trusted(user, channel_of(data))) or _tool(data):
+    text = _unaddressed(_text(data, names=False))
+    m = _APPROVAL.match(text)
+    # Only `approve` / `deny` (#620): its own lane too, which answers the one
+    # open card or asks which, rather than leaving it to the model to pick.
+    bare = None if m else approvals.bare_decision(text)
+    if (m is None and bare is None) or not admin_tools.is_trusted(user, channel_of(data)) or _tool(data):
         return None
-    retval = (m.group(1).lower() == "approve", m.group(2), channel_of(data), user, GatewaySurface(medium),
+    req_id = m.group(2) if m else None
+    if m is None:
+        # Which card a bare word means is read now, as it arrives, not when its
+        # lane gets to it: a card parked in between is not one they could mean
+        # (#620 review). One open card, not a plan (#632), is that card; with
+        # several the lane only replies.
+        ids = approvals.pending_ids(channel_of(data), _thread(data))
+        if not ids:
+            return None       # nothing open to answer: an ordinary message, for the model
+        sole = approvals.peek(ids[0], channel_of(data)) if len(ids) == 1 else None
+        if sole is not None and ((sole.get("payload") or {}).get("kind")) != "plan":
+            req_id = ids[0]
+    approved = m.group(1).lower() == "approve" if m else bare
+    retval = (approved, req_id, channel_of(data), user, GatewaySurface(medium),
               _thread(data), data.get("message_id"))
+    return retval
+
+
+def _answer_hold(data):
+    """handler.answer_hold() for a message as the gateway receives it."""
+    medium = data.get("channel", "gateway")
+    user = f"{medium}:{(data.get('sender') or {}).get('id')}"
+    retval = None if _tool(data) else handler.answer_hold(
+        _unaddressed(_text(data, names=False)), channel_of(data), _thread(data), user)
     return retval
 
 
@@ -2012,6 +2042,9 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
     Answered in the thread it was said in; the request's outcome, and the turn
     it resumes, go to the thread that parked it (#566: on Matrix those can differ)."""
     _anchor(channel, said_in, mid)
+    if req_id is None:
+        _resolve_bare(approved, channel, user, surface, said_in, mid)
+        return
     req_id = approvals.canonical(req_id)
     req = approvals.acquire(req_id, channel, by=user)
     if req is None:
@@ -2020,6 +2053,11 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
                           "before a restart, or it belongs to another conversation.",
                  reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
+    _run_acquired(approved, req_id, req, channel, user, surface)
+
+
+def _run_acquired(approved, req_id, req, channel, user, surface):
+    """Run or drop a request this ingest acquired, report it, and resume."""
     thread = req.get("thread_ts") or _THREAD
     _pin(channel, thread)
     try:
@@ -2048,6 +2086,24 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
         _resume(channel, req_id, req, approved, result, user, surface)
     finally:
         _pin(channel, thread, -1)
+
+
+def _resolve_bare(approved, channel, user, surface, said_in, mid):
+    """A trusted user's bare `approve` / `deny` (#620) that did not name one
+    card as it arrived: a reply naming the open ones. Never a silent miss, and
+    never a guess -- nor all of them. It decides nothing: a card it picked here
+    could be one parked after they typed."""
+    verb = "approve" if approved else "deny"
+    ids = approvals.pending_ids(channel, said_in)
+    if len(ids) == 1:
+        text = (f"[{ids[0]}] is open here; it is a plan card or appeared after your message. "
+                f"Reply `{verb} {ids[0]}` to decide it.")
+    elif ids:
+        text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
+                f"Reply `{verb} <id>` for the one you mean.")
+    else:
+        text = f"No card is open here to {verb}."
+    send(channel, text, reply_to=mid if said_in != _THREAD else None, thread=said_in)
 
 
 def _resume(channel, req_id, req, approved, result, user, surface):
@@ -2590,7 +2646,7 @@ def _loop():
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    last_log, recheck = 0.0, True
+    last_log, recheck, avatar_tried = 0.0, True, False
     while True:
         # Nothing is served from a gateway too old to trust. Asked again after
         # any failed poll: a gateway that went away may come back older.
@@ -2601,6 +2657,12 @@ def _loop():
                 continue
             if recheck:
                 logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
+                if not avatar_tried:
+                    # Once per process, the first time the gateway is known
+                    # good: at boot, or after a gateway that was down came up.
+                    avatar_tried = True
+                    threading.Thread(target=set_avatar, args=(mascot.avatar_file(),),
+                                     name="gateway-avatar", daemon=True).start()
             recheck = False
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):
@@ -2636,7 +2698,13 @@ def _loop():
                         fut = _continued(data, started)
                     else:
                         data, folded = _fold_poll_edits(data, poll_edits.get(mid) or [], started)
+                        # Held from arrival, not from when the turn gets going (#620).
+                        hold = _answer_hold(data)
                         fut = _submit_turn(mid, started, data, folded)
+                        if hold is not None and fut is not None:
+                            fut.add_done_callback(lambda _f, h=hold: handler.end_answer_hold(h))
+                        else:
+                            handler.end_answer_hold(hold)
                         folded_into.update(dict.fromkeys(folded, fut))
                 elif (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
                         and mid in started and mid in _running() and _first_time(mid)):
@@ -2683,6 +2751,38 @@ def start(slack_post=None):
     return True
 
 
+def set_avatar(path):
+    """Make `path` (PNG or JPEG) the profile picture of the gateway's own
+    accounts (#642): Signal's account, which agents on one gateway share, and
+    this consumer's Matrix account. Run at every boot; the gateway answers
+    "unchanged" when it last set the same image, so a repeat changes nothing.
+    Never fatal: a failure is logged and the boot goes on. Returns the
+    per-channel statuses, or None."""
+    if not path:
+        logging.info("gateway: avatar is off (mascot.avatar_file is empty)")
+        return None
+    try:
+        with open(path, "rb") as f:
+            blob = f.read()
+        mime = "image/jpeg" if blob[:3] == b"\xff\xd8\xff" else "image/png"
+        part = _upload(blob, mime, os.path.basename(path))
+        body = _call("POST", "/v1/profile/avatar", {"attachment_id": part["attachment_id"]}, timeout=120)
+    except urllib.error.HTTPError as exc:
+        logging.warning("gateway: could not set the avatar: %s %s", exc.code, _error_code(exc))
+        return None
+    except Exception as exc:  # noqa: BLE001
+        logging.warning("gateway: could not set the avatar (%s)", type(exc).__name__)
+        return None
+    retval = {}
+    for ch, st in ((body or {}).get("channels") or {}).items():
+        retval[ch] = (st or {}).get("status")
+        if retval[ch] == "failed":
+            logging.warning("gateway: avatar on %s failed: %s", ch, (st or {}).get("reason"))
+        else:
+            logging.info("gateway: avatar on %s: %s", ch, retval[ch])
+    return retval
+
+
 def conversations(timeout=30):
     """This agent's listed group conversations, as channel ids (`<medium>:<label>`),
     from the gateway, which owns them; None when it could not be asked. Only
@@ -2702,10 +2802,13 @@ def conversations(timeout=30):
     return retval
 
 
-def announce(text):
-    """Post into every listed gateway conversation; how many accepted it."""
+def announce(text, dance_path=None):
+    """Post into every listed gateway conversation: (how many accepted it, how
+    many of those then took the mascot's dance). With `dance_path` (#642), the
+    GIF goes to a conversation right after it accepted the text, and only then,
+    so it never arrives without the announcement it belongs to."""
     if not config.GATEWAY_URL:                      # no gateway: nothing to ask, nothing to log
-        return 0
+        return (0, 0)
     # Announced before the poll loop runs, so the version check may not have
     # been asked yet; ask it here rather than have every post held (#511).
     if not _READY:
@@ -2713,8 +2816,40 @@ def announce(text):
     me = config.AGENT_LABEL or "an agent"
     text += (f"\n\n_I'm {me}, one of the agents on this account. Start a message with "
              f"\"{me.lower()}\" or mention the account; /help lists who's here._")
-    retval = sum(1 for channel in conversations() or []
-                 if not _closed(channel) and send(channel, text) == "ok")   # never into an open group
+    blob = None
+    if dance_path:
+        try:
+            with open(dance_path, "rb") as f:
+                blob = f.read()
+        except OSError as exc:
+            logging.warning("gateway: no dance to send (%s): %s", dance_path, type(exc).__name__)
+    delivered = danced = 0
+    part = None
+    for channel in conversations() or []:
+        if _closed(channel) or send(channel, text) != "ok":   # never into an open group
+            continue
+        delivered += 1
+        if blob is None:
+            continue
+        if part is None:
+            # Uploaded once, on the first conversation that took the text, and
+            # the stored attachment reused for the rest. This runs before the
+            # transports start, so a failed upload ends the dance rather than
+            # costing every conversation another timeout.
+            try:
+                part = _upload(blob, "image/gif", "shmobster-dance.gif")
+            except Exception as exc:  # noqa: BLE001
+                logging.warning("gateway: dance upload failed, no dance this time: %s", type(exc).__name__)
+                blob = None
+                continue
+        if send(channel, "", files=[part]) == "ok":
+            danced += 1
+        else:
+            # Same bound for a send that fails: the dance is decoration, and
+            # the boot waits on it. At most one upload and one send, per major.
+            logging.warning("gateway: the dance did not reach %s, no more dances this time", channel)
+            blob = None
+    retval = (delivered, danced)
     return retval
 
 

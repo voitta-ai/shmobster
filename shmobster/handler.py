@@ -471,11 +471,6 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _proj = projectdocs.prompt_block(policy)
     if _proj:
         system += "\n\n" + _proj
-    # Where each repository really is (#637): without it the agent guessed
-    # repos/<owner>/<name> and parked a card for a directory that was not there.
-    _repos = checkouts.prompt_block(policy)
-    if _repos:
-        system += "\n\n" + _repos
     # From here on, this turn's own part (#606).
     turn_part = " ".join(_turn)
     if channel:
@@ -489,6 +484,12 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     _vercel = grant.vercel_prompt_block(policy)
     if _vercel:
         turn_part += "\n\n" + _vercel
+    # Where each repository really is (#637): without it the agent guessed
+    # repos/<owner>/<name> and parked a card for a directory that was not there.
+    # In the per-turn part: a clone changes it, and the stable part is cached.
+    _repos = checkouts.prompt_block(policy)
+    if _repos:
+        turn_part += "\n\n" + _repos
     _fresh = _fresh_thread_block(policy, channel, thread_ts, thread_len)
     if _fresh:
         turn_part += "\n\n" + _fresh

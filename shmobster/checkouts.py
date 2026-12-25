@@ -19,9 +19,9 @@ is a github.com URL, and that repository is in the channel's `github_repos`.
 Host-level redirects (an ssh HostName, http.curloptResolve and the like) are
 out of scope: the hint names the URL git reports, not where its bytes go.
 
-Any failure -- no sandbox, a timeout, an exit other than 0 -- omits the whole
-block, never a partial one: the block sits in the cached part of the system
-prompt (#606), so it has to be the same bytes from one turn to the next."""
+Any failure -- no sandbox, no git, a timeout, an exit other than 0 -- omits
+the whole block, never a partial one. The block goes in the per-turn part of
+the system prompt, not the cached part (#606): a clone changes it."""
 import fnmatch
 import logging
 import os
@@ -40,8 +40,10 @@ _SCAN_SECONDS = 5
 
 # Constant text: nothing from the policy or the tree is spliced into it. The
 # fields are NUL-separated, so a URL holding a newline cannot forge a record.
-# Names outside the plain set are skipped before git sees them.
+# Names outside the plain set are skipped before git sees them. No runnable
+# git fails the scan, rather than reading as "none found".
 _SCRIPT = r"""
+command -v git >/dev/null 2>&1 || exit 1
 n=0
 for d in . ./*/ ./repos/*/*/; do
   d=${d%/}

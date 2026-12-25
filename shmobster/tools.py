@@ -459,6 +459,13 @@ def _is_git_dir(gfd, hidden_ids):
         if fd is None:
             return False
         os.close(fd)
+        # git checks search permission (access X_OK), not just that it opens;
+        # without it git skips this .git for an enclosing one (#675 review).
+        try:
+            if not os.access(name, os.X_OK, dir_fd=gfd, follow_symlinks=False):
+                return False
+        except (OSError, NotImplementedError):
+            return False
     try:
         fd = os.open("HEAD", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=gfd)
     except OSError:

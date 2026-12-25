@@ -2421,8 +2421,12 @@ class _Walker:
                 # A PWD the channel sets is what the shell resolves `..` in a
                 # relative target against, not the tracked realpath (#675
                 # review), so no answer then.
+                # And the `cd` must be the builtin: a function imported from
+                # the environment, or a startup file the shell sources, can
+                # replace it (#675 review).
                 if (first_cd and not self.reasons and targets and None not in targets
-                        and not ("PWD" in env and not os.path.isabs(target))):
+                        and not ("PWD" in env and not os.path.isabs(target))
+                        and not any(n.startswith("BASH_FUNC_") or n in _SHELL_HOOKS for n in env)):
                     whys = [_cd_failure(t, self.policy) for t in targets]
                     if all(whys):
                         self.missing_dir = whys[0] + target
@@ -3310,6 +3314,9 @@ def _vercel_deployment_project(target, names, team):
 # shell error, with no card.
 MISSING_DIR = "cd: no such directory: "
 NOT_A_DIR = (MISSING_DIR,)
+# Environment names through which the shell can run or define code before
+# the command's own `cd` (#675 review).
+_SHELL_HOOKS = frozenset({"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND"})
 
 
 def _leading_cd(root):

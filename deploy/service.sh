@@ -99,9 +99,15 @@ case "${1:-}" in
     # The names come from the configs themselves, so this asks for exactly
     # what startup will look for. launchctl getenv exits 0 for an unset name,
     # so presence is the length of its output, not its exit code.
-    _names=$(cat "$REPO/shmobster-config.json" "$REPO/shmobster-policies.json" 2>/dev/null \
-      | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' | tr -d '${}' | sort -u)
-    [ -n "$_names" ] || { echo "no \${VAR} references found in $REPO/shmobster-config.json or shmobster-policies.json"; exit 1; }
+    # Tracing would print every value below, the ones already set included.
+    set +x
+    [ -r "$REPO/shmobster-config.json" ] || { echo "cannot read $REPO/shmobster-config.json"; exit 1; }
+    # The policy file is optional: scan it only when it is there.
+    _files=("$REPO/shmobster-config.json")
+    [ -e "$REPO/shmobster-policies.json" ] && _files+=("$REPO/shmobster-policies.json")
+    _names=$( { grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "${_files[@]}" || true; } \
+      | tr -d '${}' | sort -u)
+    [ -n "$_names" ] || { echo "no \${VAR} references found in ${_files[*]}"; exit 1; }
     _set=0
     for _n in $_names; do
       if [ -n "$(launchctl getenv "$_n")" ]; then

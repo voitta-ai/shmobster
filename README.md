@@ -604,9 +604,10 @@ machine's channel layout is versioned separately from the token/key config:
     repository its `origin` names, kept when that repository is in
     `github_repos`. git answers, in one shell per turn confined like a granted
     read (no network, no writes), so an `exclude`d path is never looked at.
-    A directory is listed only when its name is plain name characters and git
-    reports it as its own top level, so a symlink is skipped. The scan asks at
-    most 40 directories and gives up after 5 seconds, leaving the list out
+    A directory is listed only when its name is plain name characters, it
+    holds a real `.git` directory (the gate refuses a submodule or a linked
+    worktree whose `.git` is a file), and git reports it as its own top level,
+    so a symlink is skipped. The scan asks at most 40 checkouts and gives up after 5 seconds, leaving the list out
     that turn. It is a hint only: it names the URL git reports, not where an
     ssh `HostName` or a proxy setting would send the bytes, and the gate still
     decides every command.

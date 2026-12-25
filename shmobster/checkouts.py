@@ -13,7 +13,8 @@ The globs expand inside the sandbox, so an `exclude`d path is refused there
 and nothing about it reaches the prompt. Nothing here touches a candidate from
 outside the sandbox.
 
-A candidate is listed only when its name is plain name characters, git's top
+A candidate is listed only when its name is plain name characters, it holds a
+real `.git` directory (the gate refuses one whose `.git` is a file), git's top
 level is exactly that directory (which also drops symlinked ones), its origin
 is a github.com URL, and that repository is in the channel's `github_repos`.
 Host-level redirects (an ssh HostName, http.curloptResolve and the like) are
@@ -49,7 +50,9 @@ for d in . ./*/ ./repos/*/*/; do
   d=${d%/}
   d=${d#./}
   case $d in *[!A-Za-z0-9_./-]*|-*) continue ;; esac
-  [ -d "$d" ] || continue
+  # A real .git directory, as the gate requires: it refuses a checkout whose
+  # .git is a file (a submodule, a linked worktree) outside the channel's own.
+  { [ -d "$d/.git" ] && [ ! -L "$d/.git" ]; } || continue
   n=$((n+1))
   if [ "$n" -gt __MAX__ ]; then printf '%s\0' '@limit'; break; fi
   top=$(git -C "$d" --no-pager rev-parse --show-toplevel 2>/dev/null) || continue
@@ -153,6 +156,6 @@ def prompt_block(policy):
                  if can_clone else ".")]
     lines += [f"- {repo}: {path}" for repo, path in found] or ["- none found"]
     if capped:
-        lines.append(f"- (the scan stopped after {_MAX_CANDIDATES} directories; there may be more)")
+        lines.append(f"- (the scan stopped after {_MAX_CANDIDATES} checkouts; there may be more)")
     retval = "\n".join(lines)
     return retval

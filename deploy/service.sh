@@ -120,7 +120,7 @@ case "${1:-}" in
       _set=$((_set + 1))
       _v=""
     done
-    [ "$_set" -gt 0 ] && echo "now run: $0 restart"
+    if [ "$_set" -gt 0 ]; then echo "now run: $0 restart"; fi
     ;;
   uninstall)
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true

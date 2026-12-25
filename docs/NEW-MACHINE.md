@@ -115,12 +115,12 @@ Recorded from the first install on a machine that was not the maintainer's
   never in Slack or email.
 - **The codex subscription rung** needs `codex login` once, as the user the
   service runs as. It writes `~/.codex/auth.json`, which the rung reads.
-- **A daily cap with a subscription-only waterfall.** A subscription call
-  has no price, so it counts at `spend.model_call_reserve_usd` (0.25) against
-  `max_usd_per_day` (see the README's spending-cap section). A $30 cap is then
-  about 120 calls a day, which a busy channel reaches. If no rung is paid per
-  call, leave `max_usd_per_day` out of the channel policy. If one is, size the
-  cap as calls times the reserve.
+- **A daily cap with a subscription rung.** A subscription call (a `codex/`
+  model) has no price, so under `max_usd_per_day` alone it counts at
+  `spend.model_call_reserve_usd` (0.25): a $30 cap is then about 120 calls a
+  day, which a busy channel reaches. Set `max_subscription_calls_per_day` in
+  the channel policy as well, and subscription calls count against that
+  instead of the dollars (see the README's spending-cap section).
 - **`images` needs `OPENAI_API_KEY`.** The example config's `images` block
   references it, and any unset `${VAR}` stops startup on purpose. Without an
   OpenAI key, delete the whole `images` block: the agent then cannot draw, and

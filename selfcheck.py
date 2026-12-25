@@ -5402,7 +5402,7 @@ assert time.time() - float(_stamp) < 6, "heartbeat is fresh"
 # records why not; non-candidate turns and already-flagged threads skip it. The
 # model call is stubbed so the section is offline.
 from shmobster import learning as _learn, proposals as _props
-_learn_repo_saved, config.LEARNING_REPO = config.LEARNING_REPO, "method-and-apparatus/skillz-private"
+_learn_repo_saved, config.LEARNING_REPO = config.LEARNING_REPO, "org/skillz-private"
 assert _learn.enabled(), "learning must be enabled for the check"
 _learn_complete_saved = _learn.llm.complete
 class _CheckMsg:

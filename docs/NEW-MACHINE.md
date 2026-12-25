@@ -13,6 +13,7 @@ pairs do, and that is #16, still open).
 - [State of the tree](#state-of-the-tree)
 - [The version floor, and why it moved](#the-version-floor-and-why-it-moved)
 - [Install](#install)
+- [Steps a first install on someone else's machine needed by hand](#steps-a-first-install-on-someone-elses-machine-needed-by-hand)
 - [Config keys this machine will need that older notes do not mention](#config-keys-this-machine-will-need-that-older-notes-do-not-mention)
 - [First boot: what the log should say](#first-boot-what-the-log-should-say)
 - [Smoke test, in a channel, in this order](#smoke-test-in-a-channel-in-this-order)
@@ -33,6 +34,10 @@ pairs do, and that is #16, still open).
 ## The version floor, and why it moved
 
 **voitta-yolt must be `>= 2.0.1`.**
+
+History: shmobster now pins one exact yolt tag (`yolt_gate.YOLT_PIN`), and step
+1 of the README's New instance setup checks it out. The floor below is why 2.x was
+adopted at all, not the version to install.
 
 This replaces an earlier hold that said the opposite -- "do not upgrade past
 1.6.0" -- so if you are working from memory or from a machine set up before
@@ -96,6 +101,61 @@ parts worth knowing before you get there:
   unset one fails startup loudly. Under launchd that means `launchctl setenv`
   (or the plist's `EnvironmentVariables`) -- launchd does not read
   `~/.bash_profile`.
+
+## Steps a first install on someone else's machine needed by hand
+
+Recorded from the first install on a machine that was not the maintainer's
+(#587). Each is either fixed in the tree or written here.
+
+- **Secrets into launchd.** Put each secret in the environment under the name
+  the config references, then run `deploy/service.sh secrets`. It reads every
+  `${VAR}` that `shmobster-config.json` and `shmobster-policies.json`
+  reference, skips the ones launchd already has, asks for the rest with hidden
+  input, and hands them to launchd (`launchctl setenv`) without echoing them.
+  That lasts until logout or reboot. To make it permanent, keep the secrets in
+  `~/.bash_profile` and sync them into launchd at login (osx-env-sync does
+  this), or put them in the plist's `EnvironmentVariables`. That plist then
+  holds them in two places, `deploy/ai.shmobster.plist` in the checkout and the
+  installed copy under `~/Library/LaunchAgents`: `chmod 600` both, the source
+  before you add the first secret. Move a secret by a one-time link from a password manager,
+  never in Slack or email.
+- **The codex subscription rung** needs `codex login` once, as the user the
+  service runs as. It writes `~/.codex/auth.json`, which the rung reads.
+- **A daily cap with a subscription rung.** A subscription call (a `codex/`
+  model) has no price, so under `max_usd_per_day` alone it counts at
+  `spend.model_call_reserve_usd` (0.25): a $30 cap is then about 120 calls a
+  day, which a busy channel reaches. Set `max_subscription_calls_per_day` in
+  the channel policy as well, and subscription calls count against that
+  instead of the dollars (see the README's spending-cap section).
+- **`images` needs `OPENAI_API_KEY`.** The example config's `images` block
+  references it, and any unset `${VAR}` stops startup on purpose. Without an
+  OpenAI key, delete the whole `images` block: the agent then cannot draw, and
+  says so.
+- **A clone of its own.** Point each channel's `cwd` at a clone made for the
+  agent, never at the operator's own working checkout (#540). The agent
+  commits, switches branches and leaves files in its tree, and a checkout
+  someone is working in gets those changes underneath them.
+- **GitHub access for a channel.** Either `gh auth login` on the host, kept
+  in the keychain (see Install above), or a token for the channel: the
+  policy's `env` passing `GH_TOKEN` as a `${VAR}` reference. Use the token
+  when the channel must not act as the host's login, or when the host has
+  none. Add the reference only with the token at hand, and run
+  `deploy/service.sh secrets` after: an unset reference stops startup. Either
+  way the repo must also be in the channel's `github_repos`.
+- **The install itself.** `pip install --require-hashes -r requirements.txt`
+  into `.venv`, and voitta-yolt checked out detached at the tag
+  `shmobster/yolt_gate.py` pins (`YOLT_PIN`, v3.1.0 as of this writing).
+  Both are steps 1 and 2 of the README's New instance setup. Do them as
+  written rather than with a newer yolt or an unhashed install.
+- **Claude sessions** (`claude_sessions: true`, policy file only). A channel
+  sees no session until a trusted user grants it in that channel. Ask the
+  agent to `list_claude_sessions`, then to grant each one by its exact name.
+  Before that, a request to message a session is refused with "this channel has
+  no grant for session ...", and that is the step it needs.
+- **DMs** are off in the shipped manifest. A post into the app's Messages tab
+  fails with `restricted_action_read_only_channel`. The README's "Talking to
+  it" section lists the two settings that turn them on, and why the channel
+  is the better place.
 
 ## Config keys this machine will need that older notes do not mention
 

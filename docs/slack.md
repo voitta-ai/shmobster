@@ -23,12 +23,25 @@ name and, ideally, a dedicated test channel to avoid cross-talk.
    `features.bot_user.display_name` to the name you want (e.g. `Shmobster Dev`).
 2. https://api.slack.com/apps -> **Create New App** -> **From a manifest** ->
    pick the workspace -> paste [the manifest](../deploy/slack-app-manifest.yaml) -> **Create**.
+   Pick the workspace **before** pasting: the dialog has been seen to reset a
+   manifest pasted first. If it still rejects or drops the YAML, switch the
+   dialog to JSON and paste the manifest as JSON on a single line.
+   On Slack's free plan a workspace holds at most 10 apps and integrations. At
+   the limit, creating or installing this one fails until another is removed
+   (workspace settings -> **Manage apps**).
 3. **OAuth & Permissions** -> **Install to Workspace** -> Allow. Copy the
-   **Bot User OAuth Token** (`xoxb-...`) into `slack.bot_token`.
+   **Bot User OAuth Token** (`xoxb-...`) into `slack.bot_token`. If the
+   button is hard to find, the same page is
+   `https://api.slack.com/apps/<app id>/install-on-team`, with the app id
+   (`A...`) from **Basic Information**.
 4. **Basic Information** -> **App-Level Tokens** -> **Generate Token and Scopes**
    -> add scope `connections:write` -> **Generate**. Copy the token
-   (`xapp-...`) into `slack.app_token`.
-5. In Slack, invite the bot: `/invite @<app name>` in your test channel.
+   (`xapp-...`) into `slack.app_token`. Ignore the **Verification Token** and
+   **Signing Secret** on the same page: Socket Mode uses neither, and the
+   config has no place for them.
+5. In Slack, invite the bot: `/invite @<app name>` in **each** channel it
+   should answer in. Nothing adds it for you, and until it is a member a
+   mention there does nothing.
 6. Get the channel ID: right-click the channel -> **Copy link** and take the
    `C...` segment. Optionally put `{ "name": "...", "id": "C..." }` into
    `slack.channels` (log labels; announcement fallback).

@@ -5,6 +5,9 @@ const API = 'https://slack.com/api/';
 const TICK_MS = 3000;
 // Slack allows about 50 calls a minute for each method. One history call and two thread calls a tick stay below that.
 const THREADS_PER_TICK = 2;
+const PAGE = '200';
+// A longer backlog, as after a long sleep in a busy channel, is not read to its start, and the channel is told.
+const MAX_PAGES = 5;
 const MAX_THREADS = 8;
 const MAX_WAITING = 10;
 const HOUR_S = 3600;
@@ -39,6 +42,10 @@ let names = new Map();
 // Set while this session is connected: { id, botId }. A reload of the mod, such as after a changed option, clears it,
 // so a new list of allowed people takes effect only when the person at this machine connects again.
 let link;
+// Counts the attempts to connect and whatever cancels one, so that a slow attempt cannot finish after it was cancelled.
+let attempt = 0;
+// Prompts that were handed over before a disconnect and whose turns have not started. Such a turn is stopped.
+const revoked = new Set();
 let isTicking = false;
 let pausedUntil = 0;
 let nextThread = 0;
@@ -65,29 +72,31 @@ const slack = async ($, method, params, isPost = false) => {
   }
   if (!response.ok) throw new Error(`Slack answered HTTP ${response.status}`);
   const retval = JSON.parse(response.text);
-  if (!retval.ok) throw new Error(`Slack refused ${method}: ${retval.error}`);
+  if (!retval.ok) throw Object.assign(new Error(`Slack refused ${method}: ${retval.error}`), { slackError: retval.error });
   return retval;
 };
 
 const nameOf = (id) => names.get(id) ?? id;
 
-// People choose their own Slack names, so only plain characters are kept. Two people with one name are told apart by ID.
+// People choose their own Slack names, so only plain characters are kept. A name that two of them have, or that is itself
+// somebody's ID, is not used: those go by ID.
 const readNames = async ($) => {
   const found = new Map();
-  for (const id of new Set([owner, ...people, ...agents])) {
+  const ids = new Set([...people, ...agents]);
+  for (const id of ids) {
     const { user } = await slack($, 'users.info', { user: id });
     const name = String(user.profile?.display_name || user.real_name || user.name || '')
       .replace(/[^\p{L}\p{M}\p{N} ._'-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
     if (name) found.set(id, name);
   }
   const all = [...found.values()].map((name) => name.toLowerCase());
-  return new Map([...found].map(([id, name]) => [id, all.filter((one) => one === name.toLowerCase()).length > 1 ? `${name} ${id}` : name]));
+  return new Map([...found].filter(([, name]) => !ids.has(name) && all.filter((one) => one === name.toLowerCase()).length === 1));
 };
 
-// Only the configured people and agents can be mentioned, as @Name or <@ID>. Claude's text cannot ping the channel or
+// Only the configured people and agents can be mentioned, as @Name, @ID or <@ID>. Claude's text cannot ping the channel or
 // anyone else.
 const outgoing = (text) => {
-  const ids = new Map([...names].map(([id, name]) => [name, id]));
+  const ids = new Map([...people, ...agents].flatMap((id) => [[id, id], [nameOf(id), id]]));
   // Longer names first, so that @Ann Lee is not taken for @Ann.
   const known = [...ids.keys()].sort((a, b) => b.length - a.length).map((name) => name.replaceAll('.', '\\.'));
   const mention = new RegExp(`&lt;@([A-Z0-9]+)&gt;${known.length ? `|(?<![\\p{L}\\p{N}_.])@(${known.join('|')})(?!-?[\\p{L}\\p{N}_])` : ''}`, 'gu');
@@ -103,6 +112,19 @@ const post = async ($, thread, text) => {
   if (thread) params.thread_ts = thread;
   const retval = await slack($, 'chat.postMessage', params, true);
   return retval;
+};
+
+// All messages after `oldest`, over as many pages as it takes.
+const readAll = async ($, method, params) => {
+  const messages = [];
+  let cursor;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const answer = await slack($, method, { ...params, limit: PAGE, ...(cursor ? { cursor } : {}) });
+    messages.push(...answer.messages);
+    cursor = answer.has_more ? answer.response_metadata?.next_cursor : undefined;
+    if (!cursor) break;
+  }
+  return { messages, isCut: Boolean(cursor) };
 };
 
 // For a notice that nothing depends on.
@@ -156,6 +178,7 @@ const withdrawAll = () => {
 const disconnect = ($, why) => {
   if (!link) return;
   link = undefined;
+  if (submitted) revoked.add(submitted.ref);
   submitted = undefined;
   active = undefined;
   withdrawAll();
@@ -171,7 +194,7 @@ const readLink = async ($) => {
 };
 
 const track = async ($, thread, ts) => {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let tries = 0; tries < 3; tries += 1) {
     const { value, version } = await readLink($);
     if (!link || value?.id !== link.id) return;
     const threads = { ...value.threads };
@@ -187,8 +210,8 @@ const track = async ($, thread, ts) => {
 
 // Hands one message to Claude, once the session is idle.
 const submit = async ($, item) => {
-  const linkId = link?.id;
-  const isLinked = () => link !== undefined && link.id === linkId;
+  // A message counts only for the connection that took it.
+  const isLinked = () => link !== undefined && link.id === item.linkId;
   if (!isLinked()) return;
   const mode = await modeOf($);
   if (!MODES.has(mode)) {
@@ -196,6 +219,7 @@ const submit = async ($, item) => {
     disconnect($, `permission mode ${mode ?? 'unknown'}`);
     return;
   }
+  if (!isLinked()) return;
   const ref = newId(10);
   const others = [...agents].filter((id) => id !== item.user).map((id) => `@${nameOf(id)}`).join(', ');
   const note = `[slack-room ${ref}: your final message of this turn is posted in the Slack thread, so put the whole answer there.`
@@ -301,21 +325,23 @@ const take = async ($, message, isInThread) => {
     agentTurns += 1;
   }
   const files = message.files?.length ? `\n\n[${message.files.length} attached file(s) were not passed on]` : '';
-  enqueue($, { kind, user: message.user, text: text + files, thread });
+  enqueue($, { kind, user: message.user, text: text + files, thread, linkId: link.id });
 };
 
 const tick = async ($) => {
   if (!link || isTicking || (await $.clock.now()) < pausedUntil) return;
   isTicking = true;
+  const linkId = link.id;
   try {
     const { value, version } = await readLink($);
-    if (value?.id !== link?.id) {
+    if (link?.id !== linkId) return;
+    if (value?.id !== linkId) {
       disconnect($, 'another session connected');
       return;
     }
     const cursorOf = (messages, cursor) => messages.reduce((last, { ts }) => (Number(ts) > Number(last) ? ts : last), cursor);
     const found = [];
-    const { messages: top } = await slack($, 'conversations.history', { channel, oldest: value.cursor, limit: '100' });
+    const { messages: top, isCut } = await readAll($, 'conversations.history', { channel, oldest: value.cursor });
     const next = { ...value, cursor: cursorOf(top, value.cursor), threads: { ...value.threads } };
     // A reply that was also sent to the channel is taken from its thread.
     for (const message of top) if (message.subtype !== 'thread_broadcast') found.push([message, false]);
@@ -326,18 +352,28 @@ const tick = async ($) => {
     const keys = [...open, ...rest.map((_, i) => rest[(i + nextThread) % rest.length])].slice(0, THREADS_PER_TICK);
     nextThread += Math.max(0, THREADS_PER_TICK - open.length);
     for (const key of keys) {
-      const { messages } = await slack($, 'conversations.replies', { channel, ts: key, oldest: value.threads[key], limit: '100' });
+      let messages;
+      try {
+        ({ messages } = await readAll($, 'conversations.replies', { channel, ts: key, oldest: value.threads[key] }));
+      } catch (error) {
+        // One thread that cannot be read must not hold up the others. A deleted one is forgotten.
+        $.ui.log(`${reasonOf(error)}`, { level: 'debug' });
+        if (error.slackError === 'thread_not_found') delete next.threads[key];
+        continue;
+      }
       // Slack sends the thread's first message every time.
       const fresh = messages.filter(({ ts }) => ts !== key && Number(ts) > Number(value.threads[key]));
       next.threads[key] = cursorOf(fresh, value.threads[key]);
       for (const message of fresh) found.push([{ ...message, subtype: message.subtype === 'thread_broadcast' ? undefined : message.subtype }, true]);
     }
-    if (!found.length || !link) return;
+    const isForgotten = Object.keys(next.threads).length < Object.keys(value.threads).length;
+    if ((!found.length && !isForgotten) || link?.id !== linkId) return;
     // Written before anything is acted on, so a message is taken at most once.
     const { isSet } = await $.store.set(LINK, next, { ifVersion: version });
     if (!isSet) return;
+    if (isCut) await tell($, undefined, '_Too many messages arrived while I was away, so I did not read the oldest ones. If one was for me, send it again._');
     found.sort(([a], [b]) => Number(a.ts) - Number(b.ts));
-    for (const [message, isInThread] of found) if (link) await take($, message, isInThread);
+    for (const [message, isInThread] of found) if (link?.id === linkId) await take($, message, isInThread);
   } catch (error) {
     $.ui.log(`${reasonOf(error)}`, { level: 'debug' });
   } finally {
@@ -346,6 +382,8 @@ const tick = async ($) => {
 };
 
 const connect = async ($) => {
+  attempt += 1;
+  const mine = attempt;
   const missing = Object.entries({ bot_token: token, channel, owner }).filter(([, value]) => !value).map(([key]) => key);
   if (missing.length) return `Not connected. These options are not set: ${missing.join(', ')}.`;
   const mode = await modeOf($);
@@ -369,6 +407,12 @@ const connect = async ($) => {
     const id = newId(16);
     // Its own message is where it starts to read, so nothing older is ever run.
     await $.store.set(LINK, { id, cursor: ts, threads: {} });
+    // The mode can have changed, or the person can have disconnected, during the calls above.
+    const modeNow = await modeOf($);
+    if (attempt !== mine || !MODES.has(modeNow)) {
+      await tell($, undefined, '_The Claude Code session is not connected after all._');
+      return 'Not connected. The permission mode changed, or the connection was stopped, before it was ready.';
+    }
     link = { id, botId };
     agentTurns = 0;
     $.ui.invalidate('ui.render');
@@ -416,6 +460,7 @@ export const register = (on, options) => {
   on('command.run', { command: 'slack-connect' }, async ($) => ({ text: await connect($) }));
 
   on('command.run', { command: 'slack-disconnect' }, async ($) => {
+    attempt += 1;
     if (!link) return { text: 'This session is not connected to Slack.' };
     disconnect($, 'you asked for it');
     await tell($, undefined, '_The Claude Code session has disconnected._');
@@ -432,6 +477,7 @@ export const register = (on, options) => {
   // A switch to a mode that skips the permission checks ends the connection, and the turn that Slack started.
   on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
     const result = await next(e);
+    if (!MODES.has(e.value)) attempt += 1;
     if (link && !MODES.has(e.value)) {
       const turn = active;
       disconnect($, `permission mode ${e.value}`);
@@ -447,6 +493,13 @@ export const register = (on, options) => {
       if (submitted && e.text.includes(`[slack-room ${submitted.ref}:`)) {
         active = { turnId: e.turnId, thread: submitted.thread };
         submitted = undefined;
+      }
+      const stale = [...revoked].find((ref) => e.text.includes(`[slack-room ${ref}:`));
+      if (stale) {
+        revoked.delete(stale);
+        const result = await next(e);
+        await $.turn.abort({ turnId: e.turnId });
+        return result;
       }
     }
     return next(e);

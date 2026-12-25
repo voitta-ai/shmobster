@@ -277,12 +277,13 @@ Not yet: arbitrary URLs (#62).
 One instance per machine (each its own Slack app + config). **Bringing one up
 on a second machine: [docs/NEW-MACHINE.md](docs/NEW-MACHINE.md)** -- the same
 steps plus what is true right now, which log lines to expect on first boot, the
-smoke test, and the voitta-yolt version it needs (>= 2.0.1).
+smoke test, and why the voitta-yolt pin is what it is.
 
 One instance per machine (each its own Slack app + config):
 
 1. Clone this repo and [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
-   (the exec classifier).
+   (the exec classifier), and check yolt out at the tag `yolt_gate.YOLT_PIN`
+   names: `git -C /path/to/voitta-yolt checkout --detach v3.1.0`.
 2. `python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`
 3. Create the Slack app ([docs/slack.md](docs/slack.md)) -> bot + app tokens.
 4. `cp examples/shmobster-config-example.json shmobster-config.json` and fill:

@@ -35,6 +35,10 @@ pairs do, and that is #16, still open).
 
 **voitta-yolt must be `>= 2.0.1`.**
 
+History: shmobster now pins one exact yolt tag (`yolt_gate.YOLT_PIN`), and step
+1 of the README's New instance setup checks it out. The floor below is why 2.x was
+adopted at all, not the version to install.
+
 This replaces an earlier hold that said the opposite -- "do not upgrade past
 1.6.0" -- so if you are working from memory or from a machine set up before
 2026-09-16, read this section rather than trusting it.
@@ -139,9 +143,10 @@ Recorded from the first install on a machine that was not the maintainer's
   `deploy/service.sh secrets` after: an unset reference stops startup. Either
   way the repo must also be in the channel's `github_repos`.
 - **The install itself.** `pip install --require-hashes -r requirements.txt`
-  into `.venv`, and voitta-yolt checked out at the tag this version needs (the
-  version floor above). Both are in the README's New instance setup. Do them
-  as written rather than with a newer yolt or an unhashed install.
+  into `.venv`, and voitta-yolt checked out detached at the tag
+  `shmobster/yolt_gate.py` pins (`YOLT_PIN`, v3.1.0 as of this writing).
+  Both are steps 1 and 2 of the README's New instance setup. Do them as
+  written rather than with a newer yolt or an unhashed install.
 - **Claude sessions** (`claude_sessions: true`, policy file only). A channel
   sees no session until a trusted user grants it in that channel. Ask the
   agent to `list_claude_sessions`, then to grant each one by its exact name.

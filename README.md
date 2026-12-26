@@ -60,7 +60,7 @@ ingest:
 files:
   config:       shmobster-config.json       # $SHMOBSTER_CONFIG       gitignored, chmod 600
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
-  state:        shmobster-state.json        # $SHMOBSTER_STATE
+  state:        shmobster-state.json        # $SHMOBSTER_STATE        gitignored, chmod 600
   trajectories: trajectories/<channel>/<date>.jsonl   # $SHMOBSTER_TRAJECTORIES
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
@@ -344,6 +344,10 @@ One JSON config, no `.env`. Copy the example and fill it in:
   for the waterfall above.
 - `budget_park_sec` -- how long to skip a vendor that reported no budget
   (default 3600; 0 disables). See **When a vendor runs out of budget**.
+- `approval_reissue_max_age_sec` -- how old an open approval request may be for a
+  restart to ask for it again (default 86400, one day; 0 asks for none again). An
+  older one gets a line in its thread. See
+  [Open cards after a restart](#open-cards-after-a-restart-589).
 - `skills.paths` -- directories of skills to load (see **Skills** below). Omit
   for none.
 - `waterfall_timeout_sec` -- per-request ceiling for every rung (default 45);
@@ -870,9 +874,10 @@ machine's channel layout is versioned separately from the token/key config:
     line. A card goes stale once the session replies again in the thread:
     deciding it sends nothing and asks for a new card.
 
-    A plan card is an ordinary parked request. It uses the same ids, holds the
-    thread's resume like any other card, and is dropped by a restart. The
-    receipt says when the decision could not reach the session. A decision is
+    A plan card is an ordinary parked request. It uses the same ids and holds the
+    thread's resume like any other card. A restart ends it with a line in the
+    thread (#589): the reply it was about is gone, so the session has to send its
+    plan again. The receipt says when the decision could not reach the session. A decision is
     not held for an overloaded session (#601), since the session asked for it.
     Once granted, anyone in the channel can have the agent
     `message_claude_session`. Each message to a session starts with a line
@@ -1190,9 +1195,8 @@ re-establish. A shorter timeout turns that self-healing into a restart loop.
 
 Two costs, both accepted. A genuine network outage restarts the agent every
 timeout until the network returns (`ThrottleInterval=10` bounds the churn), and
-each restart clears the in-memory approval queue, so a command parked before the
-restart has to be asked again -- the same "safe direction" `approvals` already
-takes on any restart.
+each restart ends the approval cards that were open. The agent asks for those
+again itself ([Open cards after a restart](#open-cards-after-a-restart-589)).
 
 ### Running multiple instances
 
@@ -1488,9 +1492,10 @@ ingest installs -- `approvals` and `tools` are reachable without it, and a log
 outlives the channel a command was posted to. They are written as `repr`, so a
 command containing a newline cannot forge a line in the record it appears in.
 
-Requests are in-memory and channel-scoped: a restart clears them (re-ask rather
-than run a stale approval), and an approval in one channel cannot release a
-command parked in another.
+Requests are channel-scoped: an approval in one channel cannot release a command
+parked in another. No approval outlives the process it was given to: after a
+restart, each request that was still open is asked again
+([Open cards after a restart](#open-cards-after-a-restart-589)).
 
 **An agent posting as a person is not that person.** A Claude session (or any
 other app) that posts through a person's own Slack token -- the claude.ai Slack
@@ -1521,7 +1526,8 @@ mid-flight puts it back pending rather than consuming it.
 **A typed decision names its card (#620).** The model never chooses which card
 a person's words approve. A typed approve or deny counts when the person's own
 message names the card (`approve <id>`), or when it is only `approve` or
-`deny` and exactly one card is open in that thread. Anything else is refused
+`deny` and exactly one card is open in that thread, unless that card was
+re-issued after a restart (#589). Anything else is refused
 with the open ids, and the agent asks which one is meant. "Looks fine,
 approve" with three cards open approves none of them. On the gateway a bare
 `approve` or `deny` is answered without a model turn: it decides the card
@@ -1538,6 +1544,53 @@ Buttons need **Interactivity** enabled on the Slack app. Apps created from the
 current [`deploy/slack-app-manifest.yaml`](deploy/slack-app-manifest.yaml) get it;
 an older app needs **Interactivity & Shortcuts** -> toggle on -> reinstall.
 Over Socket Mode there is no request URL to fill in and no extra OAuth scope.
+
+#### Open cards after a restart (#589)
+
+A restart ends every open card: the process that knew its id is gone. The agent
+keeps a copy of its open requests in the state file, and asks for each one again
+when it is back, in the thread it came from:
+
+    :lock: Needs approval [c3d4e5f60718a1b2-1] (mutating)
+    :arrows_counterclockwise: Replaces [a1b2c3d4e5f60718-3]: re-issued after a
+    restart. An answer to the old card does not count here.
+    ```gh issue create ...```
+    [ Approve ]  [ Deny ]
+
+- **It wants a new answer.** Nothing said to the old card carries over. On Slack
+  the old card loses its buttons; on Signal and Matrix it stays as text. Its id
+  decides nothing, and neither does a bare `approve`, which may have been typed
+  under it. Use the new id or the new buttons.
+- **It is judged again first,** by the policy in force now, as a new request
+  would be. A command that the policy has come to allow still gets a card: the
+  turn that wanted it is over, so nobody expects it to run at that moment.
+- **The task carries on** in its thread once the card is answered, as after any
+  approval.
+
+A request that cannot be asked again gets one line in its thread instead, with
+the command and the reason:
+
+- the policy refuses it now;
+- it was being answered when the process stopped. This is the one case where it
+  may have run, and the line says so;
+- the turn that asked for it was cut off before its card was up;
+- its text holds a credential. The copy is scrubbed, so the request that could
+  run is not in it;
+- it is a plan card (`plan_card`);
+- it is older than `approval_reissue_max_age_sec`;
+- it was asked again three times already, and each time the process restarted
+  before anyone answered.
+
+A conversation that is no longer private gets neither, and the request is
+dropped.
+
+The copy leaves the file when the request is answered or withdrawn. The sandbox
+keeps every channel's commands from writing the state file. Like the log, the
+file names every channel's commands, credentials removed, so keep it as private:
+`chmod 600` it once (a rewrite keeps the mode). If it cannot be written, the log
+says `approvals: the queue was not saved`, and a restart then loses what
+changed. Skill proposals are not kept, and a task that resumes after a restart
+does not get the files of its first message attached again.
 
 #### What does not need a card (#117)
 
@@ -2504,7 +2557,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `policy.py` | the per-channel capability envelope |
 | `sandbox.py` | the seatbelt profile, built per channel from that envelope |
 | `gitcfg.py` | git over https for every channel, so nothing ever needs to read `~/.ssh` |
-| `approvals.py`, `slack_blocks.py` | parked commands, and the Approve / Deny card |
+| `approvals.py`, `reissue.py`, `slack_blocks.py` | parked commands, asking again after a restart (#589), and the Approve / Deny card |
 | `redact.py` | scrubbing: at collection, and again on the way out |
 | `skills.py` | the skill menu and the `load_skill` tool |
 | `learning.py`, `proposals.py`, `trajectory.py` | flag -> card -> PR, and the per-turn record behind it |
@@ -2522,8 +2575,8 @@ One job per file. Start at the file that owns the thing you are changing.
 - **A new ingest** -- email (#25), a CLI, anything. `handler.handle()` is
   already ingest-agnostic and `slack_app.py` is the only file that knows what
   Slack is. The cross-cutting pieces a new mode still owes -- upgrade
-  announcements, the new-release message, skill proposals, identity, the build
-  string -- are listed in
+  announcements, the new-release message, cards re-issued after a restart, skill
+  proposals, identity, the build string -- are listed in
   [CLAUDE.md](CLAUDE.md).
 - **A new tool for the model** -- `tools.py`, after reading `admin_tools.py` if
   it is privileged. A tool that shells out inherits every gate for free; a tool

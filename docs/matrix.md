@@ -95,5 +95,6 @@ operator can serve a specific open room anyway by listing `matrix:<label>` in
 
 - The agent does not cite messages by their `matrix.to` permalinks; the gateway logs them.
 - A post for a thread quotes the newest message the agent has seen there, and that is kept in
-  memory: after a restart, an approval card from before it is gone anyway
-  ([restarts](signal.md#how-it-behaves)), and the next message in the thread sets it again.
+  memory. Only an open approval request takes it across a restart, so that its new card lands
+  in the same thread ([restarts](signal.md#how-it-behaves)). In any other thread the next
+  message sets it again.

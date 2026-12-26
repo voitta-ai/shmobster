@@ -164,7 +164,10 @@ Upgrade the gateway first, then shmobster.
   directions. Cards stay where they were posted, so each request is answered
   in the one place it can be resolved.
 - **Restarts.** The poll position is kept in the state file, so messages that
-  arrive during a restart are answered once it is back.
+  arrive during a restart are answered once it is back. An approval card that was
+  still open is posted again under a new id, or a line says why it is not
+  ([Open cards after a restart](../README.md#open-cards-after-a-restart-589)). The
+  old card stays in the chat, but its id decides nothing any more.
 - **Sending files.** A conversation that can `send_image` can also `send_file`:
   any regular file from its working directory (a ZIP, a PDF, a document), sent
   as a file attachment under its own name, with the same folder rule and size

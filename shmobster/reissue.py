@@ -24,8 +24,10 @@ from . import approvals, config, mcp, policy as policy_mod, redact, tools
 
 # Seconds before each pass over what is still unsaid, some 8 hours in all. The
 # later ones are for a platform that is down, or a channel whose privacy cannot
-# be read; a card that failed to post has its own retry (approvals.unsurface).
-_PASSES = (0, 30, 120, 600, 1800, 3600, 7200, 14400)
+# be read. A card that failed to post has its own retry (approvals.unsurface);
+# when that gives up, the ingest calls approvals.owe() with CARD_FAILED.
+_PASSES = (0, 30, 120) + (600,) * 47
+CARD_FAILED = "its new card could not be posted"
 # How many times one request is asked again. A process that keeps dying after it
 # came up would otherwise put a new card in the thread on every start.
 _AGAIN_MAX = 3
@@ -45,10 +47,18 @@ def _seen(row):
     return retval
 
 
+def _too_old(parked_at):
+    """Why a request parked at that time is not asked again any more, or None."""
+    age, limit = time.time() - parked_at, config.APPROVAL_REISSUE_MAX_AGE_SEC
+    retval = None
+    if age > limit:
+        retval = f"it is {approvals.parked_for(age)} old, past the {limit / 3600:g}h limit for asking again"
+    return retval
+
+
 def _gone(row):
     """Why a saved request cannot be asked again whatever the policy says, or
     None."""
-    age, limit = time.time() - row["parked_at"], config.APPROVAL_REISSUE_MAX_AGE_SEC
     if not row.get("card_tried") and not row.get("replaces"):
         retval = "the turn that asked for it was cut off before its card was up"
     elif (row.get("payload") or {}).get("kind") == "plan":
@@ -58,10 +68,8 @@ def _gone(row):
         retval = "its text held a credential, and I do not write those to disk"
     elif _seen(row)["again"] >= _AGAIN_MAX:
         retval = f"I asked again {_AGAIN_MAX} times, and restarted each time before it was answered"
-    elif age > limit:
-        retval = f"it is {approvals.parked_for(age)} old, past the {limit / 3600:g}h limit for asking again"
     else:
-        retval = None
+        retval = _too_old(row["parked_at"])
     return retval
 
 
@@ -152,10 +160,15 @@ def deliver(mine, cards, line):
 def _deliver(mine, cards, line):
     for wait in _PASSES:
         time.sleep(wait)
-        threads, lines = approvals.reissued(mine), approvals.owed(mine)
-        if not threads and not lines:
+        waiting = approvals.reissued(mine)
+        for key, req in waiting:         # the platform can be away for longer than the limit
+            old = _too_old(req["parked_at"])
+            if old:
+                approvals.owe(key, old)
+        lines = approvals.owed(mine)
+        if not waiting and not lines:
             return
-        for channel, thread_ts in threads:
+        for channel, thread_ts in dict.fromkeys((req["channel"], req["thread_ts"]) for _key, req in waiting):
             try:
                 cards(channel, thread_ts)
             except Exception:  # noqa: BLE001 -- one thread's trouble is not the next one's

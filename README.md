@@ -1577,21 +1577,24 @@ the command and the reason:
 - its text holds a credential. The copy is scrubbed, so the request that could
   run is not in it;
 - it is a plan card (`plan_card`);
+- its new card could not be posted for 15 minutes;
 - it is older than `approval_reissue_max_age_sec`;
 - it was asked again three times already, and each time the process restarted
   before anyone answered.
 
 A conversation that is no longer private gets neither, and the request is
-dropped. While the platform is down, both are tried again for about 8 hours. A
-line that is still not out then is given up on, and the log says so.
+dropped. While the platform is down, both are tried again, at least every 10
+minutes. A line that is still not out after about 8 hours is given up on, and
+the log says so.
 
 The copy leaves the file when the request is answered or withdrawn. The sandbox
 keeps every channel's commands from writing the state file. Like the log, the
 file names every channel's commands, credentials removed, so keep it as private:
 `chmod 600` it once (a rewrite keeps the mode). If it cannot be written, the log
-says `approvals: the queue was not saved`, and a restart then loses what
-changed. Skill proposals are not kept, and a task that resumes after a restart
-does not get the files of its first message attached again.
+says `approvals: the queue was not saved`, and a restart then goes by the last
+copy that was. A request answered since then is asked again, even if its command
+ran. Skill proposals are not kept, and a task that resumes after a restart does
+not get the files of its first message attached again.
 
 #### What does not need a card (#117)
 

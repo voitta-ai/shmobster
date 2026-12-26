@@ -2261,7 +2261,9 @@ def _post_pending(channel, surface, thread=_THREAD):
             _card_failed(channel, req_id, surface, rejected=True, thread=thread)
             continue
         outcome = send(channel, None, key=f"card:{req_id}", raw=card, thread=thread)
-        if outcome == "withheld":         # the group is not closed: drop the request, carry nothing on
+        # The group is not closed: drop the request, carry nothing on. A
+        # re-issued one is dropped only when the group is known to be open (#589).
+        if outcome == "withheld" and not (req.get("replaces") and _closed(channel) in (None, [_UNREADABLE])):
             approvals.withdraw(req_id)
             logging.warning("gateway: withdrew [%s]: its card was withheld in %s", req_id, channel)
         elif outcome != "ok":
@@ -2286,7 +2288,8 @@ def _card_failed(channel, req_id, surface, rejected=False, thread=_THREAD):
     """A card did not post: retry on a later turn when the failure may pass,
     with approvals.unsurface()'s backoff; withdraw it when the gateway refused
     it or it kept failing past that, as slack_app does (#356, #376), so it
-    cannot hold the thread."""
+    cannot hold the thread. One re-issued after a restart becomes the line that
+    it is lost (#589), which is tried until it is out."""
     if not rejected and approvals.unsurface(req_id):
         # Retried when the backoff ends, not only on the next message (#376);
         # see slack_app._schedule_retry. claim_unsurfaced() keeps it single.
@@ -2296,10 +2299,16 @@ def _card_failed(channel, req_id, surface, rejected=False, thread=_THREAD):
             timer.daemon = True
             timer.start()
         return
-    if approvals.withdraw(req_id) is None:
+    if approvals.owe(req_id, reissue.CARD_FAILED) or approvals.withdraw(req_id) is None:
         return
     send(channel, f"[{req_id}] needed approval, but its card could not be posted, so it was "
                   "withdrawn and did not run. Ask again if it is still needed.", thread=thread)
+    _carry_on(channel, thread, surface)
+
+
+def _carry_on(channel, thread, surface):
+    """A request of this thread is gone unrun, and the thread has been told:
+    resume from another card's outcome that waited on it, if there is one."""
     outcome = approvals.take_deferred(channel, thread)
     if outcome is not None:
         _resume(channel, outcome["req_id"], {"command": outcome["command"], "requester": outcome["requester"],
@@ -2319,9 +2328,12 @@ def _post_again(channel, thread):
 def _say_lost(row):
     """A request from before a restart that is not asked again (#589): the line
     in its thread. Whether it is out."""
-    outcome = send(row["channel"], None, raw=_verbatim(reissue.text(row), reissue.excerpt(row)),
-                   reply_to=row.get("anchor"), key=f"lost:{row['id']}", thread=row.get("thread_ts") or _THREAD)
+    channel, thread = row["channel"], row.get("thread_ts") or _THREAD
+    outcome = send(channel, None, raw=_verbatim(reissue.text(row), reissue.excerpt(row)),
+                   reply_to=row.get("anchor"), key=f"lost:{row['id']}", thread=thread)
     retval = outcome == "ok"
+    if retval:         # on its own thread: a resumed turn takes minutes, and other lines wait
+        threading.Thread(target=_carry_on, args=(channel, thread, GatewaySurface(_medium(channel))), daemon=True).start()
     return retval
 
 

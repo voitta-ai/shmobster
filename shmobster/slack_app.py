@@ -384,15 +384,12 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
     the thread says so -- with the id only, since the command is the likeliest
     thing the card choked on.
 
-    If the thread was only waiting on this one -- another request here was
-    resolved while it was parked, and that resume was refused -- the thread is
-    resumed from that outcome now, after the note, so the resumed turn reads
-    the withdrawal. A thread whose only request was withdrawn is not resumed:
-    take_deferred() has nothing for it."""
+    One re-issued after a restart becomes the line that it is lost (#589),
+    which is tried until it is out: a note sent now would meet the same outage."""
     if not _rejected(exc) and approvals.unsurface(req_id, retry_after=_retry_after(exc)):
         _schedule_retry(client, channel, thread_ts, req_id)
         return
-    if approvals.withdraw(req_id) is None:
+    if approvals.owe(req_id, reissue.CARD_FAILED) or approvals.withdraw(req_id) is None:
         return
     try:
         client.chat_postMessage(
@@ -403,6 +400,17 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
         )
     except Exception:
         logging.exception("could not report the withdrawn request %s", req_id)
+    _carry_on(client, channel, thread_ts)
+
+
+def _carry_on(client, channel, thread_ts):
+    """A request of this thread is gone unrun, and the thread has been told.
+
+    If the thread was only waiting on this one -- another request here was
+    resolved while it was parked, and that resume was refused -- the thread is
+    resumed from that outcome now, after the note, so the resumed turn reads
+    the withdrawal. A thread whose only request was withdrawn is not resumed:
+    take_deferred() has nothing for it."""
     outcome = approvals.take_deferred(channel, thread_ts)
     if outcome is not None:
         _resume_thread(client, channel, thread_ts, outcome["req_id"],
@@ -460,6 +468,8 @@ def _say_lost(client, row):
         f":warning: {slack_blocks.escape(reissue.text(row))}\n{slack_blocks.code_block(reissue.excerpt(row))}")
     if said:
         _retire_old(client, row["channel"], row, row, "Not asked again after a restart: see the note in this thread.")
+        # On its own thread: a resumed turn takes minutes, and other lines wait.
+        threading.Thread(target=_carry_on, args=(client, row["channel"], row.get("thread_ts")), daemon=True).start()
     return said
 
 

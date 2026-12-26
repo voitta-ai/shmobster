@@ -238,11 +238,11 @@ def _save(pending=None, lines=None, taking_over=False):
                                  or old.get("boot") in (None, _NONCE) else old)
         retval = ok and value is ours
         if not retval:
-            logging.error("approvals: the queue was not saved (%s); a restart now would not re-issue "
-                          "what changed", "the state file could not be written" if not ok
+            logging.error("approvals: the queue was not saved (%s); a restart now would go by the last "
+                          "copy that was", "the state file could not be written" if not ok
                           else "another process has taken it over")
     except Exception:  # noqa: BLE001 -- see above
-        logging.exception("approvals: the queue was not saved; a restart now would not re-issue what changed")
+        logging.exception("approvals: the queue was not saved; a restart now would go by the last copy that was")
         retval = False
     return retval
 
@@ -299,11 +299,31 @@ def note(key, **where):
 
 
 def reissued(mine):
-    """The threads, as (channel, thread_ts), that have a re-issued request
-    whose card is not up yet, of the channels `mine` accepts (#589)."""
+    """The re-issued requests whose card is not up yet, as (id, a copy of the
+    request), of the channels `mine` accepts (#589). One being posted right now
+    is among them: it may still fail."""
     with _LOCK:
-        retval = list(dict.fromkeys((req["channel"], req["thread_ts"]) for req in _PENDING.values()
-                                    if req.get("replaces") and not req.get("surfaced") and mine(req["channel"])))
+        retval = [(k, dict(req)) for k, req in _PENDING.items()
+                  if req.get("replaces") and not req.get("posted") and mine(req["channel"])]
+    return retval
+
+
+def owe(key, why):
+    """Give up on the card of a re-issued request (#589): the request leaves the
+    queue unrun, and its thread is owed the line instead, under the id of the
+    card people saw. Whether it did. False for any other request, and for one
+    whose card is up, on its way, or was just rejected (not unsurface()d)."""
+    with _LOCK:
+        k = canonical(key)
+        req = _PENDING.get(k)
+        retval = req is not None and bool(req.get("replaces")) and not req.get("surfaced")
+        if retval:
+            logging.info("approvals: gave up on a card for [%s] in %s (%s): %s", k, req["channel"],
+                         repr(why), repr(req["record"]["command"]))
+            del _PENDING[k]
+            _OWED.append({**req["record"], **{w: req.get(w) for w in ("channel", "thread_ts", "anchor")},
+                          **req["replaces"], "why": why})
+            _save()
     return retval
 
 

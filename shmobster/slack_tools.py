@@ -76,7 +76,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "slack_post",
-            "description": "Post a message to a Slack channel (optionally as a thread reply). Use to proactively message a channel or ping another user -- mention them with <@USERID>. Do NOT use it to deliver your answer to the person who asked: your reply is already posted in the current thread for you, and posting it here as well puts it somewhere they are not looking. If you do post into a thread, pass thread_ts -- without it the message lands in the channel, outside the thread.",
+            "description": "Post a message in another thread, in another channel, or at the top of this channel, outside any thread. Mention people and agents there with <@USERID>. Do NOT use it for the thread you are answering in, nor to deliver your answer: your reply is posted in that thread for you, and a <@USERID> in your reply pings that person or agent as a post would. To post into a thread, pass its thread_ts -- without it the message lands in the channel, outside the thread.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -91,6 +91,16 @@ TOOLS = [
 ]
 
 NAMES = {t["function"]["name"] for t in TOOLS}
+
+# The answer to a post into the thread that the turn's reply goes to (#683). It
+# used to go out, and then the reply followed, saying that it had been posted. An
+# agent mentioned in both answered twice.
+# shortcut: the agent cannot put several messages into the thread it answers in;
+# allow it when someone needs that, such as options to react to one by one.
+_OWN_THREAD = (
+    "not posted: your reply already goes to this thread. Write this text as your final reply, mentions "
+    "included; they ping there as they would in a post. Do not post it in the channel instead."
+)
 
 
 def _fmt(messages):
@@ -222,7 +232,11 @@ def dispatch(name, args, client, ctx=None):
         elif name == "slack_read_channel":
             retval = _read_channel(client, target, args.get("limit", 20))
         elif name == "slack_post":
-            retval = _post(client, target, args.get("text", ""), args.get("thread_ts"))
+            thread = str(args.get("thread_ts") or "").strip()
+            if thread and target == here and thread == (ctx or {}).get("thread_ts"):
+                retval = _OWN_THREAD
+            else:
+                retval = _post(client, target, args.get("text", ""), args.get("thread_ts"))
         else:
             retval = f"unknown slack tool: {name}"
     except Exception as exc:

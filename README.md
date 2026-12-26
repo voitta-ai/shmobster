@@ -2211,7 +2211,10 @@ dialled again until its window expires:
   usage limit is one an admin can raise at once, and the date can be weeks out.
   So a park longer than the window gets a re-check: at most once an hour, one
   1-token call to that rung, on a thread of its own so the turn that noticed is
-  not slowed, billed to that turn's channel like any other call. When it
+  not slowed. Its cost is added to that turn's channel's daily total after
+  the call (the reserve when the price is unknown; nothing for a subscription
+  rung), never reserved first, so it cannot be refused for want of room or
+  take the room a turn needs. When it
   answers, the park is dropped and the log says
   `waterfall: <vendor> answered its re-check; back in the chain before its park ended`.
   When it still fails, the park and its date stand and the log says so. A

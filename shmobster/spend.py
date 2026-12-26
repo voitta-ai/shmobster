@@ -248,15 +248,24 @@ def begin(channel, pol):
 
 
 def context():
-    """This thread's spending context, for work it hands to another thread
-    that must be billed the same way (#553)."""
+    """This thread's spending context (channel, dollar cap, call cap), for work
+    it hands to another thread that must be counted there (#553)."""
     retval = (getattr(_local, "channel", None), getattr(_local, "cap", None), getattr(_local, "calls", None))
     return retval
 
 
-def adopt(ctx):
-    """Spend on this thread as `context()` did on the one that captured it."""
-    _local.channel, _local.cap, _local.calls = ctx
+def charge(channel, usd):
+    """Add a call already made to `channel`'s total for today, with no cap
+    check: a re-check of a parked rung (#553) is counted, never gated, so it
+    cannot take the room a turn needs. Returns True on a successful write."""
+    def add(totals):
+        totals = dict(totals or {})
+        day = _today()
+        used = float(_mine(totals, channel, "usd", day))
+        totals[channel] = {"date": day, "usd": round(used + float(usd), 6)}
+        return totals
+    _, ok = state.update(_STATE_KEY, add, {})
+    return ok
 
 
 def end():

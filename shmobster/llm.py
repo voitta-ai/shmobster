@@ -534,55 +534,50 @@ def recheck_parks(now=None, wait=False):
 def _recheck(due, ctx):
     """Runs holding _RECHECKING, which it releases."""
     try:
-        spend.adopt(ctx)
         cost.start()
         for name, until in due:
-            _recheck_one(name, until)
+            _recheck_one(name, until, ctx)
     finally:
-        spend.end()
         cost.start()
         _RECHECKING.release()
 
 
-def _recheck_one(name, until):
+def _bill(ctx, model, usd):
+    """Count a re-check in the triggering turn's channel when that channel has
+    a dollar cap (#553): after the call, never before it, so it can neither be
+    refused for want of room nor take room a turn needs. A subscription rung
+    is billed by plan and is not counted. Unknown cost counts at the reserve,
+    as an unpriced call does."""
+    channel, limit = ctx[0], ctx[1]
+    if not channel or limit is None or spend.subscription(model or ""):
+        return
+    if usd is None:
+        usd = config.SPEND.get("model_call_reserve_usd") or 0.0
+    if usd:
+        spend.charge(channel, usd)
+
+
+def _recheck_one(name, until, ctx):
     vendor = next((v for v in config.WATERFALL if v.get("name") == name), None)
     if vendor is None:
         return
     params = dict(_deployment("recheck", vendor)["litellm_params"])
     params.pop("cache_control_injection_points", None)
     params["timeout"] = min(params.get("timeout") or 20, 20)
+    model = params.get("model")
     try:
-        held = spend.before_call()
-    except spend.CapReached:
-        logging.info("waterfall: %s is due a re-check, but the channel's cap has no room; "
-                     "it stays parked", name)
+        resp = litellm.completion(**params, messages=[{"role": "user", "content": "ping"}],
+                                  max_tokens=1, num_retries=0, metadata={"deployment": model})
+    except Exception as exc:  # noqa: BLE001 -- the park simply stands
+        # A refusal (4xx) carried nothing out; anything else may have.
+        if not _refused(exc):
+            _bill(ctx, model, None)
+        # Type and status only: the message can carry the request (#72).
+        logging.warning("waterfall: %s still fails its re-check (%s %s); it stays parked, "
+                        "next check in %s", name, type(exc).__name__,
+                        getattr(exc, "status_code", None) or "no status", _hours(RECHECK_SEC))
         return
-    if held is not None and not held.allows(params.get("model")):
-        # As complete() filters rungs: a priced rung with the dollars spent
-        # (or a subscription one with its calls spent) is not dialled.
-        spend.release(held)
-        logging.info("waterfall: %s is due a re-check, but the channel's cap has no room "
-                     "for it; it stays parked", name)
-        return
-    spend.attempts_begin(held)
-    try:
-        try:
-            resp = litellm.completion(**params, messages=[{"role": "user", "content": "ping"}],
-                                      max_tokens=1, num_retries=0,
-                                      metadata={"deployment": params.get("model")})
-        except Exception as exc:  # noqa: BLE001 -- the park simply stands
-            if held is not None and _refused(exc) and not held.metered:
-                spend.release(held)
-            else:
-                spend.after_call(held, answered=False)
-            # Type and status only: the message can carry the request (#72).
-            logging.warning("waterfall: %s still fails its re-check (%s %s); it stays parked, "
-                            "next check in %s", name, type(exc).__name__,
-                            getattr(exc, "status_code", None) or "no status", _hours(RECHECK_SEC))
-            return
-        spend.after_call(held, cost.note(resp, name))
-    finally:
-        spend.attempts_end()
+    _bill(ctx, model, cost.note(resp, name))
     back = []
 
     def _unpark(raw):

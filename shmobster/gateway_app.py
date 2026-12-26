@@ -478,7 +478,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
 def dm(user_id, markdown):
     """A direct message to a person, `<medium>:<sender id>` as `trusted_users`
     lists them, for what this agent starts itself (#584). Raises when the gateway
-    did not take it.
+    or the platform refused it.
 
     The gateway finds the direct conversation with that person or opens one, so
     this cannot reach a group and there is no closed-group check to make."""
@@ -487,7 +487,11 @@ def dm(user_id, markdown):
     medium, _, address = user_id.partition(":")
     for parts in gateway_text.parts(for_signal(markdown), _text_limit(medium)):
         try:
-            _call("POST", "/v1/messages", {"to": {"channel": medium, "address": address}, "parts": parts})
+            # wait_s: without it the answer is only "queued", and a refusal by the
+            # platform would come after this has returned. One still on its way
+            # after the wait counts as sent: the gateway goes on trying.
+            _call("POST", "/v1/messages", {"to": {"channel": medium, "address": address},
+                                           "parts": parts, "wait_s": 20})
         except urllib.error.HTTPError as exc:
             raise RuntimeError(f"the gateway refused it: {exc.code} {_error_code(exc)}") from None
 

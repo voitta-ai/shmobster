@@ -1052,7 +1052,8 @@ def _ask_again(event, client, age):
     channel = event["channel"]
     why = _closed(client, channel, time.time() + handler.FRESH_SEC)
     if why is not None:
-        return why != [slack_privacy.UNREADABLE]
+        retval = why != [slack_privacy.UNREADABLE]
+        return retval
     hours = max(1, round(age / 3600))
     how = "say so here" if str(channel).startswith("D") else "mention me in this thread"
     try:

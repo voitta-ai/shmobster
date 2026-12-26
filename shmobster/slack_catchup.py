@@ -474,12 +474,12 @@ def _read():
         if failed is not None:
             logging.warning("catch-up: could not read all of %s since %s (%s); it will be read again",
                             channel, _clock(at), _why(failed))
-        with _LOCK:
+        with _LOCK:    # one step: a turn that ends in between would take the channel off the list
             _TO_READ.discard(channel)
             if failed is not None:
                 _FAILED.add(channel)
+            _queue(channel, events)
         count += len(events)
-        _queue(channel, events)
     logging.info("catch-up: %d missed message(s) found; %d conversation(s) could not be read", count, len(_FAILED))
 
 

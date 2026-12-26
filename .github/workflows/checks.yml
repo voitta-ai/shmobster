@@ -46,7 +46,10 @@ jobs:
       - name: pip-audit (when the lock changes)
         if: github.event_name == 'pull_request'
         run: |
-          if ! git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -q '^requirements'; then
+          # Not in a pipe: there a diff that fails reads as "unchanged", and the
+          # audit is skipped.
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          if ! grep -q '^requirements' <<< "$changed"; then
             echo "requirements unchanged; the audit job reports advisories"
             exit 0
           fi

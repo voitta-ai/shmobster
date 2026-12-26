@@ -155,8 +155,8 @@ const tell = async ($, thread, text) => {
   }
 };
 
-// Returns the first message's time, which is the thread's id if there was no thread.
-const postText = async ($, thread, answer) => {
+// `onFirst` gets the first message's time, which is the thread's id if there was no thread, as soon as Slack has taken it.
+const postText = async ($, thread, answer, onFirst) => {
   const parts = [];
   for (let rest = answer; rest && parts.length < MAX_CHUNKS;) {
     const newline = rest.length > CHUNK ? rest.lastIndexOf('\n', CHUNK) : -1;
@@ -165,13 +165,13 @@ const postText = async ($, thread, answer) => {
     rest = rest.slice(end);
   }
   const isCut = parts.join('').length < answer.length;
-  let retval;
+  let first;
   for (const part of parts) {
-    const { ts } = await post($, thread ?? retval, outgoing(part));
-    retval ??= ts;
+    const { ts } = await post($, thread ?? first, outgoing(part));
+    if (!first) await onFirst?.(ts);
+    first ??= ts;
   }
-  if (isCut) await post($, thread ?? retval, '_The rest of this is in the session on the machine._');
-  return retval;
+  if (isCut) await post($, thread ?? first, '_The rest of this is in the session on the machine._');
 };
 
 const postReply = async ($, thread, answer) => {
@@ -410,11 +410,21 @@ const postFromTool = async ($, { message, thread }) => {
     // Slack posts a reply to a thread that does not exist without an error, where nobody sees it.
     await slack($, 'conversations.replies', { channel, ts: thread, limit: '1' });
   }
-  if (link?.id !== linkId) throw new Error('The connection to Slack has ended.');
-  const ts = await postText($, thread || undefined, text);
-  // So that people can answer it there without a mention.
-  await track($, thread || ts, ts, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { level: 'debug' }));
-  return `Posted, in thread ${thread || ts}.`;
+  // Another session can have taken the connection since the last look.
+  const { value } = await readLink($);
+  if (link?.id !== linkId || value?.id !== linkId) throw new Error('This session is not connected to Slack any more.');
+  let postedIn;
+  try {
+    await postText($, thread || undefined, text, async (ts) => {
+      postedIn = thread || ts;
+      // So that people can answer it there without a mention.
+      await track($, postedIn, ts, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { level: 'debug' }));
+    });
+  } catch (error) {
+    if (!postedIn) throw error;
+    return `Only the beginning was posted, in thread ${postedIn}: ${reasonOf(error)}. Do not post it all again. Tell the person at this machine.`;
+  }
+  return `Posted, in thread ${postedIn}.`;
 };
 
 // Takes over the connection that an earlier copy of the mod had in this conversation. It reads on from where that copy

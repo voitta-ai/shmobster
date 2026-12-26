@@ -111,7 +111,19 @@ def snapshot(channel):
     for key in _OWN_ONLY:
         retval[key] = own.get(key) is True
     retval["_trusted"] = sorted(config.trusted_in(channel))
-    retval["_waterfall"] = [w.get("model") or w.get("name") for w in config.WATERFALL if isinstance(w, dict)]
+    retval["_waterfall"] = _waterfall()
+    return retval
+
+
+def _waterfall():
+    """The waterfall's model names as written in the config. A name that is a
+    ${VAR} reference, or holds one, is kept as a digest and never shown."""
+    retval = []
+    for w in (config._RAW or {}).get("waterfall") or ():
+        if not isinstance(w, dict):
+            continue
+        name = w.get("model") or w.get("name")
+        retval.append("#" + _digest(name) if not isinstance(name, str) or "${" in name else name)
     return retval
 
 
@@ -147,7 +159,11 @@ def changes(old, new, channel=None):
                          else f"{elsewhere} trusted user{'s' if elsewhere > 1 else ''} on another transport")
         lines.append(f"trusted users {verb}: {', '.join(named)}")
     if old.get("_waterfall") != new.get("_waterfall"):
-        lines.append("the model waterfall is now " + ", ".join(_show(m) for m in new.get("_waterfall") or ()))
+        models = new.get("_waterfall") or ()
+        if any(str(m).startswith("#") for m in models):
+            lines.append("the model waterfall changed")
+        else:
+            lines.append("the model waterfall is now " + ", ".join(_show(m) for m in models))
     for name, keys in GROUPS.items():
         if any(old.get(k) != new.get(k) for k in keys):
             lines.append(f"{name} changed")
@@ -185,8 +201,16 @@ def _record(channel, snap, text=None):
     state.update(_STATE_KEY, _put, {})
 
 
+def pending(channel):
+    """Whether `channel` has a change it was not told about yet."""
+    prev = ((state.get(_STATE_KEY, {}) or {}).get(channel) or {}).get("snap")
+    retval = prev is not None and bool(changes(prev, snapshot(channel), channel))
+    return retval
+
+
 def mark_notified(channel):
-    """`channel` has been told already (it asked for the change itself)."""
+    """`channel` has been told already: it asked for the change itself, and the
+    reply to it said so. Only call this when nothing else was pending there."""
     if channel:
         _record(channel, snapshot(channel))
 

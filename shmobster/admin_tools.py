@@ -749,11 +749,19 @@ def dispatch(name, args, ctx):
     channel_id = args.get("channel_id") or ctx.get("channel")
     # A linked gateway conversation has no policy of its own (#336).
     channel_id = policy_mod.linked(channel_id) or channel_id
+    asker = ctx.get("channel")
+    # The channel that asked gets this reply, so it is not told again (#583):
+    # only when the change is to its own settings and it had nothing else
+    # waiting to be told, or a notice it never got would be lost.
+    asker_told = bool(asker) and (policy_mod.linked(asker) or asker) == channel_id
+    try:
+        asker_told = asker_told and not policy_notice.pending(asker)
+    except Exception:
+        asker_told = False
     try:
         pol = config.set_channel_policy(channel_id, updates)
-        # The channel that asked gets this reply; every other channel the
-        # change reaches hears of it from policy_notice (#583).
-        policy_notice.mark_notified(ctx.get("channel"))
+        if asker_told:
+            policy_notice.mark_notified(asker)
         policy_notice.schedule()
         return f"policy for {channel_id} updated (live): {pol}"
     except Exception as exc:

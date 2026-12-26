@@ -146,7 +146,9 @@ def approval_text(req_id, req):
     cmd = redact.scrub(req["command"])
     if not command_fits(cmd):
         cmd = cmd[:200] + " ..."
-    retval = f"Needs approval [{req_id}]: {escape(policy.show_controls(cmd))}"
+    old = req.get("replaces")
+    again = f" (replaces [{old['id']}], re-issued after a restart)" if old else ""
+    retval = f"Needs approval [{req_id}]{again}: {escape(policy.show_controls(cmd))}"
     return retval
 
 
@@ -209,6 +211,14 @@ def approval(req_id, req):
             ],
         },
     ]
+    if req.get("replaces"):
+        # A block of its own (#589): the section above may be at its limit.
+        retval.insert(1, {
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": (
+                f":arrows_counterclockwise: Replaces [{req['replaces']['id']}]: re-issued after a restart. "
+                "An answer to the old card does not count here.")}],
+        })
     return retval
 
 
@@ -369,7 +379,8 @@ def expired(req_id, message, stale_boot):
             # block_id is dropped: Slack rejects an echoed id in a rewritten
             # message, and the text is the part worth keeping.
             kept.append({k: v for k, v in block.items() if k != "block_id"})
-    why = ("this card predates a restart, so its request is gone -- ask again"
+    why = ("this card predates a restart, so its request is gone -- use the newer card for it in this "
+           "thread if there is one, or ask again"
            if stale_boot else "already acted on")
     kept.append({
         "type": "context",
@@ -380,10 +391,10 @@ def expired(req_id, message, stale_boot):
 
 
 def withdrawn(req_id, req, note):
-    """The card a request leaves behind once the agent withdrew it (#350): the
-    approval card without its buttons, so the command stays readable (#94),
-    and the reason underneath."""
-    kept = [b for b in approval(req_id, req) if b.get("type") != "actions"]
+    """The card a request leaves behind once the agent withdrew it (#350), or a
+    restart ended it (#589): the approval card without its buttons and note
+    box, so the command stays readable (#94), and the reason underneath."""
+    kept = [b for b in approval(req_id, req) if b.get("type") not in ("actions", "input")]
     kept.append({
         "type": "context",
         "elements": [{"type": "mrkdwn", "text": redact.scrub(f":no_entry_sign: [{req_id}] {escape(note)}")}],

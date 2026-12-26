@@ -3042,7 +3042,8 @@ try:
 
         def _gd_run(cmd, cwd=_gd_root):
             _p = subprocess.run(
-                _REAL_WRAP(cmd, _gd_pol), capture_output=True, text=True, timeout=20, cwd=cwd,
+                _REAL_WRAP(cmd, _gd_pol), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                timeout=20, cwd=cwd,
             )
             return _p.returncode
 

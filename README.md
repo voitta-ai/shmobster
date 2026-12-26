@@ -113,6 +113,7 @@ license:     MIT
 | know what this replaced | [What we tried before](#what-we-tried-before) |
 | know why it exists at all | [Why this one](#why-this-one) |
 | stand one up, or use one | [How to use it](#how-to-use-it) |
+| reach a Claude Code session on any machine from Slack | [A Claude Code session in the channel](#a-claude-code-session-in-the-channel) |
 | know what it will run on its own | [How it decides what to run](#how-it-decides-what-to-run) |
 | change it | [How to improve it](#how-to-improve-it) |
 | hear why not something off the shelf | [Why not something else](#why-not-something-else) |
@@ -134,6 +135,7 @@ license:     MIT
   - [Running as a service (launchd, macOS)](#running-as-a-service-launchd-macos)
   - [Running multiple instances](#running-multiple-instances)
   - [Channels through voitta-gateway: Signal and Matrix](#channels-through-voitta-gateway-signal-and-matrix) ([docs/signal.md](docs/signal.md), [docs/matrix.md](docs/matrix.md))
+  - [A Claude Code session in the channel](#a-claude-code-session-in-the-channel) ([mods/slack-room](mods/slack-room/README.md))
 - [How it decides what to run](#how-it-decides-what-to-run)
   - [A refusal is not a question (#172)](#a-refusal-is-not-a-question-172)
   - [After an approval, the turn carries on (#169)](#after-an-approval-the-turn-carries-on-169)
@@ -1305,6 +1307,13 @@ Signal (#336) and Matrix (#566) reach the agent through
 [voitta-gateway](https://github.com/voitta-ai/voitta-gateway), which holds the accounts
 and hands over only the messages addressed to this agent. Setup and behaviour are in
 [docs/signal.md](docs/signal.md) and [docs/matrix.md](docs/matrix.md).
+
+### A Claude Code session in the channel
+
+[`mods/slack-room`](mods/slack-room/README.md) is a Claude Code mod that connects one Claude Code session, in the
+terminal or the desktop app, on macOS or Windows, to a private Slack channel. People and agents that the machine's owner
+allows can ask it for work there, and the owner can approve its tool requests from Slack. shmobster does not have to run
+on that machine. If a shmobster agent is in the channel, the two can mention each other.
 
 ## How it decides what to run
 

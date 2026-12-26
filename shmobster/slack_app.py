@@ -34,15 +34,21 @@ _MAX_THREAD_MSGS = 25  # ponytail: cap history; raise if threads need deeper rec
 
 
 def _thread_messages(client, channel, thread_ts):
-    """The thread's messages as Slack returns them, or None when unreadable."""
+    """The thread's messages as Slack returns them, or None when unreadable. An
+    outage is waited out (#676): the turn goes on after it, and without its
+    thread it would answer something else."""
     if not thread_ts:
         return None
-    try:
-        resp = client.conversations_replies(
-            channel=channel, ts=thread_ts, limit=_MAX_THREAD_MSGS
-        )
-    except Exception:
-        return None
+    until = time.time() + handler.FRESH_SEC
+    while True:
+        try:
+            resp = client.conversations_replies(
+                channel=channel, ts=thread_ts, limit=_MAX_THREAD_MSGS
+            )
+            break
+        except Exception:
+            if not network.came_back(until):
+                return None
     retval = resp.get("messages", [])
     return retval
 

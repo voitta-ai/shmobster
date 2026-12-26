@@ -27,6 +27,7 @@ const LINK = 'link';
 // { ref, thread, turnId, rules }.
 const TURN = 'turn:';
 const RETRY_MS = 30000;
+const POST_TOOL = 'mcp__slack-room__post';
 
 const idsOf = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
 const newId = (length) => Array.from({ length }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 31)]).join('');
@@ -65,6 +66,8 @@ let queue = Promise.resolve();
 let submitted;
 // The running turn that a Slack message started: { turnId, thread }.
 let active;
+// The thread of the last Slack turn, until the next prompt that is typed in the app.
+let answered;
 // Tool requests that Slack can still answer, by their id: { thread, waiters, verdict }.
 const pending = new Map();
 
@@ -152,7 +155,8 @@ const tell = async ($, thread, text) => {
   }
 };
 
-const postReply = async ($, thread, answer) => {
+// Returns the first message's time, which is the thread's id if there was no thread.
+const postText = async ($, thread, answer) => {
   const parts = [];
   for (let rest = answer; rest && parts.length < MAX_CHUNKS;) {
     const newline = rest.length > CHUNK ? rest.lastIndexOf('\n', CHUNK) : -1;
@@ -161,9 +165,18 @@ const postReply = async ($, thread, answer) => {
     rest = rest.slice(end);
   }
   const isCut = parts.join('').length < answer.length;
+  let retval;
+  for (const part of parts) {
+    const { ts } = await post($, thread ?? retval, outgoing(part));
+    retval ??= ts;
+  }
+  if (isCut) await post($, thread ?? retval, '_The rest of this is in the session on the machine._');
+  return retval;
+};
+
+const postReply = async ($, thread, answer) => {
   try {
-    for (const part of parts) await post($, thread, outgoing(part));
-    if (isCut) await post($, thread, '_The rest of this reply is in the session on the machine._');
+    await postText($, thread, answer);
   } catch (error) {
     $.ui.log(`a reply did not reach Slack: ${reasonOf(error)}`);
   }
@@ -202,6 +215,7 @@ const disconnect = ($, why) => {
   if (submitted) revoked.add(submitted.ref);
   submitted = undefined;
   active = undefined;
+  answered = undefined;
   withdrawAll();
   $.ui.invalidate('ui.render');
   $.ui.log(`disconnected: ${why}`);
@@ -276,6 +290,7 @@ const submit = async ($, item) => {
   const ref = newId(10);
   const others = [...agents].filter((id) => id !== item.user).map((id) => `@${nameOf(id)}`).join(', ');
   const note = `[slack-room ${ref}: your final message of this turn is posted in the Slack thread, so put the whole answer there.`
+    + ` The thread's id is ${item.thread}.`
     + `${item.kind === 'agent' ? ` Write @${nameOf(item.user)} in it only if you need something more from that agent.` : ''}`
     + `${others ? ` To ask another AI agent there for something, mention it: ${others}.` : ''}]`;
   const text = item.kind === 'owner'
@@ -382,6 +397,24 @@ const take = async ($, message, isInThread, linkId) => {
   }
   const files = message.files?.length ? `\n\n[${message.files.length} attached file(s) were not passed on]` : '';
   enqueue($, { kind, user: message.user, text: text + files, thread, linkId });
+};
+
+// Serves the tool with which Claude posts from a turn that did not come from Slack. It throws what Claude should read.
+const postFromTool = async ($, { message, thread }) => {
+  if (!link) throw new Error('This session is not connected to Slack. The person at this machine can type /slack-connect.');
+  const linkId = link.id;
+  const text = typeof message === 'string' ? message.trim() : '';
+  if (!text) throw new Error('The message is empty.');
+  if (thread) {
+    if (!/^\d+\.\d+$/.test(thread)) throw new Error('That is not a thread id. Leave it out to start a new message.');
+    // Slack posts a reply to a thread that does not exist without an error, where nobody sees it.
+    await slack($, 'conversations.replies', { channel, ts: thread, limit: '1' });
+  }
+  if (link?.id !== linkId) throw new Error('The connection to Slack has ended.');
+  const ts = await postText($, thread || undefined, text);
+  // So that people can answer it there without a mention.
+  await track($, thread || ts, ts, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { level: 'debug' }));
+  return `Posted, in thread ${thread || ts}.`;
 };
 
 // Takes over the connection that an earlier copy of the mod had in this conversation. It reads on from where that copy
@@ -589,6 +622,23 @@ export const register = (on, options) => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'slack-connect', description: 'Let the Slack channel talk to this session' });
     await $.command.register({ name: 'slack-disconnect', description: 'Stop the Slack channel from talking to this session' });
+    await $.tool.register({
+      name: 'post',
+      description: 'Posts a message in the Slack channel that this session is connected to, as its Slack bot. '
+        + 'Use it in two cases only: the person at this machine asks you to post something there, or work that was asked for in Slack '
+        + 'is finished in a turn that did not come from Slack, and its thread still waits for the outcome. '
+        + 'Never post anything else from this session: the people in the channel cannot see it, and it may be private. '
+        + 'A turn that came from Slack does not need it, because its final message is posted by itself.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'What to post.' },
+          thread: { type: 'string', description: 'The id of the thread to post in, from the [slack-room ...] note of the Slack message. Leave it out to start a new message in the channel.' },
+        },
+        required: ['message'],
+      },
+      isDeferred: false,
+    });
     $.clock.every(TICK_MS, () => tick($));
     return next(e);
   });
@@ -628,6 +678,18 @@ export const register = (on, options) => {
     return result;
   });
 
+  // The person can answer in the app what Claude asked in Slack. That turn is not posted, as it may be about anything, so
+  // Claude is reminded that the thread waits. An instruction in the Slack message alone was not followed.
+  on('prompt.submit', async ($, e, next) => {
+    if (!link || !answered || active || submitted || e.command || e.isMeta || e.text.includes('[slack-room ')) return next(e);
+    const thread = answered;
+    answered = undefined;
+    const reminder = `[slack-room: your last turn answered Slack thread ${thread}. This prompt was typed in the app, so your reply to it is not posted there. `
+      + `If it answers what you asked in that thread, or continues the work that was asked for there, call ${POST_TOOL} with that thread and a short outcome when you are done. `
+      + 'If it is about anything else, post nothing and do not mention this note.]';
+    return next({ ...e, context: [...(e.context ?? []), reminder] });
+  });
+
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       active = undefined;
@@ -658,6 +720,7 @@ export const register = (on, options) => {
     if (turn?.turnId === e.turnId) {
       const { thread } = turn;
       active = undefined;
+      answered = thread;
       await dropTurn($).catch(() => undefined);
       withdrawAll();
       pending.clear();
@@ -672,6 +735,24 @@ export const register = (on, options) => {
     const retval = active && e.agentId === undefined
       ? { deny: 'This turn came from Slack, where the question dialog is not shown. End your turn with the question as your reply; the answer comes as the next message.' }
       : await next(e);
+    return retval;
+  });
+
+  // Before the permission check, so that nobody is asked to approve a post that will not be made.
+  on('tool.call', { tool: POST_TOOL }, async ($, e, next) => {
+    const retval = active
+      ? { deny: 'This turn came from Slack, so your final message is posted in its thread. Put what you want to say there.' }
+      : await next(e);
+    return retval;
+  });
+
+  on('tool.run', { tool: POST_TOOL }, async ($, e) => {
+    let retval;
+    try {
+      retval = { result: await postFromTool($, e) };
+    } catch (error) {
+      retval = { deny: `Not posted: ${reasonOf(error)}` };
+    }
     return retval;
   });
 

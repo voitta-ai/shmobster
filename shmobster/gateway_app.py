@@ -63,7 +63,7 @@ _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old 
 _READY = False
 _THREAD = "main"            # a conversation without threads, or a message outside one
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
-_IDS = "gateway_conversations"   # channel -> conversation id, persisted for rooms (#636)
+_IDS = "gateway_conversations"   # channel -> [conversation id, _people()], persisted for rooms (#636)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
 _ROOM_EVENTS = 100       # of a Matrix room, for a turn in another member of its room (#636)
@@ -1900,15 +1900,25 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     return retval
 
 
+def _people(channel):
+    """Who is in a listed conversation, as a digest; None when that cannot be read."""
+    info = members(channel)
+    retval = (hashlib.sha256("\n".join(sorted(str(m.get("id")) for m in info["members"])).encode()).hexdigest()[:16]
+              if info else None)
+    return retval
+
+
 def _learn(channel, conversation_id):
     """Keep a listed conversation's gateway id across restarts, for its room
     (#636): another conversation's turn reads its history by it. The gateway
-    gives the id only with a message, in or out. An id has one label, so one
-    that comes back under another is forgotten under the first."""
-    if not conversation_id or _group(channel) is None or (state.get(_IDS) or {}).get(channel) == conversation_id:
+    gives the id only with a message, in or out, and the id is the group's, while
+    the privacy check goes by the label. A label can be given to another group in
+    gateway.yaml, and then only who is in it tells the two apart."""
+    if not conversation_id or _group(channel) is None:
         return
-    state.update(_IDS, lambda ids: {**{c: i for c, i in (ids or {}).items() if i != conversation_id},
-                                    channel: conversation_id})
+    entry = [conversation_id, _people(channel)]
+    if (state.get(_IDS) or {}).get(channel) != entry:
+        state.update(_IDS, lambda ids: {**(ids or {}), channel: entry})
 
 
 def _room_rows(channel, asker):
@@ -1916,9 +1926,9 @@ def _room_rows(channel, asker):
     rooms.set_reader. What is recorded, and nothing more: on Signal the messages
     addressed to an agent and the agents' own, on Matrix the room's recent ones,
     as a turn there is given them."""
-    cid = (state.get(_IDS) or {}).get(channel)
+    cid, people = (state.get(_IDS) or {}).get(channel) or (None, None)
     why = _closed(channel) if _READY else ["the gateway is not answering"]
-    if not why and not cid:
+    if not why and (not cid or people != _people(channel)):
         why = ["it can be read only after a message to me, or from me, there"]
     if why:
         retval = (None, "; ".join(why))

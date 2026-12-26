@@ -65,10 +65,12 @@ and says. A Claude Code session has its own rules.
 - **It can tell you which build it is**, and announces its own upgrades in the
   channel.
 
-**What it costs you:** a macOS machine that stays up, a Slack app of your own, a
-clone of [voitta-yolt](https://github.com/voitta-ai/voitta-yolt), and at least
-one model API key. While it is 0.x, an upgrade can need a change in your config or
-your Slack app; the release notes say which.
+**What it costs you:** a macOS machine, a Slack app of your own, a clone of
+[voitta-yolt](https://github.com/voitta-ai/voitta-yolt), and at least one model
+API key. Use a machine that is always on: a laptop works, but the agent is
+[offline while the laptop sleeps](#an-always-on-machine-or-a-laptop-676). While
+it is 0.x, an upgrade can need a change in your config or your Slack app; the
+release notes say which.
 
 > Delivery style throughout, including the section order: punch line first,
 > backstory after --
@@ -1152,9 +1154,9 @@ a policy is `set_policy`, trusted users only.
 
 ### Running as a service (launchd, macOS)
 
-For anything but a quick foreground test, run it under launchd so it stays up
-across restarts/sleep, independent of any shell. First time, make your own
-(gitignored) plist from the sample and set the paths:
+For anything but a quick foreground test, run it under launchd, which starts it
+at login and again whenever it exits, independent of any shell. First time, make
+your own (gitignored) plist from the sample and set the paths:
 
     cp deploy/ai.shmobster.plist.sample deploy/ai.shmobster.plist
     # edit deploy/ai.shmobster.plist: replace /Users/CHANGE_ME/path/to/shmobster
@@ -1167,6 +1169,47 @@ Then:
     deploy/service.sh status        # pid / state
     deploy/service.sh logs          # tail logs/shmobster.err.log
     deploy/service.sh uninstall     # stop + remove
+
+#### An always-on machine, or a laptop (#676)
+
+Run it on a machine that is always on. A laptop works, but the agent is offline
+while the laptop sleeps, and a message sent meanwhile waits until it wakes.
+
+Once the agent is back, it reads what it was sent in Slack while it was away:
+after a sleep, a network outage or a restart. What it does then goes by the age
+of the message.
+
+| Sent | The agent |
+|---|---|
+| up to 1 hour ago | answers it as usual |
+| 1 to 24 hours ago | does not act on it; it says in the thread that it was offline, and asks whether the message is still wanted |
+| over 24 hours ago | writes a line to its log, and nothing in Slack |
+
+- **By the same rules as always.** It takes mentions, in a channel or in a
+  thread, and DMs, and an `@here` or `@channel` where the app receives those. It
+  does so in private conversations only, under the policy and the
+  `trusted_users` of now.
+- **Once.** A message whose turn had started is not run again, even if the agent
+  was stopped in the middle of it. If Slack delivers a message late as well, it
+  is still answered once.
+- **It approves nothing.** An `approve <id>` typed while the agent was offline
+  decides nothing: whoever wrote it could not see what has happened since. The
+  card stays open for an answer given now.
+- **It takes a minute or two.** The agent starts to read once its connection has
+  lasted a minute, which is longer than the short wakes macOS makes by itself.
+- **A turn that is running waits.** When the network goes away while the agent
+  works on an answer, it asks the model again once the network is back, for up to
+  an hour from the start of the turn. An answer that is already finished is
+  posted however late that is. The process keeps running
+  ([Liveness watchdog](#liveness-watchdog-66)), so its open cards still work.
+
+Some messages it cannot find:
+
+- a mention in a thread older than the last 200 messages of its channel, if the
+  agent had no part in that thread in the last week;
+- the first DM somebody sends it, counted from the install of this version;
+- what is beyond 2,000 messages or 50 active threads in one channel. The log
+  says so, and since when.
 
 #### Upgrading
 
@@ -1229,10 +1272,18 @@ The floor of 90s exists because the SDK heals ordinary stalls by itself: it
 tears a session down at `ping_interval * 4` (40s) and needs another cycle to
 re-establish. A shorter timeout turns that self-healing into a restart loop.
 
-Two costs, both accepted. A genuine network outage restarts the agent every
-timeout until the network returns (`ThrottleInterval=10` bounds the churn), and
-each restart ends the approval cards that were open. The agent asks for those
-again itself ([Open cards after a restart](#open-cards-after-a-restart-589)).
+**Time without a network does not count (#676).** A new process reaches Slack no
+better than the old one, so once the connection has looked broken for 20s, the
+watchdog asks Slack's `api.test`, and the clocks stand still for as long as
+nothing answers as Slack does. A sign-in page that answers in its place counts as
+no network. So a laptop that wakes away from its Wi-Fi keeps its process, its
+running turns and its open cards. When Slack answers again, the connection has the
+whole timeout to come back. A socket that is wedged while Slack answers still
+ends in an exit.
+
+One cost, accepted: a restart ends the approval cards that were open. The agent
+asks for those again itself
+([Open cards after a restart](#open-cards-after-a-restart-589)).
 
 ### Running multiple instances
 
@@ -2598,6 +2649,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `codex_llm.py` | the codex-subscription rung, as an in-process `litellm.CustomLLM` |
 | `tools.py` | the model-callable tools: `run_shell`, and `describe_capabilities` (#9) |
 | `slack_tools.py` | Slack-read tools (#28): another thread, channel history, a permalink |
+| `slack_catchup.py`, `network.py` | what was sent while the agent was offline, and whether the network is down (#676) |
 | `admin_tools.py` | the privileged tools: `set_policy`, `approve_command`, `reload_skills` |
 | `yolt_gate.py` | the mutating / read-only verdict, from voitta-yolt's classifier |
 | `grant.py`, `gitstate.py` | the exception to carding (#117): in-tree writes, your own commits |
@@ -2622,9 +2674,9 @@ One job per file. Start at the file that owns the thing you are changing.
 - **A new ingest** -- email (#25), a CLI, anything. `handler.handle()` is
   already ingest-agnostic and `slack_app.py` is the only file that knows what
   Slack is. The cross-cutting pieces a new mode still owes -- upgrade
-  announcements, the new-release message, cards re-issued after a restart, skill
-  proposals, identity, the build string -- are listed in
-  [CLAUDE.md](CLAUDE.md).
+  announcements, the new-release message, messages sent while it was offline,
+  cards re-issued after a restart, skill proposals, identity, the build string --
+  are listed in [CLAUDE.md](CLAUDE.md).
 - **A new tool for the model** -- `tools.py`, after reading `admin_tools.py` if
   it is privileged. A tool that shells out inherits every gate for free; a tool
   that does not has to say in its docstring why it is safe without them.

@@ -78,12 +78,12 @@ Every bot scope the loop actually uses, all granted by
 | `app_mentions:read` | receive the `app_mention` events the agent answers |
 | `chat:write` | post replies, rewrite approval-button messages, and write to a person's DM (#584; the app's Messages tab must be on, and `im:write` is not needed) |
 | `channels:history` | read thread / channel context in public channels |
-| `groups:history` | the same, in private channels |
-| `im:history`, `mpim:history` | the same, in DMs and group DMs |
+| `groups:history` | the same, in private channels, and what was sent there while the agent was offline ([#676](../README.md#an-always-on-machine-or-a-laptop-676)) |
+| `im:history`, `mpim:history` | both, in DMs and group DMs |
 | `message.im` event | receive direct messages, which are answered without a mention (#23); **not** in the manifest, see [Direct messages are off](#direct-messages-are-off-with-this-manifest) |
 | `reactions:write` | the `:eyes:` "on it" ack, and the end-of-turn mark that replaces it (#475) |
 | `files:read` | download image and text attachments on a mention (#68) |
-| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes; and read whether a channel is private before serving it (`conversations.info`, #524) |
+| `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes, and what the agent reads after it was offline (#676); and read whether a channel is private before serving it (`conversations.info`, #524) |
 | `mpim:read` | the same privacy read for a group DM; without it a group DM is refused |
 
 ### Direct messages are off with this manifest
@@ -149,7 +149,7 @@ so no config change and no restart is needed beyond the next boot, and the bot
 stays in its channels. To check what a token holds, read the `x-oauth-scopes`
 header of an `auth.test` call (never print the token). Until it has them the
 agent logs `announce: cannot list the channels this bot is in` at startup and
-announces to `slack.channels` instead.
+announces to `slack.channels` instead, and reads only those after it was offline.
 
 When debugging membership without those scopes, call `conversations.history`
 and read the error -- `channel_not_found` there means **not a member**, not a

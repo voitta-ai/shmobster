@@ -582,7 +582,8 @@ if (isinstance(APPROVAL_REISSUE_MAX_AGE_SEC, bool) or not isinstance(APPROVAL_RE
 # down at ping_interval * 4 (40s under slack_bolt's ping_interval of 10) and
 # then needs another cycle to re-establish and pong, and the watchdog wants a
 # session to survive 60s before calling it stable. Anything below that turns
-# hiccups the SDK heals by itself into a restart loop.
+# hiccups the SDK heals by itself into a restart loop. Time without a network
+# does not count towards it (#676).
 WATCHDOG_TIMEOUT_SEC = _cfg.get("watchdog_timeout_sec", 120)
 if isinstance(WATCHDOG_TIMEOUT_SEC, bool) or not isinstance(WATCHDOG_TIMEOUT_SEC, int) or WATCHDOG_TIMEOUT_SEC < 0:
     raise SystemExit(

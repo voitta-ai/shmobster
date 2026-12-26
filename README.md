@@ -3,9 +3,34 @@
 [![checks](https://github.com/voitta-ai/shmobster/actions/workflows/checks.yml/badge.svg?branch=master)](https://github.com/voitta-ai/shmobster/actions/workflows/checks.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/voitta-ai/shmobster/python-coverage-comment-action-data/endpoint.json)](https://github.com/voitta-ai/shmobster/tree/python-coverage-comment-action-data)
 
-A chat agent you host yourself: one process per machine, answering in the
-conversations it is admitted to, running commands in a tree you scope per
-channel.
+**A supervisor and front end for your coding agents, in a private Slack
+channel.** shmobster runs on the machine where your Claude Code sessions run.
+From the channel you see how each session is doing, hand one its next task, and
+decide on the plan it sends back. One topic is one thread, and a session's reply
+lands in the thread that asked.
+
+- **See them.** A trusted user asks which sessions are running and gets each live
+  one: the context it is using, how often it has compacted, how long it has been
+  up, when it was last active.
+- **Hand one a task.** A trusted user grants a session to a channel by name.
+  From then on anyone in the channel can have the agent message it. Each message
+  tells the session who asked and whether that person is trusted.
+- **Decide on its plan.** A plan that needs a yes becomes a card that quotes the
+  session word for word. A trusted user presses Approve, Change or Reject, and
+  the decision and their note go straight to the session.
+- **Do not feed a full one.** A message to a session with too much context is
+  held, and the thread gets the choice: you start a fresh session from a handoff,
+  or it goes out anyway.
+- **Check its work.** The agent has a shell of its own in a tree you scope, so it
+  can hold what a session claims against the git history and the pull requests.
+
+It does not gate what a session runs: a session keeps its own permissions, which
+are yours. So a channel gets this only when the operator turns it on for that
+channel ([`claude_sessions`](#per-channel-policy), Slack only).
+
+**With no session at all it is a chat agent you host yourself:** one process per
+machine, answering in the conversations it is admitted to, running commands in a
+tree you scope per channel.
 
 Transports are meant to sit behind
 [voitta-gateway](https://github.com/voitta-ai/voitta-gateway), one process
@@ -36,8 +61,7 @@ code name voitta-cschizo.
 
 **What it costs you:** a macOS machine that stays up, a Slack app of your own, a
 clone of [voitta-yolt](https://github.com/voitta-ai/voitta-yolt), and at least
-one model API key. It is **v0.7.0** -- 0.x because someone else's config does not
-yet survive an upgrade.
+one model API key.
 
 > Delivery style throughout, including the section order: punch line first,
 > backstory after --
@@ -48,7 +72,7 @@ yet survive an upgrade.
 The same answer, for a reader that parses rather than skims:
 
 ```yaml
-version:     "0.7.0"          # anchor: shmobster/__init__.py; build() reports <version>+<sha>
+version:     shmobster/__init__.py   # the anchor; build() reports <version>+<sha>
 platform:    macOS            # sandbox-exec is required, and fail-closed
 python:      "3.12+"          # CI pins 3.12
 entrypoint:  .venv/bin/python -m shmobster.slack_app

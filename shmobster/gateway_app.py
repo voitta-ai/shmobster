@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, rooms, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -63,6 +63,7 @@ _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old 
 _READY = False
 _THREAD = "main"            # a conversation without threads, or a message outside one
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
+_IDS = "gateway_conversations"   # channel -> conversation id, persisted for rooms (#636)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
 _GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
@@ -464,7 +465,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         if key:
             body["idempotency_key"] = f"{key}:{i}"
         try:
-            _call("POST", "/v1/messages", body)
+            sent = _call("POST", "/v1/messages", body)
         except urllib.error.HTTPError as exc:
             logging.warning("gateway: send to %s refused: %s %s", channel, exc.code, _error_code(exc))
             if exc.code < 500 and exc.code != 429:
@@ -473,6 +474,8 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
+        else:
+            _learn(channel, (sent or {}).get("conversation_id"))
     return retval
 
 
@@ -1514,6 +1517,7 @@ def _guard(fn, data, *args):
     # Every lane, not only turns: an approval can be the first message after a
     # restart (#589), and the turn it resumes reads the history by this.
     _CONVERSATIONS[channel] = data.get("conversation_id")
+    _learn(channel, data.get("conversation_id"))
     if _group(channel) is not None and not _tool(data):   # a tool post is never a member
         sender_id = (data.get("sender") or {}).get("id")
         sender = _member(channel, sender_id)
@@ -1738,10 +1742,10 @@ def _when(m):
     return retval
 
 
-def _speaker(m, channel, medium):
+def _speaker(m, channel, medium, files=True):
     """(label, text) for one history row, labelled by who wrote it."""
     sender = m.get("sender") or {}
-    text = _text(m, channel)
+    text = _text(m, channel, files=files)
     if m.get("message_id") in _TOOL_POSTS:
         who = _tool_label(_TOOL_POSTS[m["message_id"]])
     elif sender.get("kind") == "self":
@@ -1893,6 +1897,48 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES
     return retval
+
+
+def _learn(channel, conversation_id):
+    """Keep a listed conversation's gateway id across restarts, for its room
+    (#636): another conversation's turn reads its history by it. The gateway
+    gives the id only with a message, in or out. An id has one label, so one
+    that comes back under another is forgotten under the first."""
+    if not conversation_id or _group(channel) is None or (state.get(_IDS) or {}).get(channel) == conversation_id:
+        return
+    state.update(_IDS, lambda ids: {**{c: i for c, i in (ids or {}).items() if i != conversation_id},
+                                    channel: conversation_id})
+
+
+def _room_rows(channel, asker):
+    """A listed conversation as another one's turn sees it (#636): rows for
+    rooms.set_reader. What is recorded, and nothing more: on Signal the messages
+    addressed to an agent and the agents' own, on Matrix the room's recent ones,
+    as a turn there is given them."""
+    cid = (state.get(_IDS) or {}).get(channel)
+    why = _closed(channel) if _READY else ["the gateway is not answering"]
+    if not why and not cid:
+        why = ["it can be read only after a message to me, or from me, there"]
+    if why:
+        retval = (None, "; ".join(why))
+        return retval
+    medium = _medium(channel)
+    # Signal's come from the gateway's own database, so all of them: the copies
+    # skipped below would otherwise fill the page. Matrix's are fetched and decrypted.
+    limit = _HISTORY if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
+    rows = []
+    for m in _messages(_call("GET", f"/v1/conversations/{cid}/history?limit={limit}", timeout=10), True):
+        who, text = _speaker(m, channel, medium, files=False)
+        if _mine(m, medium) and _MIRRORED in text:    # a copy: the original is where it was said
+            continue
+        rows.append((_when(m), who.removesuffix(" (trusted)") + (", in a thread" if m.get("thread") else ""), text,
+                     [p.get("filename") or p.get("content_type") or "a file" for p in _files(m)]))
+    retval = (rows, None)
+    return retval
+
+
+for _m in _CHECKED_MEDIA:
+    rooms.set_reader(_m, _room_rows)
 
 
 def _unaddressed(text):

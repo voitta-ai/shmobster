@@ -27,7 +27,8 @@ Back to the [README](../README.md).
 - **Policy.** A room is the channel `matrix:<label>`, where `<label>` is its name under the
   gateway's `conversations`, not the room's name in Element. Give it a policy under that key,
   or `link` it to a Slack channel, as on Signal. A direct chat is `matrix:id:<id>` and falls
-  back to `default_policy`.
+  back to `default_policy`. `room` makes it one room with a Slack channel or a Signal group
+  ([One room across Slack, Signal and Matrix](../README.md#one-room-across-slack-signal-and-matrix-636)).
 - **Trust.** `trusted_users` lists a Matrix user as `matrix:<their Matrix id>`, e.g.
   `matrix:@someone:example.org`.
 - **Account name.** `gateway.account_name` may be one string for every medium, or one per
@@ -87,7 +88,9 @@ operator can serve a specific open room anyway by listing `matrix:<label>` in
 - **What it reads.** Its history is the room's recent messages, or the thread's, read from
   the server: everyone's, words included, as in a Slack thread, not only those addressed to it
   as on Signal. So there are no `[not shown to me]` lines, and `unaddressed_context` adds
-  nothing here.
+  nothing here. With a `room` (#636), a turn in another member gets the same recent messages,
+  so there too words that were addressed to no agent; they are read again for each turn and
+  not stored.
 - **Other agents** on their own Matrix accounts are `persons` entries with `agent: true`, and
   the same three-answer limit between agents applies.
 

@@ -53,6 +53,9 @@ Upgrade the gateway first, then shmobster.
 "signal:team": {"link": "C0123456789", "mirror": false}
 ```
 
+  So does `room`, which makes the group one room with a Slack channel or a Matrix room
+  ([One room across Slack, Signal and Matrix](../README.md#one-room-across-slack-signal-and-matrix-636)).
+
   A policy for a label the gateway does not route to this agent is a warning
   at boot (when the gateway answers then). The old `gateway.conversations`
   stops the boot when `url` is set: move its entries here. `token` is this
@@ -83,8 +86,8 @@ Upgrade the gateway first, then shmobster.
   allows edits for 24 hours).
 - **Policy.** A conversation's own entry applies; one with a `link` shares that
   Slack channel's policy (any other keys in it are ignored, with a boot
-  warning). A conversation with no entry, or an entry holding only `mirror`,
-  falls back to `default_policy`, a DM included.
+  warning; `mirror` and `room` count). A conversation with no entry, or an entry
+  holding only `mirror` or `room`, falls back to `default_policy`, a DM included.
 - **One account, several agents.** Signal shows every agent on the account under its one
   profile name (`account_name`, optional). The agent is told so, sees an @mention of the
   account as `@<its label>`, and its replies are signed with its label by the gateway, so a
@@ -163,6 +166,10 @@ Upgrade the gateway first, then shmobster.
   final answer of each turn are copied to the linked side, in both
   directions. Cards stay where they were posted, so each request is answered
   in the one place it can be resolved.
+- **One room with other conversations (#636).** With a `room`, a turn in another member
+  gets this group's newest recorded messages: those addressed to an agent on this account,
+  and the agents' own. A message addressed to no agent is not recorded, so it is never
+  shared; nor are the lines that `unaddressed_context` holds in memory.
 - **Restarts.** The poll position is kept in the state file, so messages that
   arrive during a restart are answered once it is back. An approval card that was
   still open is posted again under a new id, or a line says why it is not

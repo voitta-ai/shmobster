@@ -18,8 +18,8 @@ from . import config, gitcfg, spine
 def resolve(channel, user_id=None):
     # A gateway conversation linked to a Slack channel shares that channel's
     # policy (#336): one capability envelope, set in one place.
-    # `link` and `mirror` are routing, not envelope. A `link` is followed first,
-    # to the linked channel's policy; an entry left with nothing else (mirror
+    # `link`, `mirror` and `room` are routing, not envelope. A `link` is followed
+    # first, to the linked channel's policy; an entry left with nothing else (mirror
     # only) has no policy of its own and falls back to default_policy, as an
     # absent one does. Read truthily, `{"mirror": false}` would be an empty
     # envelope -- no github_repos bound at all -- which is wider than the default.
@@ -92,7 +92,7 @@ def for_user(policy, user_id):
     return retval
 
 
-ROUTING_KEYS = ("link", "mirror")
+ROUTING_KEYS = ("link", "mirror", "room")
 
 
 def linked(channel):
@@ -101,6 +101,16 @@ def linked(channel):
     so a Slack channel never links."""
     channel = str(channel or "")
     retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("link") if ":" in channel else None
+    return retval
+
+
+def room(channel):
+    """The name of the room this conversation is a member of (#636), or None.
+
+    From its own entry only: through a `link`, or from default_policy, a
+    conversation would show its messages elsewhere without being named for it."""
+    name = (config.CHANNEL_POLICIES.get(channel) or {}).get("room")
+    retval = (name.strip() or None) if isinstance(name, str) else None
     return retval
 
 

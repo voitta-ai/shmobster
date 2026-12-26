@@ -35,15 +35,13 @@ from . import config
 _MARK = "[REDACTED:shmobster-config]"
 _MIN_VALUE_LEN = 8
 
-# One backslash of JSON text, however many times that text was put into other
-# JSON: each time it becomes two, or \u005c.
-_BACKSLASH = r"\\(?:\\|u005[cC])*"
-# The same at the start of a value, and only from the first of its run: tried
-# from every backslash of a long run, the search would take quadratic time.
-_FIRST_BACKSLASH = r"\\(?<!\\\\)(?<!\\u005[cC]\\)(?:\\|u005[cC])*"
+# A run of backslashes in JSON text, however many times that text was put into
+# other JSON: each time, one becomes two, or \u005c. A run is read only from its
+# first backslash: from each one in it, the search would take quadratic time.
+_BACKSLASHES = r"\\(?<!\\\\)(?<!\\u005[cC]\\)(?:\\|u005[cC])*"
 _SHORT_ESCAPES = {"\b": "|b", "\f": "|f", "\n": "|n", "\r": "|r", "\t": "|t"}
 
-# How far past its limit clip() reads. The last half of that is never shown.
+# How far past its limit clip() reads.
 _CLIP_MARGIN = 65536
 
 _REDACTOR = None
@@ -114,16 +112,15 @@ def _spellings(value):
     Go, and any character may be a \\uXXXX. Where that text is itself a string in
     other JSON, its backslashes are escaped again, so a run counts as one."""
     parts = []
-    for slashes, char in re.findall(r"(\\*)([^\\]?)", value):
-        run = _BACKSLASH if parts else _FIRST_BACKSLASH
+    for slashes, char in re.findall(rf"((?:{_BACKSLASHES})?)([^\\]?)", value):
         if char:
             plain = re.escape(char)
             units = re.findall("....", char.encode("utf-16-be", "surrogatepass").hex())
-            coded = _BACKSLASH.join(f"u(?i:{unit})" for unit in units)
-            escaped = f"{run}(?:{plain}|{coded}{_SHORT_ESCAPES.get(char, '')})"
+            coded = _BACKSLASHES.join(f"u(?i:{unit})" for unit in units)
+            escaped = f"{_BACKSLASHES}(?:{plain}|{coded}{_SHORT_ESCAPES.get(char, '')})"
             parts.append(escaped if slashes else f"(?:{plain}|{escaped})")
         elif slashes:
-            parts.append(run)
+            parts.append(_BACKSLASHES)
     retval = "".join(parts)
     return retval
 
@@ -137,8 +134,10 @@ def _known(values):
 
 def in_bytes(blob):
     """Whether a file's bytes hold one of the known values, however spelled."""
-    source = _known(tuple(known_values())).pattern
-    retval = re.search(source.encode("utf-8", "surrogateescape"), blob) is not None
+    values = known_values()
+    pattern = _known(tuple(values)).pattern.encode("utf-8", "surrogateescape")
+    retval = (any(v.encode("utf-8", "surrogateescape") in blob for v in values)
+              or re.search(pattern, blob) is not None)
     return retval
 
 
@@ -152,10 +151,9 @@ def scrub(text):
     values = known_values()
     if "\\" in out:      # a value that JSON spells differently has one
         out = _known(tuple(values)).sub(_MARK, out)
-    else:
-        for value in values:
-            if value in out:
-                out = out.replace(value, _MARK)
+    for value in values:
+        if value in out:
+            out = out.replace(value, _MARK)
     retval = _load().redact(out)
     return retval
 
@@ -164,12 +162,13 @@ def clip(text, limit):
     """(the first `limit` characters of `text`, scrubbed, whether any were left
     out). Scrubbed before the cut: half a credential matches nothing, so a cut
     through one would let that half out. Only the start of a long text is read,
-    and that is a cut too, so the end of what was read is never shown."""
+    which is such a cut too: the end of what was read is dropped, back to the
+    last mask in it or for half the margin."""
     head = text[:limit + _CLIP_MARGIN]
     out = scrub(head)
     cut = len(head) < len(text)
     if cut:
-        out = out[:max(0, len(out) - _CLIP_MARGIN // 2)]
+        out = out[:max(out.rfind("[REDACTED:"), len(out) - _CLIP_MARGIN // 2)]
     retval = out[:limit], cut or len(out) > limit
     return retval
 

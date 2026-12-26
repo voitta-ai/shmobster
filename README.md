@@ -9,16 +9,16 @@ From the channel you see how each session is doing, hand one its next task, and
 decide on the plan it sends back. One topic is one thread, and a session's reply
 lands in the thread that asked.
 
-- **See them.** A trusted user asks which sessions are running and gets each live
-  one: the context it is using, how often it has compacted, how long it has been
-  up, when it was last active.
+- **See them.** A trusted user asks which sessions are running, and gets each one
+  the agent can reach: the context it is using, how often it has compacted, how
+  long it has been up, when it was last active.
 - **Hand one a task.** A trusted user grants a session to a channel by name.
   From then on anyone in the channel can have the agent message it. Each message
   tells the session who asked and whether that person is trusted.
 - **Decide on its plan.** A plan that needs a yes becomes a card that quotes the
   session word for word. A trusted user presses Approve, Change or Reject, and
   the decision and their note go straight to the session.
-- **Do not feed a full one.** A message to a session with too much context is
+- **Spare an overloaded one.** A message to a session with too much context is
   held, and the thread gets the choice: you start a fresh session from a handoff,
   or it goes out anyway.
 - **Check its work.** The agent has a shell of its own in a tree you scope, so it

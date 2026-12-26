@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity, redact, slack_privacy
+from . import config, identity, redact, rooms, slack_privacy
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -124,6 +124,64 @@ def _read_permalink(client, url):
     ts = digits[:-6] + "." + digits[-6:]
     r = client.conversations_replies(channel=channel_id, ts=ts, limit=50)
     return _fmt(r.get("messages", []))
+
+
+_PAGE = 200               # messages per request, the most that Slack advises
+_ROOM_THREADS = 5
+_ROOM_PAGES = 5           # per thread
+_USER = re.compile(r"<@(\w+)(?:\|[^>]*)?>")
+
+
+def _mirrored(m):
+    """Whether this message is a copy that `mirror` put in the channel (#336)."""
+    retval = m.get("user") == config.BOT_USER_ID and identity.MIRRORED in (m.get("text") or "")
+    return retval
+
+
+def _name_elsewhere(uid):
+    """A Slack member for a reader on another medium, where the member id says
+    nothing and is nobody's business (gateway_app.for_signal)."""
+    retval = config.AGENT_LABEL if uid == config.BOT_USER_ID else identity.handle(f"slack:{uid}")
+    return retval
+
+
+def room_rows(client, channel, asker):
+    """A Slack channel as another conversation's turn sees it (#636): rows for
+    rooms.set_reader. The newest messages, replies in threads included: this
+    agent answers in threads, and conversations.history leaves replies out.
+
+    shortcut: misses a thread whose first message is not among the channel's
+    last 200, a sixth thread active at once, and what follows a thread's first
+    1000 new replies; page further when a room needs those."""
+    why = slack_privacy.closed(client, channel)
+    if why is not None:
+        retval = (None, "; ".join(why))
+        return retval
+    top = client.conversations_history(channel=channel, limit=_PAGE)["messages"]
+    found = {m["ts"]: m for m in top}
+    latest = {m["ts"]: m["latest_reply"] for m in top if m.get("latest_reply")}
+    # As many messages as are shown are known to be this new, so no older one can be.
+    times = sorted({m["ts"] for m in top if not _mirrored(m)} | set(latest.values()), reverse=True)
+    oldest = times[rooms.MESSAGES - 1] if len(times) >= rooms.MESSAGES else "0"
+    active = sorted((t for t in latest if latest[t] >= oldest), key=latest.get, reverse=True)
+    for parent in active[:_ROOM_THREADS]:
+        pages = client.conversations_replies(channel=channel, ts=parent, oldest=oldest, inclusive=True, limit=_PAGE)
+        for _, page in zip(range(_ROOM_PAGES), pages):
+            found.update((m["ts"], m) for m in page["messages"])
+    rows = []
+    for ts, m in sorted(found.items()):
+        if _mirrored(m):              # a copy: the original is where it was said
+            continue
+        who, text = identity.speaker(m), m.get("text") or ""
+        if ":" in asker:
+            uid = str(m.get("user") or m.get("bot_id"))
+            who = who.replace(f"user {uid}", uid).replace(uid, _name_elsewhere(uid))
+            text = _USER.sub(lambda u: "@" + _name_elsewhere(u.group(1)), text)
+        if m.get("thread_ts", ts) != ts:
+            who += f", in the thread started {rooms.stamp(float(m['thread_ts']))}"
+        rows.append((float(ts), who, text, [f.get("name") or "a file" for f in m.get("files") or []]))
+    retval = (rows, None)
+    return retval
 
 
 def react(client, channel, ts, add=None, remove=None):

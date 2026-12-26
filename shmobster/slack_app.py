@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, rooms, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1368,6 +1368,8 @@ def main():
     # before either ingest can take a message: a typed answer must find the
     # queue as it is going to be. Each ingest posts its own once it is up.
     reissue.take_over()
+    rooms.set_reader("slack", lambda channel, asker: slack_tools.room_rows(app.client, channel, asker))
+    rooms.report()
     gateway_app.start(slack_post=_mirror_post)
     # After the gateway's version check, so a gateway user can be told too.
     releases.start(lambda who, text: _dm(app.client, who, text))

@@ -766,6 +766,11 @@ machine's channel layout is versioned separately from the token/key config:
     the argument. This is #149's shape rather than a card's: whether a channel
     may reach outside itself at all is an operator's decision made once, not a
     question asked per message.
+  - `room` -- a name. Conversations whose entries name the same room are one
+    room for the agent (#636): a turn in one of them also gets what was said
+    recently in the others. It moves content between them, so read
+    [One room across Slack, Signal and Matrix](#one-room-across-slack-signal-and-matrix-636)
+    first. Policy file only; `set_policy` cannot write it.
   - `env_passthrough` -- names of *host* variables a channel's commands may
     inherit from shmobster's own environment, for the rare tool that needs one
     (`["SSH_AUTH_SOCK"]`, a corporate `HTTPS_PROXY`). Values are not written
@@ -1254,6 +1259,56 @@ Signal (#336) and Matrix (#566) reach the agent through
 and hands over only the messages addressed to this agent. Setup and behaviour are in
 [docs/signal.md](docs/signal.md) and [docs/matrix.md](docs/matrix.md).
 
+#### One room across Slack, Signal and Matrix (#636)
+
+A team may talk in a Slack channel, a Signal group and a Matrix room at once. By
+default the agent sees each one alone, so a question in one about something said in
+another gets "I cannot see that". Give each conversation the same `room` in the policy
+file and restart, and they are one room for the agent:
+
+```json
+"channel_policies": {
+  "C0123456789": {"cwd": "~/g/project", "room": "studio"},
+  "signal:team": {"link": "C0123456789", "room": "studio"},
+  "matrix:team": {"cwd": "~/g/project", "room": "studio"}
+}
+```
+
+**Content moves between the members, and the members may have different people in
+them.** What is said in one can be told in any other. Nothing in a conversation shows
+that it is in a room, and a settings notice does not say it, so tell the people in each
+one: the `notice` key posts your own words there.
+
+A turn in a member then also gets the newest messages of each other member, with the
+place, the time and the speaker. For each member that is at most 25 messages, 1500
+characters of any one, and about 12000 characters together. The answer goes only to the
+conversation that the question came from. What a member gives is what its medium already
+records:
+
+- **Slack** -- the channel's newest messages, replies in its threads included.
+- **Signal** -- the messages addressed to an agent on the gateway's account, and those
+  agents' own. The gateway stores the words of no other message, so none are shared.
+- **Matrix** -- the room's newest messages, everyone's, as a turn in that room gets
+  them. They are read from the server for each turn and not stored here.
+
+Copies that `mirror` made are left out: the original is there, from where it was said.
+Files are named, not shown.
+
+- **Every member must be private**, by the check that a turn there has to pass
+  ([Trust model](#trust-model)), made on each read. A member that is open, or that
+  cannot be checked or read, gives nothing, and the agent is told that it was left out
+  and why. A member in `allow_open_channels` neither gives nor gets, and nor does a DM.
+- **Only the operator sets it, in the policy file.** It counts in a conversation's own
+  entry only: not through a `link`, and not from `default_policy`. The log names the
+  members of each room at boot.
+- **Each member keeps its own policy** (`cwd`, grants, credentials), unless it has a
+  `link`. An approval card is decided only where it was posted.
+- **A Signal group or a Matrix room can be read once a message to or from the agent
+  has gone through it** on this version; the upgrade announcement is one. Until then it
+  is left out.
+- **Every turn in a room costs more**: up to about 3000 tokens for each other member,
+  and the time to read them, which is cut off at 10 seconds.
+
 ## How it decides what to run
 
 A command has to clear all of these. The model's opinion is not one of them.
@@ -1441,6 +1496,13 @@ about it. Neither replaces a separate folder.
 
 The `trusted_users` gate protects **config changes and approvals**, not general
 use.
+
+**A room joins the audiences of its members (#636).** With
+[`room`](#one-room-across-slack-signal-and-matrix-636) set, what is said in one member
+is in the agent's prompt in the others. So everyone who can speak in one member can put
+words before the agent in all of them, and the policy that applies is the one of the
+member where it answers. Compare the widest policy in the room (`unattended` first) with
+the people in every member.
 
 Reporting something that gets past the gates: [SECURITY.md](SECURITY.md). It
 lists what counts (a mutating command classifying as read-only, a fetch off the
@@ -2602,6 +2664,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `yolt_gate.py` | the mutating / read-only verdict, from voitta-yolt's classifier |
 | `grant.py`, `gitstate.py` | the exception to carding (#117): in-tree writes, your own commits |
 | `policy.py` | the per-channel capability envelope |
+| `rooms.py` | one room across media (#636): what was said in the other members, for this turn's prompt |
 | `sandbox.py` | the seatbelt profile, built per channel from that envelope |
 | `gitcfg.py` | git over https for every channel, so nothing ever needs to read `~/.ssh` |
 | `approvals.py`, `reissue.py`, `slack_blocks.py` | parked commands, asking again after a restart (#589), and the Approve / Deny card |
@@ -2623,7 +2686,7 @@ One job per file. Start at the file that owns the thing you are changing.
   already ingest-agnostic and `slack_app.py` is the only file that knows what
   Slack is. The cross-cutting pieces a new mode still owes -- upgrade
   announcements, the new-release message, cards re-issued after a restart, skill
-  proposals, identity, the build string -- are listed in
+  proposals, how a room reads its conversations, identity, the build string -- are listed in
   [CLAUDE.md](CLAUDE.md).
 - **A new tool for the model** -- `tools.py`, after reading `admin_tools.py` if
   it is privileged. A tool that shells out inherits every gate for free; a tool

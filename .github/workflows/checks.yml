@@ -12,15 +12,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Advisories with no fixed release that this code does not reach. One entry
-  # per advisory; remove it as soon as a fixed version can be pinned.
-  #
-  # CVE-2026-137940 (pillow <= 13.0.0, no fix released as of 2026-12-24):
-  # ImageMath integer divide or modulo by -1 crashes the process. shmobster
-  # does not use ImageMath.
-  AUDIT_IGNORE: --ignore-vuln CVE-2026-137940
-
 jobs:
   check:
     if: github.event_name != 'schedule'
@@ -47,11 +38,11 @@ jobs:
       # this repo chose its version and nothing would have noticed it aging
       # (#152). This is what notices.
       #
-      # In this required job it runs only when the change touches the lock.
-      # An advisory published upstream against a version nobody changed is not
-      # a defect of the PR in front of it, and gating on it held every open PR
-      # until a separate deps PR merged. The `audit` job below still reports
-      # it on every push, every PR and every day.
+      # In this job it runs only when the change touches the lock. An advisory
+      # published upstream against a version nobody changed is not a defect of
+      # the PR in front of it, and gating on it held every open PR until a
+      # separate deps PR merged. The `audit` job below runs it every time, and
+      # is a required check too from 1.0 on (#586).
       - name: pip-audit (when the lock changes)
         if: github.event_name == 'pull_request'
         run: |
@@ -60,10 +51,7 @@ jobs:
             exit 0
           fi
           pip install pip-audit
-          # --strict so a package pip-audit cannot resolve fails the build
-          # instead of being skipped. Without it the gate is quietly narrower
-          # than it looks: the audit passes having audited less than everything.
-          pip-audit --strict $AUDIT_IGNORE
+          python scripts/audit.py
 
       # The repo's whole test surface. Offline by design: no Slack, no network,
       # no real keys -- it stubs the env refs the example config makes.
@@ -89,23 +77,24 @@ jobs:
           bash scripts/check-sensitive-terms.sh \
             shmobster/ examples/ deploy/ docs/ workspace/ README.md selfcheck.py
 
-  # Advisory report, not a merge gate (see the pip-audit step above). A
-  # failure here means a pinned dependency needs a bump PR.
+  # Runs on every PR, on master and daily. It becomes a required check when 1.0
+  # is cut (#586). A failure means a pinned dependency needs a bump PR or, when
+  # there is no fixed release, an entry in .github/audit-accept.toml.
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      # No pip cache: its key is the lock, which `check` and `coverage` share,
+      # and this job would save one with only pip-audit in it.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip
 
       - name: pip-audit
         run: |
-          pip install --require-hashes -r requirements.txt
           pip install pip-audit
-          pip-audit --strict $AUDIT_IGNORE
+          python scripts/audit.py
 
   # Coverage of the selfcheck run, reported and not gated. On a PR the action
   # comments the coverage of the lines the PR touches; on master it pushes the

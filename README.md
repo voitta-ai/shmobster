@@ -388,8 +388,8 @@ One JSON config, no `.env`. Copy the example and fill it in:
   suggested. The floor that matters is `aiohttp>=3.14.3`: it arrives through
   litellm and slack-sdk, so nothing here chose its version, and the 3.14 line
   is where a batch of request-smuggling and redirect credential-leak fixes
-  landed. CI runs `pip-audit` on every push, which is what would notice the
-  next one.
+  landed. CI runs `pip-audit` on every PR and once a day, which is what would
+  notice the next one ([Dependency audit](#dependency-audit-586)).
 
   **Supported range: >= 2.0.1.**
 
@@ -2600,6 +2600,28 @@ a gate that could not do its job said the same word as one that did. Measured
 2026-09-16: every pre-commit run in this repo had passed with the name half
 off, while a 34-term list sat one directory away under `skillz`. Set
 `SHMOBSTER_SENSITIVE_TERMS_REQUIRED=1` to make the absence fatal instead.
+
+#### Dependency audit (#586)
+
+`scripts/audit.py` runs `pip-audit` over `requirements.txt` and fails on every
+known advisory that is not accepted. CI runs it in the `audit` job on every PR,
+on master and once a day, and in `check` when a PR changes the lock.
+
+An advisory needs a version bump, in a deps PR of its own. When there is no
+fixed release and this code does not reach the bug, accept that one advisory in
+`.github/audit-accept.toml`:
+
+    [[accept]]
+    id = "CVE-2026-137940"
+    expires = 2027-03-25
+    reason = "Why it does not apply here, and what has no fix yet."
+
+All three keys are required, and the job log prints the reason. The entry counts
+through its date. After that the audit fails again, so somebody looks for a
+fixed release before writing a new date.
+
+From 1.0 on, `audit` is a required check: a PR with an advisory that is not
+accepted cannot merge. Until then only `check` is.
 
 #### The sensitive-term gate has a half CI cannot run (#204)
 

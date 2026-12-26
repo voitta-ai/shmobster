@@ -1,0 +1,12 @@
+# Advisories the dependency audit accepts. Read by scripts/audit.py; see
+# "Dependency audit" in the README.
+#
+# One [[accept]] block per advisory, for one that this code does not reach and
+# that has no fixed release yet. All three keys are required. An entry counts
+# through its `expires` date (UTC), and then the audit fails again. Remove it
+# once a fixed version is pinned.
+
+[[accept]]
+id = "CVE-2026-137940"
+expires = 2027-03-25
+reason = "Pillow up to 13.0.0, no fixed release as of 2026-12-25: an ImageMath integer divide or modulo by -1 crashes the process. shmobster does not use ImageMath."

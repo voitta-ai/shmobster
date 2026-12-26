@@ -155,6 +155,11 @@ TOOLS.append({
     },
 })
 NAMES = {t["function"]["name"] for t in TOOLS}
+# What a message sent while the agent was offline may still ask for (#676). The
+# rest are answers to a card.
+_LATE_OK = {"set_policy", "reload_skills"}
+LATE = ("REFUSED: this message was sent while you were offline, so it decides nothing: whoever wrote it could not "
+        "see what has happened since. Say so, and that they can answer the card now if they still want it.")
 
 
 def is_trusted(user_id, channel):
@@ -721,6 +726,8 @@ def dispatch(name, args, ctx):
             "change_plan": "answer a plan card",
         }.get(name, "approve a mutating command")
         return _refuse(ctx, what, operators=name not in _CHANNEL_TOOLS)
+    if ctx.get("late") and name not in _LATE_OK:
+        return LATE
     if name == "reload_skills":
         retval = _reload_skills()
         return retval

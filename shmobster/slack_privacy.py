@@ -61,6 +61,13 @@ def _read(client, channel):
     return reasons or None
 
 
+def exempt(channel):
+    """Whether `channel` is served without a read: a DM, or an open channel the
+    operator listed."""
+    retval = not channel or str(channel).startswith("D") or channel in config.ALLOW_OPEN_CHANNELS
+    return retval
+
+
 def closed(client, channel):
     """None when `channel` may be served, else the reasons it may not.
 
@@ -68,7 +75,7 @@ def closed(client, channel):
     about to admit a turn or post something, and a cached "private" let a
     channel opened a moment ago get either. One conversations.info per post is
     far inside its rate limit at a chat agent's volume."""
-    if not channel or str(channel).startswith("D") or channel in config.ALLOW_OPEN_CHANNELS:
+    if exempt(channel):
         return None
     retval = _read(client, channel)
     return retval

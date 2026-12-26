@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, policy_notice, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -23,6 +23,11 @@ _SYSTEM = None
 # bad request, a context overflow or a bad key fails the same way every time.
 _TRANSIENT = {"RateLimitError", "RouterRateLimitError", "Timeout", "APITimeoutError",
               "ServiceUnavailableError", "InternalServerError", "BadGatewayError", "APIConnectionError"}
+
+
+# How old a message may be and still be acted on as if it had just come (#676).
+# Past it, whoever wrote it may have moved on, so it is asked about instead.
+FRESH_SEC = 3600
 
 
 def failure_line(exc):
@@ -304,12 +309,16 @@ def fresh_thread_posted(channel, thread_ts, reply):
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False, thread_len=None):
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=False):
     """One turn: the reply to post, or None when there is nothing to post -- a
-    channel past its daily spending cap that was already told this hour (#496)."""
+    channel past its daily spending cap that was already told this hour (#496).
+
+    `late`: the message was sent while this agent was offline (#676). It is
+    answered, but it approves, denies and grants nothing, whoever wrote it: they
+    could not see what has happened since."""
     try:
         retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                         earlier_images, via_app, thread_len)
+                         earlier_images, via_app, thread_len, late)
     finally:
         spend.end()
     return retval
@@ -334,14 +343,33 @@ def end_answer_hold(hold):
         approvals.end_answer(*hold)
 
 
+def _complete(messages, until, tools=None):
+    """llm.complete, asked again when it failed because the network is down
+    (#676): a turn waits the outage out, until `until`, instead of ending in an
+    error it could not post either. No tool ran from the failed call, so asking
+    again repeats nothing."""
+    while True:
+        try:
+            retval = llm.complete(messages, tools=tools)
+            return retval
+        except spend.CapReached:
+            raise
+        except Exception:
+            if not network.came_back(until):
+                raise
+            # The outage left every vendor on its 60s cooldown.
+            llm._invalidate()
+
+
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False, thread_len=None):
+            earlier_images=None, via_app=False, thread_len=None, late=False):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
     # Identifies this turn to tools that must tell a later turn from this one
     # (#601: "send anyway" counts only in a turn after the warning).
     turn_token = object()
+    until = time.time() + FRESH_SEC
     # Resolved for the asker (#338): with `user_env`, the credentials a command
     # runs with are that person's, not the channel's.
     policy = policy_mod.resolve(channel, user_id)
@@ -571,7 +599,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     try:
         while steps < config.MAX_TOOL_STEPS:
             steps += 1
-            msg = llm.complete(messages, tools=tool_schemas)
+            msg = _complete(messages, until, tools=tool_schemas)
             calls = getattr(msg, "tool_calls", None)
             if not calls:
                 retval = _done(msg.content)
@@ -586,10 +614,11 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 name = call.function.name
                 if name in admin_tools.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
-                           "resumed_by": resumed_by,
+                           "resumed_by": resumed_by, "late": late,
                            # A plan card's note is read from the person's own
-                           # message (#603); a resumed turn's text is ours.
-                           "asker_text": "" if resumed_by else text}
+                           # message (#603); a resumed turn's text is ours, and
+                           # a late one decides nothing (#676).
+                           "asker_text": "" if resumed_by or late else text}
                     result = admin_tools.dispatch(name, args, ctx)
                     # An admin tool (set_policy) may have just changed this channel's
                     # policy; re-resolve so the rest of THIS turn's tool calls see the
@@ -601,7 +630,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
                         "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
                         "via_app": via_app, "policy": policy, "turn": turn_token,
-                        "asker_text": text})
+                        "late": late, "asker_text": "" if late else text})
                 elif name in peers.NAMES:
                     # The gate, not the prompt (#607): the tools are not offered
                     # here, and a call made anyway is refused by the key's name,
@@ -663,7 +692,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                                              "you could not view it, and do not guess.]"}] + _shown})
         # Hit the step cap -> one final tools-less call so the user gets a real
         # answer from what we gathered, instead of a dead-end "(stopped)" message.
-        final = llm.complete(messages)
+        final = _complete(messages, until)
         answer = final.content or "(reached the tool-step limit without a definitive answer)"
         retval = _done(answer, capped=True)
         return retval

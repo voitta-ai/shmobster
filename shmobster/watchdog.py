@@ -46,8 +46,14 @@ enthusiastically the whole time.
 
 Exiting is the fix because the supervisor is the thing that can actually recover
 us: KeepAlive restarts, ThrottleInterval 10 keeps that from becoming a hot loop.
-A real network outage therefore restarts us every timeout until the network
-returns -- noisy but harmless, and better than staying deaf.
+
+It is the wrong fix while the network itself is down (#676): a fresh process
+reaches Slack no better, and each exit ends the running turns and the open
+cards. A laptop that wakes away from its Wi-Fi is the everyday case: 13 exits
+on one came 121-124s after a wake. So once a clock has run for a while, the
+watchdog asks whether Slack can be reached at all, and time without a network
+is not counted. With the network up nothing changes: a wedge still ends in an
+exit within the limit.
 """
 import logging
 import os
@@ -55,7 +61,12 @@ import sys
 import threading
 import time
 
+from . import network
+
 _DEFAULT_POLL_SEC = 5
+# How long a clock runs before we ask whether the network is up (#676). Well
+# under the smallest limit (90s), so an outage is known long before the exit.
+_ASK_SEC = 20
 # How long one session must survive before we count the connection as working.
 # Comfortably above the ~21s wedge cycle and above the SDK's own 40s staleness
 # teardown (ping_interval 10 * 4), so ordinary SDK-healed hiccups do not count
@@ -158,6 +169,7 @@ def _loop(client, timeout_sec, poll_sec):
     last_pong = None
     last_report_at = now - _REPORT_SEC  # emit the first status promptly
     _warned_processing = False
+    network_down = False
     last_wall = time.time()
     last_mono = now
 
@@ -248,6 +260,19 @@ def _loop(client, timeout_sec, poll_sec):
                     _sid_short, int(unstable_for), int(deaf_for), int(proc_dead_for),
                     int(queue_stuck_for), client.is_connected(),
                 )
+            if network_down or max(unstable_for, deaf_for, proc_dead_for, queue_stuck_for) >= _ASK_SEC:
+                reachable = network.up()
+                if reachable == network_down:
+                    logging.warning("watchdog: %s (#676)", "Slack can be reached again; the clocks run" if reachable
+                                    else "Slack cannot be reached from here; not counting until it can")
+                network_down = not reachable
+                if network_down:
+                    # From the last failed answer, so that the socket gets the
+                    # whole limit to reconnect in once the network is back.
+                    pong_ok_at = stable_ok_at = proc_ok_at = queue_ok_at = time.monotonic()
+                    session_since = None
+                    current_sid = None
+                    continue
             should_exit, reason = _assess(
                 unstable_for, deaf_for, proc_dead_for, queue_stuck_for, timeout_sec)
             if not should_exit:

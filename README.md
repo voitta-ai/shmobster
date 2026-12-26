@@ -2685,8 +2685,9 @@ running version, the instance says so in a direct message to everyone in
   and what each person was last told (`release_check`), so a restart repeats
   nothing, and there is no reminder about a release already reported.
 - **A failure waits a day.** A check or a message that fails is one `releases:`
-  line in the log and is tried again the next day, so a message that arrived
-  without being confirmed comes twice. No channel hears of a failure.
+  line in the log and is tried again the next day. No channel hears of a failure.
+- **Rather twice than never.** A message is recorded once it is confirmed as
+  sent. One that went out without being recorded comes again the next day.
 - **Each person on their own transport.** A Slack user gets it from the app,
   whose [Messages tab must be on](docs/slack.md#direct-messages-are-off-with-this-manifest).
   A `signal:` or `matrix:` user gets it through the gateway.

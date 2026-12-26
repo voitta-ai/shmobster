@@ -95,8 +95,8 @@ NAMES = {t["function"]["name"] for t in TOOLS}
 # The answer to a post into the thread that the turn's reply goes to (#683). It
 # used to go out, and then the reply followed, saying that it had been posted. An
 # agent mentioned in both answered twice.
-# shortcut: a turn puts one message in its own thread; let it put more there when
-# someone needs several, such as options to react to one by one.
+# shortcut: the agent cannot put several messages into the thread it answers in;
+# allow it when someone needs that, such as options to react to one by one.
 _OWN_THREAD = (
     "not posted: your reply already goes to this thread. Write this text as your final reply, mentions "
     "included; they ping there as they would in a post. Do not post it in the channel instead."

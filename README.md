@@ -6,28 +6,31 @@
 **A supervisor and front end for your coding agents, in a private Slack
 channel.** shmobster runs on the machine where your Claude Code sessions run.
 From the channel you see how each session is doing, hand one its next task, and
-decide on the plan it sends back. One topic is one thread, and a session's reply
-lands in the thread that asked.
+decide on the plan it sends back. One topic is one thread.
 
 - **See them.** A trusted user asks which sessions are running, and gets each one
   the agent can reach: the context it is using, how often it has compacted, how
   long it has been up, when it was last active.
 - **Hand one a task.** A trusted user grants a session to a channel by name.
   From then on anyone in the channel can have the agent message it. Each message
-  tells the session who asked and whether that person is trusted.
+  tells the session who asked and whether that person is trusted. The reply comes
+  back to the same thread, unless shmobster restarts first.
 - **Decide on its plan.** The agent puts a plan that needs a yes on a card, in
   the session's own words. A trusted user presses Approve, Change or Reject, and
   the decision and their note go straight to the session.
-- **Spare an overloaded one.** A message to a session with too much context is
-  held, and the thread gets the choice: you start a fresh session from a handoff,
-  or a trusted user has it sent anyway.
+- **Spare an overloaded one.** When a session's context is over the limit, a
+  message to it is held, and the thread gets the choice: you start a fresh session
+  from a handoff, or a trusted user has it sent anyway. When the agent cannot read
+  that figure, it sends the message and says so.
 - **Check its work.** The agent has a shell of its own, in a directory tree you
   choose, so it can compare what a session claims with the git history and the
-  pull requests.
+  pull requests. By default, whatever it would change beyond its own working files
+  waits for a trusted user's approval.
 
-It does not gate what a session runs: a session keeps its own permissions, which
-are yours. So turn this on only for a channel whose people you would hand your
-terminal ([`claude_sessions`](#per-channel-policy): off by default, Slack only).
+It does not start sessions, and it does not gate what they run: a session keeps
+its own permissions, which are yours. So turn this on only for a channel whose
+people you would hand your terminal. It is off by default, and it works with
+Claude Code and in Slack only ([`claude_sessions`](#per-channel-policy)).
 
 **With no session at all it is a chat agent you host yourself:** one process on
 your own machine, answering in the conversations it is admitted to, running
@@ -42,7 +45,8 @@ required to boot; Signal reaches it through the gateway. Governance imposed
 from above across an organization is out of scope: that is a separate product,
 code name voitta-cschizo.
 
-**The punch line, before the backstory:**
+**The punch line, before the backstory.** This is about what shmobster itself runs
+and says. A Claude Code session has its own rules.
 
 - **Nothing it runs leaves the channel's tree.** Every command -- read-only,
   granted or approved -- executes under macOS `sandbox-exec`, so `ls ~` is
@@ -63,7 +67,8 @@ code name voitta-cschizo.
 
 **What it costs you:** a macOS machine that stays up, a Slack app of your own, a
 clone of [voitta-yolt](https://github.com/voitta-ai/voitta-yolt), and at least
-one model API key.
+one model API key. While it is 0.x, an upgrade can need a change in your config or
+your Slack app; the release notes say which.
 
 > Delivery style throughout, including the section order: punch line first,
 > backstory after --

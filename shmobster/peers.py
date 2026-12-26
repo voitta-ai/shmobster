@@ -773,7 +773,7 @@ def decide(req, verdict, note, ctx):
 
 
 def dispatch(name, args, ctx):
-    """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app,
+    """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app, late,
     policy (the channel's, resolved for this turn), turn (this turn's token)."""
     from . import build, config
     channel, user_id = ctx.get("channel"), ctx.get("user_id")
@@ -789,6 +789,9 @@ def dispatch(name, args, ctx):
     if name == "request_plan_approval":
         return _plan_card(target, ctx)
     if name == "grant_claude_session":
+        if ctx.get("late"):
+            return ("REFUSED: you were offline after this message was sent, so it grants nothing (#676). Say so, and "
+                    "that a trusted user can grant the session now.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
     if name == "revoke_claude_session":

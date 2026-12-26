@@ -7,12 +7,13 @@ import logging
 import os
 import re
 import threading
+import time
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -33,15 +34,21 @@ _MAX_THREAD_MSGS = 25  # ponytail: cap history; raise if threads need deeper rec
 
 
 def _thread_messages(client, channel, thread_ts):
-    """The thread's messages as Slack returns them, or None when unreadable."""
+    """The thread's messages as Slack returns them, or None when unreadable. An
+    outage is waited out (#676): the turn goes on after it, and without its
+    thread it would answer something else."""
     if not thread_ts:
         return None
-    try:
-        resp = client.conversations_replies(
-            channel=channel, ts=thread_ts, limit=_MAX_THREAD_MSGS
-        )
-    except Exception:
-        return None
+    until = time.time() + handler.FRESH_SEC
+    while True:
+        try:
+            resp = client.conversations_replies(
+                channel=channel, ts=thread_ts, limit=_MAX_THREAD_MSGS
+            )
+            break
+        except Exception:
+            if not network.came_back(until):
+                return None
     retval = resp.get("messages", [])
     return retval
 
@@ -230,8 +237,6 @@ def _mark_turn_end(client, channel, thread_ts, ts=None, failed=False):
         logging.exception("could not mark the end of the turn in %s", thread_ts)
 
 
-_SEEN = {}  # message ts -> None; dedup duplicate Slack deliveries / retries
-
 # Slack's cap on all markdown blocks in one message.
 _MARKDOWN_MAX = 12000
 
@@ -248,15 +253,6 @@ def _reply_payload(reply):
     if len(reply) <= _MARKDOWN_MAX:
         retval["blocks"] = [{"type": "markdown", "text": reply}]
     return retval
-
-
-def _seen(ts):
-    if ts in _SEEN:
-        return True
-    _SEEN[ts] = None
-    if len(_SEEN) > 500:
-        del _SEEN[next(iter(_SEEN))]
-    return False
 
 
 # Slack truncates message text past 40000 characters.
@@ -426,12 +422,24 @@ def _carry_on(client, channel, thread_ts):
         _mark_turn_end(client, channel, thread_ts, failed=True)
 
 
+def _closed(client, channel, until):
+    """slack_privacy.closed(), waiting for the network to come back until `until`
+    (wall clock) when it is down (#676). Without that, a laptop that lost its
+    network while a turn ran would drop the finished answer. Asked for a channel
+    that is not read as well: nothing else would notice there."""
+    retval = slack_privacy.closed(client, channel)
+    while (retval == [slack_privacy.UNREADABLE] or slack_privacy.exempt(channel)) and network.came_back(until):
+        retval = slack_privacy.closed(client, channel)
+    return retval
+
+
 def _deliverable(client, channel, thread_ts):
     """Whether a turn's result may still be posted here (#525 review). A channel
     opened while the turn ran gets nothing: its parked requests are withdrawn
     unrun and its skill proposals dropped, since nobody can be shown their
-    cards, and a request no human can see holds the thread's resume forever."""
-    why = slack_privacy.closed(client, channel)
+    cards, and a request no human can see holds the thread's resume forever.
+    An answer is worth having however late the network returns (#676)."""
+    why = _closed(client, channel, float("inf"))
     if why is None:
         return True
     logging.warning("slack: not delivering into %s: %s", channel, "; ".join(why))
@@ -736,7 +744,7 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
         # The card came from a turn in a private channel; if the channel has
         # been opened since, the task stops here (#524). The command already
         # ran -- that was the approver's call -- but no new turn starts.
-        why = slack_privacy.closed(client, channel)
+        why = _closed(client, channel, time.time() + handler.FRESH_SEC)
         if why is not None:
             logging.warning("slack: not resuming in %s: %s", channel, "; ".join(why))
             _mark_turn_end(client, channel, thread_ts, failed=True)
@@ -814,7 +822,7 @@ def _peer_reply(channel, thread_ts, name, body):
     as a turn there and post the answer, as a resume does. The turn has no
     asker, so nothing in the reply satisfies a trusted-user check."""
     client = app.client
-    why = slack_privacy.closed(client, channel)
+    why = _closed(client, channel, time.time() + handler.FRESH_SEC)
     if why is not None:
         logging.warning("slack: not delivering a session reply into %s: %s", channel, "; ".join(why))
         return
@@ -872,22 +880,26 @@ def on_decline_skill(ack, body, client, action):
     )
 
 
-def _turn(event, say, client, logger):
+def _turn(event, say, client, logger, late):
     """_serve() with a trusted person's answer to the thread's cards held from
     the moment it arrives (#620): reading the thread and its files comes first,
-    and a concurrent turn must not withdraw the card they mean meanwhile."""
+    and a concurrent turn must not withdraw the card they mean meanwhile. A late
+    message (#676) answers no card, so it holds none."""
     channel = event.get("channel")
     via_app = identity.posted_by_app(event) and not policy_mod.agents_as_users(channel)
-    hold = handler.answer_hold(event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
-                               None if event.get("bot_id") else event.get("user"), via_app=via_app)
+    hold = None if late() else handler.answer_hold(
+        event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
+        None if event.get("bot_id") else event.get("user"), via_app=via_app)
     try:
-        _serve(event, say, client, logger)
+        retval = _serve(event, say, client, logger, late)
     finally:
         handler.end_answer_hold(hold)
+    return retval
 
 
-def _serve(event, say, client, logger):
-    """One turn, from whichever Slack event carried it.
+def _serve(event, say, client, logger, late):
+    """One turn, from whichever Slack event carried it. False when it never
+    started and the message is old by now (#676); `late` as in handler.handle.
 
     A mention in a channel and a direct message are the same turn: the same
     handler, the same policy lookup, the same approval cards. Only the door
@@ -895,10 +907,18 @@ def _serve(event, say, client, logger):
     mention gets -- attachments, thread context, the parked-request cards --
     which is exactly what a second copy of this would drift into."""
     channel = event.get("channel")
+    def stale():
+        """An outage or a sleep held this message up for so long that it is now
+        one to ask about."""
+        retval = late() and time.time() - float(event.get("ts") or 0) > handler.FRESH_SEC
+        return retval
+
     # Private conversations only (#524), checked before anything is read or
     # acked: a public or Slack Connect channel gets one line an hour saying
     # why, and nothing else -- no reaction, no thread read, no turn.
-    why = slack_privacy.closed(client, channel)
+    why = _closed(client, channel, time.time() + handler.FRESH_SEC)
+    if stale():
+        return False
     if why is not None:
         logging.warning("slack: not serving %s: %s", channel, "; ".join(why))
         if slack_privacy.refusal_due(channel):
@@ -969,12 +989,15 @@ def _serve(event, say, client, logger):
                 "as no asker and cannot approve, deny, grant or use anything that needs a trusted "
                 "user]\n" + text)
         asker = None
+    if stale():     # in one of the reads above, which then came back empty
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        return False
     failed = False
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client), attachments=parts,
                                earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
-                               thread_len=_thread_len(msgs))
+                               thread_len=_thread_len(msgs), late=late)
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is
@@ -1023,14 +1046,41 @@ def _serve(event, say, client, logger):
         gateway_app.mirror_in(channel, event.get("text", ""), reply)
 
 
+def _ask_again(event, client, age):
+    """The one line for a message sent hours before this agent was back (#676).
+    Whether nothing more is owed: it is out, or the channel is not served."""
+    channel = event["channel"]
+    why = _closed(client, channel, time.time() + handler.FRESH_SEC)
+    if why is not None:
+        retval = why != [slack_privacy.UNREADABLE]
+        return retval
+    hours = max(1, round(age / 3600))
+    how = "say so here" if str(channel).startswith("D") else "mention me in this thread"
+    try:
+        client.chat_postMessage(
+            channel=channel, thread_ts=event.get("thread_ts") or event["ts"],
+            **_reply_payload(f"I was offline when this was sent, about {hours} hour{'s' if hours > 1 else ''} ago, "
+                             f"so I have not acted on it. Is it still wanted? If so, {how}."))
+        retval = True
+    except Exception:
+        logging.exception("could not ask about a missed message in %s", channel)
+        retval = False
+    return retval
+
+
+def _admit(event, say, client, logger):
+    """Every message Slack delivers for this agent comes in here: once, and by
+    its age when it was sent while the agent was offline (#676)."""
+    slack_catchup.admit(event, lambda late: _turn(event, say, client, logger, late),
+                        lambda age: _ask_again(event, client, age))
+
+
 @app.event("app_mention")
 def on_mention(event, say, client, logger):
-    if _seen(event.get("ts")):
-        return  # Slack can deliver an event more than once -- handle it once.
     # Respond wherever invited (#36): no channel allowlist gate. Capability is
     # scoped by per-channel policy, not by which channels we respond in --
     # but only in a private one (#524), which `_turn` checks first.
-    _turn(event, say, client, logger)
+    _admit(event, say, client, logger)
 
 
 @app.event("message")
@@ -1050,11 +1100,10 @@ def on_message(event, say, client, logger):
     the agent is in the room (#260). The case that prompted it: an `@here`
     asking why nothing was happening reached every human in the channel and not
     the one participant able to answer."""
+    slack_catchup.heard(event)
     if not (identity.dm_turn(event) or identity.broadcast_turn(event)):
         return
-    if _seen(event.get("ts")):
-        return  # a mention inside a DM arrives twice, once per event type
-    _turn(event, say, client, logger)
+    _admit(event, say, client, logger)
 
 
 def _resolve_label(client):
@@ -1368,6 +1417,8 @@ def main():
     # before either ingest can take a message: a typed answer must find the
     # queue as it is going to be. Each ingest posts its own once it is up.
     reissue.take_over()
+    # Before anything can run a turn or watch for a wedge (#676).
+    network.use(app.client)
     gateway_app.start(slack_post=_mirror_post)
     # After the gateway's version check, so a gateway user can be told too.
     releases.start(lambda who, text: _dm(app.client, who, text))
@@ -1385,6 +1436,15 @@ def main():
     # Deaf-but-alive is the failure mode KeepAlive cannot see (#66), so we watch
     # the connection ourselves and exit when it stops hearing Slack.
     watchdog.start(socket_mode.client, config.WATCHDOG_TIMEOUT_SEC)
+
+    # What was sent while this process was away (#676).
+    def _found(event, late):
+        retval = _turn(event, lambda **kw: app.client.chat_postMessage(channel=event["channel"], **kw),
+                       app.client, app.logger, late)
+        return retval
+
+    slack_catchup.start(socket_mode.client, app.client, _found,
+                        lambda event, age: _ask_again(event, app.client, age))
     # Last, so nothing above can still stop the boot once a card is up.
     reissue.deliver(lambda channel: ":" not in channel,
                     lambda channel, thread_ts: _post_pending(app.client, channel, thread_ts),

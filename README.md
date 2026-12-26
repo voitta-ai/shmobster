@@ -1287,7 +1287,9 @@ characters of any one, and about 12000 characters together. The answer goes only
 conversation that the question came from. What a member gives is what its medium already
 records:
 
-- **Slack** -- the channel's newest messages, replies in its threads included.
+- **Slack** -- the channel's newest messages, replies in its threads included: those of
+  the five threads that were active last, when they started among the channel's last 200
+  messages.
 - **Signal** -- the messages addressed to an agent on the gateway's account, and those
   agents' own. The gateway stores the words of no other message, so none are shared.
 - **Matrix** -- the room's newest messages, everyone's, as a turn in that room gets
@@ -1310,7 +1312,9 @@ as a copy, so the other parts show as the agent's own words there.
   `link`. An approval card is decided only where it was posted.
 - **A Signal group or a Matrix room can be read once a message to or from the agent
   has gone through it** on this version; the upgrade announcement is one. Until then it
-  is left out.
+  is left out, and so it is after someone joins or leaves, until the next such message.
+  The gateway does not say which group a label stands for now, so a changed membership
+  counts as another group.
 - **Every turn in a room costs more**: up to about 3000 tokens for each other member,
   and the time to read them, which is cut off at 10 seconds.
 

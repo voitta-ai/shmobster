@@ -15,22 +15,23 @@ lands in the thread that asked.
 - **Hand one a task.** A trusted user grants a session to a channel by name.
   From then on anyone in the channel can have the agent message it. Each message
   tells the session who asked and whether that person is trusted.
-- **Decide on its plan.** A plan that needs a yes becomes a card that quotes the
-  session word for word. A trusted user presses Approve, Change or Reject, and
+- **Decide on its plan.** The agent puts a plan that needs a yes on a card, in
+  the session's own words. A trusted user presses Approve, Change or Reject, and
   the decision and their note go straight to the session.
 - **Spare an overloaded one.** A message to a session with too much context is
   held, and the thread gets the choice: you start a fresh session from a handoff,
-  or it goes out anyway.
-- **Check its work.** The agent has a shell of its own in a tree you scope, so it
-  can hold what a session claims against the git history and the pull requests.
+  or a trusted user has it sent anyway.
+- **Check its work.** The agent has a shell of its own, in a directory tree you
+  choose, so it can compare what a session claims with the git history and the
+  pull requests.
 
 It does not gate what a session runs: a session keeps its own permissions, which
-are yours. So a channel gets this only when the operator turns it on for that
-channel ([`claude_sessions`](#per-channel-policy), Slack only).
+are yours. So turn this on only for a channel whose people you would hand your
+terminal ([`claude_sessions`](#per-channel-policy): off by default, Slack only).
 
-**With no session at all it is a chat agent you host yourself:** one process per
-machine, answering in the conversations it is admitted to, running commands in a
-tree you scope per channel.
+**With no session at all it is a chat agent you host yourself:** one process on
+your own machine, answering in the conversations it is admitted to, running
+commands in a directory tree you choose per channel.
 
 Transports are meant to sit behind
 [voitta-gateway](https://github.com/voitta-ai/voitta-gateway), one process
@@ -48,9 +49,10 @@ code name voitta-cschizo.
   `Operation not permitted`. No sandbox, no command: there is no unconfined
   fallback.
 - **Nothing that mutates runs until a human clicks Approve**, with one
-  documented exception -- writes inside the channel's own tree and commits you
-  authored yourself, so working where the channel is pointed is not a stream of
-  prompts.
+  exception that is always on -- writes inside the channel's own tree and commits
+  you authored yourself, so working where the channel is pointed is not a stream
+  of prompts. The operator can let a channel do more without a card, in its
+  [policy](#per-channel-policy).
 - **No single vendor can take it offline.** Model vendors are an ordered
   waterfall; a 429, a 401 or an exhausted budget falls through to the next rung,
   and an exhausted one is parked rather than re-dialled every turn.

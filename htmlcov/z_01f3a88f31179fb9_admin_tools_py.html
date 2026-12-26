@@ -54,9 +54,9 @@
             </div>
         </aside>
         <h2>
-            <span class="text">285 statements &nbsp;</span>
-            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">208<span class="text"> run</span></button>
-            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">77<span class="text"> missing</span></button>
+            <span class="text">294 statements &nbsp;</span>
+            <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">215<span class="text"> run</span></button>
+            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">79<span class="text"> missing</span></button>
             <button type="button" class="exc show_exc button_toggle_exc" value="exc" data-shortcut="x" title="Toggle lines excluded">0<span class="text"> excluded</span></button>
         </h2>
         <p class="text">
@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_announce_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-26 08:19 +0000
+            created at 2026-12-26 08:38 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -91,7 +91,7 @@
     <p class="pln"><span class="n"><a id="t9" href="#t9">9</a></span><span class="t"><span class="str">policy still bounds its scope when it runs, and deny_command drops one unrun. reload_skills re-reads the skills</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t10" href="#t10">10</a></span><span class="t"><span class="str">catalog (#74) -- gated too, since it changes which instructions I will follow.&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t11" href="#t11">11</a></span><span class="t"><span class="key">import</span> <span class="nam">re</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t12" href="#t12">12</a></span><span class="t"><span class="key">from</span> <span class="op">.</span> <span class="key">import</span> <span class="nam">approvals</span><span class="op">,</span> <span class="nam">config</span><span class="op">,</span> <span class="nam">identity</span><span class="op">,</span> <span class="nam">learning</span><span class="op">,</span> <span class="nam">mcp</span><span class="op">,</span> <span class="nam">policy</span> <span class="key">as</span> <span class="nam">policy_mod</span><span class="op">,</span> <span class="nam">proposals</span><span class="op">,</span> <span class="nam">redact</span><span class="op">,</span> <span class="nam">skills</span><span class="op">,</span> <span class="nam">slack_blocks</span><span class="op">,</span> <span class="nam">tools</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t12" href="#t12">12</a></span><span class="t"><span class="key">from</span> <span class="op">.</span> <span class="key">import</span> <span class="nam">approvals</span><span class="op">,</span> <span class="nam">config</span><span class="op">,</span> <span class="nam">identity</span><span class="op">,</span> <span class="nam">learning</span><span class="op">,</span> <span class="nam">mcp</span><span class="op">,</span> <span class="nam">policy</span> <span class="key">as</span> <span class="nam">policy_mod</span><span class="op">,</span> <span class="nam">policy_notice</span><span class="op">,</span> <span class="nam">proposals</span><span class="op">,</span> <span class="nam">redact</span><span class="op">,</span> <span class="nam">skills</span><span class="op">,</span> <span class="nam">slack_blocks</span><span class="op">,</span> <span class="nam">tools</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t13" href="#t13">13</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t14" href="#t14">14</a></span><span class="t"><span class="nam">TOOLS</span> <span class="op">=</span> <span class="op">[</span>&nbsp;</span><span class="r"></span></p>
     <p class="run run2"><span class="n"><a id="t15" href="#t15">15</a></span><span class="t">    <span class="op">{</span>&nbsp;</span><span class="r"></span></p>
@@ -831,11 +831,23 @@
     <p class="run"><span class="n"><a id="t749" href="#t749">749</a></span><span class="t">    <span class="nam">channel_id</span> <span class="op">=</span> <span class="nam">args</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;channel_id&quot;</span><span class="op">)</span> <span class="key">or</span> <span class="nam">ctx</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;channel&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t750" href="#t750">750</a></span><span class="t">    <span class="com"># A linked gateway conversation has no policy of its own (#336).</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t751" href="#t751">751</a></span><span class="t">    <span class="nam">channel_id</span> <span class="op">=</span> <span class="nam">policy_mod</span><span class="op">.</span><span class="nam">linked</span><span class="op">(</span><span class="nam">channel_id</span><span class="op">)</span> <span class="key">or</span> <span class="nam">channel_id</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t752" href="#t752">752</a></span><span class="t">    <span class="key">try</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t753" href="#t753">753</a></span><span class="t">        <span class="nam">pol</span> <span class="op">=</span> <span class="nam">config</span><span class="op">.</span><span class="nam">set_channel_policy</span><span class="op">(</span><span class="nam">channel_id</span><span class="op">,</span> <span class="nam">updates</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="run"><span class="n"><a id="t754" href="#t754">754</a></span><span class="t">        <span class="key">return</span> <span class="fst">f&quot;</span><span class="fst">policy for </span><span class="op">{</span><span class="nam">channel_id</span><span class="op">}</span><span class="fst"> updated (live): </span><span class="op">{</span><span class="nam">pol</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t755" href="#t755">755</a></span><span class="t">    <span class="key">except</span> <span class="nam">Exception</span> <span class="key">as</span> <span class="nam">exc</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t756" href="#t756">756</a></span><span class="t">        <span class="key">return</span> <span class="fst">f&quot;</span><span class="fst">set_policy failed: </span><span class="op">{</span><span class="nam">exc</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t752" href="#t752">752</a></span><span class="t">    <span class="nam">asker</span> <span class="op">=</span> <span class="nam">ctx</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;channel&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t753" href="#t753">753</a></span><span class="t">    <span class="com"># The channel that asked gets this reply, so it is not told again (#583):</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t754" href="#t754">754</a></span><span class="t">    <span class="com"># only when the change is to its own settings and it had nothing else</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t755" href="#t755">755</a></span><span class="t">    <span class="com"># waiting to be told, or a notice it never got would be lost.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t756" href="#t756">756</a></span><span class="t">    <span class="nam">asker_told</span> <span class="op">=</span> <span class="nam">bool</span><span class="op">(</span><span class="nam">asker</span><span class="op">)</span> <span class="key">and</span> <span class="op">(</span><span class="nam">policy_mod</span><span class="op">.</span><span class="nam">linked</span><span class="op">(</span><span class="nam">asker</span><span class="op">)</span> <span class="key">or</span> <span class="nam">asker</span><span class="op">)</span> <span class="op">==</span> <span class="nam">channel_id</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t757" href="#t757">757</a></span><span class="t">    <span class="key">try</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t758" href="#t758">758</a></span><span class="t">        <span class="nam">asker_told</span> <span class="op">=</span> <span class="nam">asker_told</span> <span class="key">and</span> <span class="key">not</span> <span class="nam">policy_notice</span><span class="op">.</span><span class="nam">pending</span><span class="op">(</span><span class="nam">asker</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t759" href="#t759">759</a></span><span class="t">    <span class="key">except</span> <span class="nam">Exception</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t760" href="#t760">760</a></span><span class="t">        <span class="nam">asker_told</span> <span class="op">=</span> <span class="key">False</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t761" href="#t761">761</a></span><span class="t">    <span class="key">try</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t762" href="#t762">762</a></span><span class="t">        <span class="nam">pol</span> <span class="op">=</span> <span class="nam">config</span><span class="op">.</span><span class="nam">set_channel_policy</span><span class="op">(</span><span class="nam">channel_id</span><span class="op">,</span> <span class="nam">updates</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t763" href="#t763">763</a></span><span class="t">        <span class="key">if</span> <span class="nam">asker_told</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t764" href="#t764">764</a></span><span class="t">            <span class="nam">policy_notice</span><span class="op">.</span><span class="nam">mark_notified</span><span class="op">(</span><span class="nam">asker</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t765" href="#t765">765</a></span><span class="t">        <span class="nam">policy_notice</span><span class="op">.</span><span class="nam">schedule</span><span class="op">(</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="run"><span class="n"><a id="t766" href="#t766">766</a></span><span class="t">        <span class="key">return</span> <span class="fst">f&quot;</span><span class="fst">policy for </span><span class="op">{</span><span class="nam">channel_id</span><span class="op">}</span><span class="fst"> updated (live): </span><span class="op">{</span><span class="nam">pol</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t767" href="#t767">767</a></span><span class="t">    <span class="key">except</span> <span class="nam">Exception</span> <span class="key">as</span> <span class="nam">exc</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t768" href="#t768">768</a></span><span class="t">        <span class="key">return</span> <span class="fst">f&quot;</span><span class="fst">set_policy failed: </span><span class="op">{</span><span class="nam">exc</span><span class="op">}</span><span class="fst">&quot;</span>&nbsp;</span><span class="r"></span></p>
 </main>
 <footer>
     <div class="content">
@@ -845,7 +857,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_announce_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-26 08:19 +0000
+            created at 2026-12-26 08:38 +0000
         </p>
     </div>
 </footer>

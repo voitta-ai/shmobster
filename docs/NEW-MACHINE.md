@@ -152,8 +152,9 @@ Recorded from the first install on a machine that was not the maintainer's
   agent to `list_claude_sessions`, then to grant each one by its exact name.
   Before that, a request to message a session is refused with "this channel has
   no grant for session ...", and that is the step it needs.
-- **DMs** are off in the shipped manifest. A post into the app's Messages tab
-  fails with `restricted_action_read_only_channel`. The README's "Talking to
+- **DMs to the agent** are off in the shipped manifest: the app's Messages tab is
+  read-only, for the agent's own messages (a new release, #584), and a person's
+  post there fails with `restricted_action_read_only_channel`. The README's "Talking to
   it" section lists the two settings that turn them on, and why the channel
   is the better place.
 

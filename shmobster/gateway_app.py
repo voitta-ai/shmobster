@@ -475,6 +475,23 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     return retval
 
 
+def dm(user_id, markdown):
+    """A direct message to a person, `<medium>:<sender id>` as `trusted_users`
+    lists them, for what this agent starts itself (#584). Raises when the gateway
+    did not take it.
+
+    The gateway finds the direct conversation with that person or opens one, so
+    this cannot reach a group and there is no closed-group check to make."""
+    if not _READY:
+        raise RuntimeError("no gateway has passed the version check")
+    medium, _, address = user_id.partition(":")
+    for parts in gateway_text.parts(for_signal(markdown), _text_limit(medium)):
+        try:
+            _call("POST", "/v1/messages", {"to": {"channel": medium, "address": address}, "parts": parts})
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"the gateway refused it: {exc.code} {_error_code(exc)}") from None
+
+
 _CARD_BUDGET = 1500   # bytes of command on a card: with its head and tail lines, one message
 
 

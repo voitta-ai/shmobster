@@ -76,7 +76,7 @@ Every bot scope the loop actually uses, all granted by
 | Scope | Buys |
 |---|---|
 | `app_mentions:read` | receive the `app_mention` events the agent answers |
-| `chat:write` | post replies, and rewrite approval-button messages |
+| `chat:write` | post replies, rewrite approval-button messages, and write to a person's DM (#584; the app's Messages tab must be on, and `im:write` is not needed) |
 | `channels:history` | read thread / channel context in public channels |
 | `groups:history` | the same, in private channels |
 | `im:history`, `mpim:history` | the same, in DMs and group DMs |
@@ -88,17 +88,26 @@ Every bot scope the loop actually uses, all granted by
 
 ### Direct messages are off with this manifest
 
-The manifest grants `im:history`, but it does not turn direct messages on. It has
-no `app_home` section, so the app's **Messages tab is off**, and it subscribes
-only to `app_mention`, not `message.im`. Two things follow:
+The manifest grants `im:history`, but it does not turn direct messages on. The
+app's **Messages tab is read-only**, and the app subscribes only to
+`app_mention`, not `message.im`. Three things follow:
 
-- Nobody can write to the bot's DM. Slack shows it as read-only, and an app that
-  tries to post there gets `restricted_action_read_only_channel`. An agent
-  using a Slack connector hits the same error.
+- The agent can write to a person there. That is how a trusted user hears about
+  a new release (#584).
+- Nobody can write to the bot's DM. Slack shows no message box, and an app that
+  posts there with a person's token gets `restricted_action_read_only_channel`.
+  An agent using a Slack connector hits the same error.
 - The bot never hears a DM, so the "answered without a mention" behaviour in the
   table above does not apply.
 
-That is a fine setup for a deployment that works only in channels: DMs would
+**An app created before #584 has the Messages tab off**, because its manifest had
+no `app_home` section, and then the agent cannot write there either: the log says
+`releases: could not tell ...: messages_tab_disabled`. Turn it on at
+api.slack.com/apps -> the app -> **App Home** -> **Show Tabs** -> **Messages
+Tab**, and leave **Allow users to send Slash commands and messages from the
+messages tab** off. It adds no scope, so it needs no reinstall and no restart.
+
+A read-only tab is a fine setup for a deployment that works only in channels: DMs would
 fall back to `default_policy`, not to a channel's policy, and nobody else would
 see them. To turn DMs on, make two edits to the manifest's existing sections (or
 the same settings in the app), then **reinstall**. Do not paste a second
@@ -108,12 +117,10 @@ key is either rejected or silently replaces the existing block, dropping
 
 ```diff
  features:
-   bot_user:
-     display_name: Shmobster
-     always_online: true
-+  app_home:
-+    home_tab_enabled: false
-+    messages_tab_enabled: true
+   app_home:
+     home_tab_enabled: false
+     messages_tab_enabled: true
+-    messages_tab_read_only_enabled: true
 +    messages_tab_read_only_enabled: false
  ...
  settings:

@@ -76,6 +76,9 @@ operator can serve a specific open room anyway by listing `matrix:<label>` in
   and chosen once, so showing them reveals nothing. Display names are never used: anyone can
   set theirs to anyone else's name. The agent mentions someone by writing `@<that name>`,
   which goes out as a real Matrix mention.
+- **New releases (#584)** reach a Matrix user in `trusted_users` in a direct chat with the
+  agent's account. If there is none yet, the gateway opens one, encrypted, and the person gets
+  an invite.
 - **Attachments, edits, reactions** behave as on Signal: images and files are read (the
   gateway decrypts them), an edit gets one answer, and the agent marks a message it is
   working on with 👀.

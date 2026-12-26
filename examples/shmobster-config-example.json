@@ -79,6 +79,7 @@
   "warn_tool_steps": 40,
   "budget_park_sec": 3600,
   "watchdog_timeout_sec": 120,
+  "release_check": true,
   "trusted_users": [],
   "channel_trusted_users": {},
   "gateway": {

@@ -243,10 +243,10 @@ a DM resolves to (`D...`) takes a policy like any other, and one that is absent
 falls back to `default_policy`; a deployment that wants DMs narrower than its
 default says so there.
 
-DMs need two things the shipped manifest does not turn on: `message.im` under
-`bot_events`, and `features.app_home` with `messages_tab_enabled: true` and
-`messages_tab_read_only_enabled: false` (then reinstall). Without them the app's
-Messages tab is read-only, and a post there fails with
+DMs need two changes to the shipped manifest: `message.im` under `bot_events`,
+and `messages_tab_read_only_enabled: false` under `features.app_home` (then
+reinstall). Without them the app's Messages tab is read-only: the agent can write
+there (#584), and a person's post fails with
 `restricted_action_read_only_channel`. They are off by default on purpose: a DM
 has one human in it and nobody else watching, so the channel thread stays the
 place for work others should see.
@@ -368,6 +368,14 @@ One JSON config, no `.env`. Copy the example and fill it in:
   startup. `0` keeps everything, which is what the deployment did until #155 --
   a record holds the request, every tool call and the answer, scrubbed but
   durable.
+- `release_check` -- once a day, look for a newer shmobster release and tell the
+  operator in a direct message (default `true`; `false` turns it off). See
+  [New-release message](#new-release-message-584).
+- `release_repo` -- whose releases those are (default `voitta-ai/shmobster`), for
+  a deployment that runs a fork.
+- `admin` -- one user id, written as in `trusted_users`: the only person told
+  about a new release. Without it, everyone in `trusted_users` is. It grants
+  nothing.
 - `exec` -- shell-exec gate (Iter 1). `yolt_classifier`: path to
   [voitta-yolt](https://github.com/voitta-ai/voitta-yolt)'s
   `hooks/grammar_classifier.py` -- read-only commands auto-run, mutating ones
@@ -1119,7 +1127,9 @@ Then:
     deploy/service.sh logs          # tail logs/shmobster.err.log
     deploy/service.sh uninstall     # stop + remove
 
-**Upgrading pulls three checkouts, not one.** shmobster reads two sibling
+#### Upgrading
+
+**An upgrade pulls three checkouts, not one.** shmobster reads two sibling
 repos at runtime -- voitta-yolt's classifier and redactor
 (`exec.yolt_classifier`) and the skills directories in `skills.paths` (skillz,
 and any private catalog) -- so the code that actually runs after a restart is
@@ -2499,7 +2509,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `skills.py` | the skill menu and the `load_skill` tool |
 | `learning.py`, `proposals.py`, `trajectory.py` | flag -> card -> PR, and the per-turn record behind it |
 | `config.py`, `spine.py`, `identity.py`, `state.py` | config and `${VAR}`, the `.md` spine, who spoke (#60), what survives a restart |
-| `announce.py`, `watchdog.py` | upgrade announcements (#77), and exiting when the socket wedges (#66) |
+| `announce.py`, `releases.py`, `watchdog.py` | upgrade announcements (#77), telling the operator about a newer release (#584), and exiting when the socket wedges (#66) |
 | `selfcheck.py` (repo root) | the entire test surface, offline |
 
 ### Where a change goes
@@ -2512,7 +2522,8 @@ One job per file. Start at the file that owns the thing you are changing.
 - **A new ingest** -- email (#25), a CLI, anything. `handler.handle()` is
   already ingest-agnostic and `slack_app.py` is the only file that knows what
   Slack is. The cross-cutting pieces a new mode still owes -- upgrade
-  announcements, skill proposals, identity, the build string -- are listed in
+  announcements, the new-release message, skill proposals, identity, the build
+  string -- are listed in
   [CLAUDE.md](CLAUDE.md).
 - **A new tool for the model** -- `tools.py`, after reading `admin_tools.py` if
   it is privileged. A tool that shells out inherits every gate for free; a tool
@@ -2561,7 +2572,9 @@ release is generated from merged PR titles. Curated notes are the norm for
 anything an operator has to act on -- see
 [v0.1.0](docs/release-notes/v0.1.0.md). Give each one an **Upgrading** section
 naming new config keys and dependencies, since every operator holds their own
-`shmobster-config.json` and a `git pull` will not fix it for them.
+`shmobster-config.json` and a `git pull` will not fix it for them. The
+[new-release message](#new-release-message-584) quotes that section, so the
+heading has to be `## Upgrading` or `## What an upgrade requires`.
 
 **Grant walk changes** run the differential harness before the release (#650).
 `scripts/execdiff.py` executes each command under the real `/bin/sh` with every
@@ -2649,6 +2662,35 @@ announcement.
 
 `announce` knows nothing about Slack -- it takes a `post(text)` callable. A new
 ingest mode wires its own poster; see [CLAUDE.md](CLAUDE.md).
+
+#### New-release message (#584)
+
+Once a day an instance asks GitHub for the newest shmobster release, without a
+token. Drafts and pre-releases do not count. When that release is newer than the
+running version, the instance says so in a direct message to everyone in
+`trusted_users`, or only to `admin` when the config names one:
+
+> shmobster **v0.4.0** is out ([release notes](https://github.com/voitta-ai/shmobster/releases/tag/v0.4.0)). This deployment runs `0.2.0+b698870`, 2 minor versions behind.
+>
+> **What an upgrade to v0.4.0 requires**
+>
+> *(that section of the release's notes)*
+>
+> Releases skipped on the way have requirements of their own: [all releases](https://github.com/voitta-ai/shmobster/releases).
+>
+> To upgrade, follow [the README's steps](#upgrading).
+
+- **It only tells.** Nothing is fetched into the checkout, upgraded or restarted.
+- **Once per person and release.** The state file keeps when the last check ran
+  and what each person was last told (`release_check`), so a restart repeats
+  nothing, and there is no reminder about a release already reported.
+- **A failure waits a day.** A check or a message that fails is one `releases:`
+  line in the log and is tried again the next day. No channel hears of it.
+- **Each person on their own transport.** A Slack user gets it from the app,
+  whose [Messages tab must be on](docs/slack.md#direct-messages-are-off-with-this-manifest).
+  A `signal:` or `matrix:` user gets it through the gateway.
+
+`release_check: false` turns it off.
 
 #### The mascot (#642)
 

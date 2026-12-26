@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1034,6 +1034,28 @@ def _resolve_label(client):
         return "shmobster"
 
 
+def _dm(client, who, text):
+    """A direct message to one person, on Slack or through the gateway (#584).
+    Raises when it did not go out.
+
+    A Slack recipient must be a user id: a channel would need the privacy check
+    every other post makes (#524), and this is not a way around it. No icon: by
+    Slack's docs, a post that names one and is addressed by user id lands in the
+    user's Slackbot chat instead of this app's."""
+    if ":" in who:
+        gateway_app.dm(who, text)
+        return
+    if not who.startswith(("U", "W")):
+        raise ValueError("not a Slack user id")
+    try:
+        client.chat_postMessage(channel=who, icon_url=None, **_reply_payload(text))
+    except SlackApiError as exc:
+        why = exc.response.get("error")
+        if why == "messages_tab_disabled":
+            why += ": turn on the Messages Tab under App Home in the Slack app's settings (docs/slack.md)"
+        raise RuntimeError(why) from None
+
+
 def main():
     logsetup.setup()
     # Diagnosis and the out-of-process heartbeat (#66 follow-up), before anything
@@ -1279,6 +1301,8 @@ def main():
         return app.client.chat_postMessage(channel=channel, **_reply_payload(text))
 
     gateway_app.start(slack_post=_mirror_post)
+    # After the gateway's version check, so a gateway user can be told too.
+    releases.start(lambda who, text: _dm(app.client, who, text))
     # Replies from Claude sessions (#542), only when some channel may send.
     _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
     if _as_users:

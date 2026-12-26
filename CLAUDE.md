@@ -21,6 +21,14 @@ does:
   which version they were upgraded to. Do not reimplement the version
   comparison or the state file -- `announce` owns both, so every mode announces
   on the same event.
+- **New-release message (#584)** -- call `releases.start(dm)` once at startup,
+  where `dm(user_id, text)` sends one person a direct message and raises when it
+  did not go out. `trusted_users` mixes transports, so `dm` has to route every
+  kind of id in it, as `slack_app._dm` does. It must reach a person and never a
+  channel, because it makes no privacy check. Skipping it does not break
+  anything visibly; operators on that mode never hear that a release is out. Do
+  not reimplement the schedule, the version comparison or the state --
+  `releases` owns all three.
 - **Resuming after an approval (#169)** -- when a parked request resolves,
   call `handler.resume(req_id, approved, command, result, ...)` and deliver the
   reply the same way a normal turn's reply is delivered, then surface whatever
@@ -140,7 +148,9 @@ Everything that posts goes through the check: through the gateway (Signal,
 Matrix), `gateway_app.send` withholds a post while the group is not closed, an approval card withheld that
 way is withdrawn for good, and nothing resumes a task because of it; on Slack,
 the turn, the resume after an approval, the upgrade announcement, the mirror
-from the gateway and the agent's own post tool each check first. The fix for a
+from the gateway and the agent's own post tool each check first. The new-release
+message (#584) makes no check because it cannot reach a channel: `slack_app._dm`
+takes only user ids, and `gateway_app.dm` only a person's address. The fix for a
 refused conversation is in the platform: make the Slack channel private and
 unshared; in Signal turn the group link off and set Add members to Only
 admins; in Matrix make the room invite-only and set Invite users to Admin.

@@ -2,8 +2,12 @@
 
 A command YOLT calls mutating is parked here with a short id instead of being
 dropped on the floor; a trusted user then approves it by id (admin_tools
-approve_command) and it runs. In-memory only: a restart clears the queue, which
-is the safe direction -- a stale approval is worse than being asked again.
+approve_command) and it runs.
+
+The queue lives in this process, and a copy of it in the state file (#589), so
+a restart can ask again instead of losing the question. Nothing in the copy is
+an approval: the next process judges each request afresh (reissue.py) and
+restore() parks the ones that still hold under new ids, for a new answer.
 
 This module is ingest-agnostic: it holds the queue, and each ingest renders its
 own approval surface over it (Slack posts Approve/Deny buttons -- #50).
@@ -42,6 +46,8 @@ approval card is the only other place a parked command is ever written down --
 so once that card is gone, the log is the sole surviving record of what was
 asked for. Commands are logged as repr: a newline in one would otherwise forge
 extra lines in a line-oriented log, in the very record this exists to trust.
+(The state file's copy is no such record: it forgets a request once it is
+resolved.)
 
 The command is scrubbed here, at the emission site, not left to the formatter
 redact.install_logging() wraps. That formatter is installed by the Slack ingest
@@ -51,18 +57,20 @@ run that bootstrap. A log file is durable in a way an approval card is not, so
 the one place that must not depend on who booted us is this one."""
 import itertools
 import logging
+import os
 import re
 import secrets
 import threading
 import time
 
-from . import redact
+from . import config, redact, state
 
 _PENDING = {}
 _ids = itertools.count(1)
-# Drawn fresh on every start and mixed into every id (#109). Nothing persists
-# it, deliberately: the whole point is that a previous boot's ids resolve to
-# nothing rather than to whatever has since reused their number.
+# Drawn fresh on every start and mixed into every id (#109). No process takes
+# over another's, deliberately: the whole point is that a previous boot's ids
+# resolve to nothing rather than to whatever has since reused their number. The
+# saved queue names it only to say whose copy it is (#589).
 #
 # 64 bits, not the 32 that would also read as "random enough". A repeat is not a
 # cosmetic clash here -- it is a card from a dead boot resolving to a live
@@ -79,6 +87,17 @@ _MAX = 50
 # that did run.
 _INFLIGHT = {}  # request id -> the request dict
 _LOCK = threading.Lock()
+# The state-file key of the saved queue (#589). By config file, because two
+# instances started from one clone share the state file, and one must never
+# re-issue the other's live cards.
+_STORE = f"approvals:{os.path.realpath(config._PATH)}"
+# Off until restore(): a script or a check that imports this module must not
+# write the live queue's copy. The state file's lock is taken inside _LOCK, never
+# the other way round.
+_SAVING = False
+# Requests of an earlier process that cannot be asked again, each still owed a
+# line in its thread saying so. Saved with the queue until the line is out.
+_OWED = []
 # A card that failed for a reason that may pass is retried on a later mention,
 # not the next one regardless (#376): the wait doubles from the first value up
 # to the cap, and a 429's Retry-After is honoured when it asks for longer. It
@@ -158,6 +177,170 @@ def from_this_boot(key):
     return retval
 
 
+def _clean(value):
+    """`value` with every string in it scrubbed, dict keys included."""
+    if isinstance(value, dict):
+        retval = {_clean(k): _clean(v) for k, v in value.items()}
+    elif isinstance(value, list):
+        retval = [_clean(v) for v in value]
+    else:
+        retval = redact.scrub(value)
+    return retval
+
+
+def _record(command, reason, payload):
+    """The part of a request that may be written to disk (#589): its text with
+    credentials taken out. `exact` says nothing was: a request whose text had
+    to change cannot be asked again, since what would run is not what is saved.
+    Its payload is dropped then, all but the kind."""
+    retval = {"command": redact.scrub(command), "reason": redact.scrub(reason), "payload": _clean(payload)}
+    retval["exact"] = retval["command"] == command and retval["payload"] == payload
+    if not retval["exact"] and payload:
+        retval["payload"] = {"kind": payload.get("kind")}
+    return retval
+
+
+# What an ingest noted about where a request's card is, by note() or
+# claim_unsurfaced(), and what a restart carries on from it.
+_WHERE = ("card_tried", "posted", "card_ts", "full_link", "anchor", "replaces")
+
+
+def _save(pending=None, lines=None, taking_over=False):
+    """Write the queue to the state file (#589); whether it was written. Caller
+    holds _LOCK.
+
+    Always the whole set, never one entry: a removal that forgot to erase its
+    record would re-issue a finished request on every restart, and a write that
+    failed is made good by the next one. A held request stays in, marked, until
+    release(): _RESOLVING, not _INFLIGHT, which finish() empties before the
+    command runs.
+
+    Never raises. A disk that is full must not lose a request that was just
+    parked, or leave one held for good; it costs the restart its copy, and the
+    log says so. Another process's set is left alone: after a restart the old
+    process may still be finishing, and its queue is not the live one."""
+    if not (_SAVING or taking_over):
+        return False
+    pending = _PENDING if pending is None else pending
+    try:
+        rows = []
+        for held, pool in ((False, pending), (True, _RESOLVING)):
+            for key, req in pool.items():
+                row = {"id": key, "held": held, **req["record"]}
+                row.update({k: req.get(k) for k in ("channel", "thread_ts", "requester", "refused", "parked_at")})
+                row.update({k: req[k] for k in _WHERE if req.get(k)})
+                # Who already answered a card of this thread's round (#519):
+                # they cap the resumed turn after a restart too.
+                row["resolvers"] = sorted(_RESOLVERS.get((req.get("channel"), req.get("thread_ts")), ()))
+                rows.append(row)
+        ours = {"boot": _NONCE, "open": rows, "owed": _OWED if lines is None else lines}
+        value, ok = state.update(_STORE, lambda old: ours if taking_over or not isinstance(old, dict)
+                                 or old.get("boot") in (None, _NONCE) else old)
+        retval = ok and value is ours
+        if not retval:
+            logging.error("approvals: the queue was not saved (%s); a restart now would go by the last "
+                          "copy that was", "the state file could not be written" if not ok
+                          else "another process has taken it over")
+    except Exception:  # noqa: BLE001 -- see above
+        logging.exception("approvals: the queue was not saved; a restart now would go by the last copy that was")
+        retval = False
+    return retval
+
+
+def saved():
+    """What the last process left in the state file (#589): (requests, owed
+    lines), each a list of dicts. Empty for anything it does not recognize."""
+    left = state.get(_STORE)
+    left = left if isinstance(left, dict) else {}
+    retval = tuple([r for r in (left.get(k) or []) if isinstance(r, dict) and r.get("id") and r.get("channel")]
+                   for k in ("open", "owed"))
+    return retval
+
+
+def restore(requests, lines):
+    """Take the saved queue over (#589): park `requests`, already judged by
+    this process, under ids of this boot, with `lines` still to be said, and
+    keep the copy up to date from here on. Whether it did.
+
+    One write replaces the old set with the new one, before anything is
+    parked. If it fails, nothing is: the old set is still there for the next
+    start, and a card posted now would be posted again by it."""
+    global _SAVING
+    fresh = {}
+    with _LOCK:
+        for req in requests:
+            answered = req.pop("resolvers", None)
+            if answered:
+                _RESOLVERS.setdefault((req["channel"], req["thread_ts"]), set()).update(answered)
+            fresh[f"{_NONCE}-{next(_ids)}"] = {
+                **req, "surfaced": False, "record": _record(req["command"], req["reason"], req["payload"])}
+        retval = _save({**_PENDING, **fresh}, lines, taking_over=True)
+        if retval:
+            _PENDING.update(fresh)
+            _OWED[:] = lines
+            _SAVING = True
+            for key, req in fresh.items():
+                logging.info("approvals: re-issued [%s] in %s as [%s]: %s", req["replaces"]["id"],
+                             req["channel"], key, repr(req["record"]["command"]))
+    return retval
+
+
+def note(key, **where):
+    """Record on a request where its card is (#589; the names are in _WHERE),
+    so the process after a restart can name it, find its thread and retire it.
+    A click can take the request before the post that carried it returns, so a
+    held one is looked up too."""
+    with _LOCK:
+        k = canonical(key)
+        req = _PENDING.get(k) or _RESOLVING.get(k)
+        if req is not None:
+            req.update(where)
+            _save()
+
+
+def reissued(mine):
+    """The re-issued requests whose card is not up yet, as (id, a copy of the
+    request), of the channels `mine` accepts (#589). One being posted right now
+    is among them: it may still fail."""
+    with _LOCK:
+        retval = [(k, dict(req)) for k, req in _PENDING.items()
+                  if req.get("replaces") and not req.get("posted") and mine(req["channel"])]
+    return retval
+
+
+def owe(key, why):
+    """Give up on the card of a re-issued request (#589): the request leaves the
+    queue unrun, and its thread is owed the line instead, under the id of the
+    card people saw. Whether it did. False for any other request, and for one
+    whose card is up or on its way: unsurface() a card that failed first."""
+    with _LOCK:
+        k = canonical(key)
+        req = _PENDING.get(k)
+        retval = req is not None and bool(req.get("replaces")) and not req.get("surfaced")
+        if retval:
+            logging.info("approvals: gave up on a card for [%s] in %s (%s): %s", k, req["channel"],
+                         repr(why), repr(req["record"]["command"]))
+            del _PENDING[k]
+            _OWED.append({**req["record"], **{w: req.get(w) for w in ("channel", "thread_ts", "anchor")},
+                          **req["replaces"], "why": why})
+            _save()
+    return retval
+
+
+def owed(mine):
+    """The lines still to be said, of the channels `mine` accepts (#589)."""
+    with _LOCK:
+        retval = [dict(row) for row in _OWED if mine(row["channel"])]
+    return retval
+
+
+def settle(key):
+    """The line owed for a request is out, or given up on (#589)."""
+    with _LOCK:
+        _OWED[:] = [row for row in _OWED if row["id"] != key]
+        _save()
+
+
 def add(command, channel, reason, refused=False, requester=None, thread_ts=None, payload=None):
     key = f"{_NONCE}-{next(_ids)}"
     # Logged before the queue is touched, for the same reason pop logs before
@@ -167,8 +350,9 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
     # The reason gets the same treatment as the command: yolt_gate renders its
     # own failures as "yolt error: <exc>", and a TimeoutExpired there carries
     # the classifier's argv -- which is the command, again, by another route.
+    record = _record(command, reason, payload)
     logging.info("approvals: parked [%s] in %s (%s): %s", key, channel,
-                 repr(redact.scrub(reason)), repr(redact.scrub(command)))
+                 repr(record["reason"]), repr(record["command"]))
     with _LOCK:
         _PENDING[key] = {
             "command": command, "channel": channel, "reason": reason, "surfaced": False,
@@ -200,12 +384,14 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
             # A structured call for a non-shell approval (#299). run_shell parks
             # a command string and run_approved executes it with tools.execute;
             # an MCP mutate parks this instead -- {"kind": "mcp", server, tool,
-            # arguments, url, timeout} -- and run_approved routes on the kind.
-            # Credentials are NOT here: only the server name, so headers are
-            # re-read from the live policy at execution.
+            # url_sha, arguments} -- and run_approved routes on the kind.
+            # Credentials are NOT here: only the server name, so its address
+            # and headers are re-read from the live policy at execution.
             "payload": payload,
             # For the age the "still waiting on" note restates (#528).
             "parked_at": _wall(),
+            # What of this the state file gets (#589).
+            "record": record,
         }
         # Overflow never evicts a held request (#103). acquire() leaves it in
         # the queue until the approve path pops it, so an oldest-first eviction
@@ -225,6 +411,7 @@ def add(command, channel, reason, refused=False, requester=None, thread_ts=None,
             if victim is None:
                 break
             _forget_deferred(_PENDING.pop(victim))
+        _save()
     retval = key
     return retval
 
@@ -318,8 +505,8 @@ _RESOLVING = {}  # request id -> the request dict
 # review): every other point of removal had an interleaving that dropped a
 # delegate's record before the resume that read their outcome. A round that
 # ends without a resume leaves its entry, which can only make a later resume
-# in the thread stricter; each entry is a few user ids, and a restart clears
-# them all.
+# in the thread stricter; each entry is a few user ids, and a restart keeps
+# only those of a thread it re-issues a card in (#589).
 _RESOLVERS = {}  # (channel, thread_ts) -> set of user ids
 # Requests held by a surface that will call resume when it is done: the ones
 # acquired with a resolver (#520 review). begin_resume waits on these only. A
@@ -515,7 +702,7 @@ def pending_details(channel, thread_ts):
     return retval
 
 
-def claim_unsurfaced(channel, thread_ts=None):
+def claim_unsurfaced(channel, thread_ts=None, anchor=None):
     """Requests in this channel that no ingest has rendered yet, marked as
     surfaced so a second call (or a second reply in the same thread) doesn't
     post duplicate buttons. Returns [(id, request), ...].
@@ -524,7 +711,12 @@ def claim_unsurfaced(channel, thread_ts=None):
     add and pop on theirs, and iterating _PENDING unsynchronized raises
     RuntimeError: dictionary changed size during iteration -- which would take
     out the reply that was about to show the buttons. The snapshot is built and
-    marked under the lock, then posted outside it."""
+    marked under the lock, then posted outside it.
+
+    A claim is also what tells a restart that the turn got as far as its cards
+    (#589): one never claimed belongs to a turn that was cut off. `anchor` is
+    whatever the ingest needs to find the thread again after one, when
+    `thread_ts` alone is not enough."""
     out = []
     now = _clock()
     with _LOCK:
@@ -550,7 +742,12 @@ def claim_unsurfaced(channel, thread_ts=None):
             # fallback for a caller that did not pass one.
             if req.get("thread_ts") is None:
                 req["thread_ts"] = thread_ts
+            req["card_tried"] = True
+            if anchor:
+                req["anchor"] = anchor
             out.append((key, req))
+        if out:
+            _save()
     retval = out
     return retval
 
@@ -612,11 +809,11 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
     since pending_in() and begin_resume() count it, every later approval in the
     thread resolved and then stopped, waiting on it.
 
-    Withdrawn is the direction the queue already takes on a restart: a request
-    nobody can see is worse than being asked again. Only a pending request is
-    withdrawn; a held one is being acted on by someone who quoted its id, and
-    is left to that surface. Logged before the delete, like acquire(), so a
-    fail-closed scrub leaves the request parked rather than gone unrecorded.
+    Withdrawn is the safe direction: a request nobody can see is worse than
+    being asked again. Only a pending request is withdrawn; a held one is being
+    acted on by someone who quoted its id, and is left to that surface. Logged
+    before the delete, like acquire(), so a fail-closed scrub leaves the request
+    parked rather than gone unrecorded.
     Returns the request, or None when there was nothing to withdraw. Nothing
     here runs the command.
 
@@ -647,6 +844,7 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
             logging.info("approvals: withdrew [%s] in %s (%s): %s",
                          k, req.get("channel"), repr(redact.scrub(why)), repr(redact.scrub(req["command"])))
             del _PENDING[k]
+            _save()
             retval = req
     return retval
 
@@ -707,6 +905,7 @@ def acquire(key, channel, by=None):
                 _CALLBACKS.add(k)
                 rk = (channel, req.get("thread_ts"))
                 _RESOLVERS.setdefault(rk, set()).add(by)
+            _save()
             retval = req
     return retval
 
@@ -759,11 +958,13 @@ def release(key):
     that acquired it is still standing."""
     with _LOCK:
         k = canonical(key)
-        _RESOLVING.pop(k, None)
+        was_held = _RESOLVING.pop(k, None) is not None
         _CALLBACKS.discard(k)
         req = _INFLIGHT.pop(k, None)
         if req is not None:
             _PENDING[k] = req
+        if was_held:
+            _save()
 
 
 def peek(key, channel):

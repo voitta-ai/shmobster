@@ -223,12 +223,15 @@ def _typed_command_ok(ctx, key, approve):
     user's "... you should be able to read any public repo!!!! Approve", with
     three cards open, had the card they likely meant withdrawn under them; the
     model then approved the other two, and both ran as that person's
-    approval."""
+    approval.
+
+    The bare word never decides a card re-issued after a restart (#589): it may
+    have been typed under the card that one replaces, whose answer is void."""
     verbs = ("approve", "approved") if approve else ("deny", "denied", "reject")
     if _names_card(ctx, key, verbs):
         return True
     bare = approvals.bare_decision(ctx.get("asker_text"))
-    retval = (bare is approve
+    retval = (bare is approve and not (approvals.peek(key, ctx.get("channel")) or {}).get("replaces")
               and approvals.pending_ids(ctx.get("channel"), ctx.get("thread_ts")) == [key])
     return retval
 
@@ -246,7 +249,8 @@ def _which_card(ctx, key, verb):
     done = {"approve": "approved", "deny": "denied"}[verb]
     retval = (f"Nothing was {done} for [{key}]: a typed {verb} counts only when the person's own "
               f"message names the card ('{verb} <id>'), or is just '{verb}' while one card is open "
-              f"here.{open_} Ask them which one they mean; do not choose for them.")
+              f"here that was not re-issued after a restart.{open_} Ask them which one they mean; do "
+              "not choose for them.")
     return retval
 
 

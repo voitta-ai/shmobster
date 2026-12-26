@@ -11,8 +11,8 @@ uses, rather than a second pattern list that drifts from it. Its markers name
 the shape (`[REDACTED:github-token]`), so a redacted record stays diagnosable.
 
 On top of that, one thing YOLT cannot know: **the secrets this process holds**.
-Every Slack token, waterfall api_key and per-channel policy `env` value is
-redacted by exact match, so a credential in a format nobody anticipated is still
+Every Slack token, waterfall api_key, the gateway token, the image API key and
+every per-channel policy `env` value is redacted by exact match, so a credential in a format nobody anticipated is still
 caught when it is one of ours.
 
 **Fails loudly, never open.** If `secret_redact` cannot be imported, `scrub()`
@@ -24,6 +24,7 @@ Redaction happens at collection (the tool result), not only at render, so every
 downstream copy -- model context, vendor-side logs, the Slack message -- inherits
 it."""
 import importlib.util
+import json
 import logging
 import os
 
@@ -73,7 +74,8 @@ def require():
 def known_values():
     """Secrets this process holds, longest first -- so a value containing a
     shorter one is masked whole instead of leaving a tail behind."""
-    values = [config.SLACK_BOT_TOKEN, config.SLACK_APP_TOKEN]
+    values = [config.SLACK_BOT_TOKEN, config.SLACK_APP_TOKEN, config.GATEWAY_TOKEN,
+              config.IMAGES.get("api_key")]
     for vendor in config.WATERFALL:
         values.append(vendor.get("api_key") or "")
     for policy in list(config.CHANNEL_POLICIES.values()) + [config.DEFAULT_POLICY]:
@@ -88,11 +90,11 @@ def known_values():
         for server in (policy.get("mcp") or {}).values():
             for value in (server.get("headers") or {}).values():
                 values.append(value)
-    retval = sorted(
-        {v for v in values if isinstance(v, str) and len(v) >= _MIN_VALUE_LEN},
-        key=len,
-        reverse=True,
-    )
+    values = {v for v in values if isinstance(v, str) and len(v) >= _MIN_VALUE_LEN}
+    # A quote, a backslash or an accent reads differently inside JSON text, such
+    # as the arguments on an MCP card, so that form of a value counts too (#589).
+    values |= {json.dumps(v, ensure_ascii=a)[1:-1] for v in values for a in (True, False)}
+    retval = sorted(values, key=len, reverse=True)
     return retval
 
 

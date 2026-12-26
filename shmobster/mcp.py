@@ -35,6 +35,7 @@ Three rules, each matching how shell commands already work:
 `include_folders` on every search, or it searches every indexed folder). They
 override whatever the model passes and are dropped from the schema the model
 sees, so the model neither has to supply them nor can change them."""
+import hashlib
 import logging
 import re
 
@@ -182,17 +183,28 @@ def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None):
     return retval
 
 
+_PARKS = "MCP {label}: a mutating tool parks for approval"
+
+
+def _url_sha(url):
+    """A parked call names its server's address by this, never by the address:
+    a queued request is written to disk (#589), and a url in the policy can
+    carry an expanded credential."""
+    retval = hashlib.sha256((url or "").encode("utf-8")).hexdigest()[:16]
+    return retval
+
+
 def _park(entry, merged, label, channel, thread_ts, user_id):
     import json as _json
     # The card shows the server, the tool and the ARGUMENTS -- never the headers,
     # which hold the credential. The queued request stores the server name, not
-    # its headers; execution re-reads them from the live policy (#299).
+    # its address or headers; execution re-reads them from the live policy (#299).
     command = f"MCP {label}({_json.dumps(merged, sort_keys=True)})"
     payload = {"kind": "mcp", "server": entry["server"], "tool": entry["tool"],
-               "url": entry["url"], "timeout": entry["timeout"], "arguments": merged}
+               "url_sha": _url_sha(entry["url"]), "arguments": merged}
     # One string for the card and the model (#528): they used to differ, and
     # the model can only quote the card's words if it is given them.
-    why = f"MCP {label}: a mutating tool parks for approval"
+    why = _PARKS.format(label=label)
     req_id = approvals.add(command, channel, why,
                            requester=user_id, thread_ts=thread_ts, payload=payload)
     retval = (
@@ -210,15 +222,46 @@ def _park(entry, merged, label, channel, thread_ts, user_id):
     return retval
 
 
+def recheck(payload, policy):
+    """(ok, why): whether a parked call is still one this policy would let a
+    human approve (#589), and the reason a card for it gives today. Not ok when
+    the tool is gone, when the server answers elsewhere now -- the live
+    headers are not for the old address -- or when the policy forces other
+    arguments than the ones the card showed. From the policy alone, no network."""
+    server, tool = payload["server"], payload["tool"]
+    label = f"{server}.{tool}"
+    cfg = _servers(policy).get(server) or {}
+    allowed = cfg.get("tools") or {}
+    spec = allowed.get(tool) or {}
+    if tool not in allowed:
+        retval = (False, f"MCP {label} is not allowed here any more")
+    elif _url_sha(cfg.get("url")) != payload["url_sha"]:
+        retval = (False, f"the address of MCP server {server} has changed")
+    elif any(k not in payload["arguments"] or payload["arguments"][k] != v
+             for k, v in (spec.get("defaults") or {}).items()):
+        retval = (False, f"the policy forces other arguments on MCP {label} now")
+    elif spec.get("mode", "read") == "mutate":
+        retval = (True, _PARKS.format(label=label))
+    else:
+        retval = (True, f"MCP {label}: the policy would now run it without asking")
+    return retval
+
+
 def run_payload(payload, channel):
     """Execute an approved MCP mutate (#299). Called from admin_tools.run_approved
-    for a request whose payload kind is 'mcp'. Headers are re-read from the live
-    policy here, so the credential never lived in the queued request."""
-    server_cfg = _servers(policy_mod.resolve(channel)).get(payload["server"], {}) if channel else {}
+    for a request whose payload kind is 'mcp'. The server's address and headers
+    are re-read from the live policy here, so the credential never lived in the
+    queued request, and never goes to an address the policy has left (#589)."""
+    policy = policy_mod.resolve(channel)
+    ok, why = recheck(payload, policy)
+    if not ok:
+        retval = f"BLOCKED by channel policy: {why}"
+        return retval
+    server_cfg = _servers(policy)[payload["server"]]
     try:
-        retval = mcp_client.call_tool(payload["url"], payload["tool"],
-                                      payload.get("arguments") or {},
-                                      _headers(server_cfg), payload.get("timeout"))
+        retval = mcp_client.call_tool(server_cfg["url"], payload["tool"],
+                                      payload["arguments"], _headers(server_cfg),
+                                      server_cfg.get("timeout") or mcp_client._DEFAULT_TIMEOUT)
     except mcp_client.MCPError as exc:
         retval = f"MCP {payload['server']}.{payload['tool']} failed: {exc}"
     return retval

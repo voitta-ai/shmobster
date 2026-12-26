@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -136,8 +136,8 @@ def _earlier_files(msgs, cur_ts, save_under, no_save):
 # (channel, thread_ts) -> the file refs of the mention that started the task in
 # that thread (#362). Refs only, never bytes: a resume re-fetches them through
 # attachments.to_parts, so the type and size caps and the Slack-only download
-# rule are the same ones the original turn went through. In memory, like the
-# parked requests they serve -- a restart drops both together.
+# rule are the same ones the original turn went through. In memory only: after a
+# restart a re-issued card (#589) resumes its task from the thread, without them.
 _TASK_FILES = {}
 _TASK_FILES_MAX = 200
 _TASK_FILES_PER_THREAD = 10
@@ -180,8 +180,9 @@ _MARK_DONE = "white_check_mark"
 _MARK_WAITING = "raised_hand"
 _MARK_FAILED = "x"
 # (channel, thread_ts) -> ts of the messages in that thread marked waiting, so
-# the turn or resume that ends the task can mark them done. In memory, like the
-# parked requests they mirror: a restart drops both together.
+# the turn or resume that ends the task can mark them done. In memory only: a
+# message that waited through a restart keeps its raised hand, though a re-issued
+# card (#589) may finish its task.
 _AWAITING = {}
 _AWAITING_MAX = 200
 
@@ -383,15 +384,14 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
     the thread says so -- with the id only, since the command is the likeliest
     thing the card choked on.
 
-    If the thread was only waiting on this one -- another request here was
-    resolved while it was parked, and that resume was refused -- the thread is
-    resumed from that outcome now, after the note, so the resumed turn reads
-    the withdrawal. A thread whose only request was withdrawn is not resumed:
-    take_deferred() has nothing for it."""
-    if not _rejected(exc) and approvals.unsurface(req_id, retry_after=_retry_after(exc)):
+    One re-issued after a restart becomes the line that it is lost (#589),
+    which is tried until it is out: a note sent now would meet the same outage."""
+    # Called for a rejected card too: owe() takes only one that is not on its way.
+    may_pass = approvals.unsurface(req_id, retry_after=_retry_after(exc))
+    if may_pass and not _rejected(exc):
         _schedule_retry(client, channel, thread_ts, req_id)
         return
-    if approvals.withdraw(req_id) is None:
+    if approvals.owe(req_id, reissue.CARD_FAILED) or approvals.withdraw(req_id) is None:
         return
     try:
         client.chat_postMessage(
@@ -402,6 +402,17 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
         )
     except Exception:
         logging.exception("could not report the withdrawn request %s", req_id)
+    _carry_on(client, channel, thread_ts)
+
+
+def _carry_on(client, channel, thread_ts):
+    """A request of this thread is gone unrun, and the thread has been told.
+
+    If the thread was only waiting on this one -- another request here was
+    resolved while it was parked, and that resume was refused -- the thread is
+    resumed from that outcome now, after the note, so the resumed turn reads
+    the withdrawal. A thread whose only request was withdrawn is not resumed:
+    take_deferred() has nothing for it."""
     outcome = approvals.take_deferred(channel, thread_ts)
     if outcome is not None:
         _resume_thread(client, channel, thread_ts, outcome["req_id"],
@@ -437,6 +448,33 @@ def _deliverable(client, channel, thread_ts):
     return False
 
 
+def _retire_old(client, channel, old, req, note):
+    """Take the buttons off a card from before a restart (#589), once its
+    replacement, or the line that it is lost, is up: posting that read the
+    channel's privacy a moment ago. Never raises; a card left as it was still
+    resolves to nothing, and a press on it says so."""
+    if not old.get("card_ts"):
+        return
+    try:
+        client.chat_update(channel=channel, ts=old["card_ts"], text=redact.scrub(f"Expired [{old['id']}]"),
+                           blocks=slack_blocks.withdrawn(old["id"], {**req, **old, "replaces": None}, note))
+    except Exception:  # noqa: BLE001 -- see above
+        logging.exception("could not retire the card for %s", old["id"])
+
+
+def _say_lost(client, row):
+    """A request from before a restart that is not asked again (#589): the line
+    in its thread, then its old card. Whether the line is out."""
+    said = SlackSurface(client).post(
+        row["channel"], row.get("thread_ts"),
+        f":warning: {slack_blocks.escape(reissue.text(row))}\n{slack_blocks.code_block(reissue.excerpt(row))}")
+    if said:
+        _retire_old(client, row["channel"], row, row, "Not asked again after a restart: see the note in this thread.")
+        # On its own thread: a resumed turn takes minutes, and other lines wait.
+        threading.Thread(target=_carry_on, args=(client, row["channel"], row.get("thread_ts")), daemon=True).start()
+    return said
+
+
 def _post_pending(client, channel, thread_ts):
     """Render any newly parked commands as button messages in this thread."""
     if not _deliverable(client, channel, thread_ts):
@@ -460,11 +498,15 @@ def _post_pending(client, channel, thread_ts):
                 text=redact.scrub(slack_blocks.approval_text(req_id, req)),
                 blocks=slack_blocks.approval(req_id, req),
             )
-            # Kept so a withdrawal can retire this card in place (#350).
+            # Kept so a withdrawal (#350), or the process after a restart
+            # (#589), can retire this card in place.
             try:
-                req["card_ts"] = resp.get("ts") if resp is not None else None
+                card_ts = resp.get("ts") if resp is not None else None
             except Exception:  # noqa: BLE001 -- only the in-place rewrite is lost
-                req["card_ts"] = None
+                card_ts = None
+            approvals.note(req_id, posted=True, card_ts=card_ts)
+            if req.get("replaces"):
+                _retire_old(client, channel, req["replaces"], req, f"Replaced by [{req_id}] after a restart.")
         except Exception as exc:
             logging.exception("could not post approval buttons for %s", req_id)
             _card_failed(client, channel, thread_ts, req_id, exc)
@@ -573,8 +615,9 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         if stale_boot:
             note = (f":information_source: [{req_id}] is from before a restart, so that "
                     "request no longer exists -- ids are per-boot on purpose, so an old "
-                    "card can never resolve to a newer request. Nothing is lost but the "
-                    "card: ask again, and if it still needs approval you get a fresh one.")
+                    "card can never resolve to a newer request. If it was still open, look "
+                    "for a newer card in this thread that names it; if there is none, ask "
+                    "again.")
         else:
             note = (f":information_source: [{req_id}] is not pending here -- it was already "
                     "acted on, or it belongs to another channel.")
@@ -1300,6 +1343,10 @@ def main():
             return None
         return app.client.chat_postMessage(channel=channel, **_reply_payload(text))
 
+    # The approvals the last process left open (#589), judged and parked again
+    # before either ingest can take a message: a typed answer must find the
+    # queue as it is going to be. Each ingest posts its own once it is up.
+    reissue.take_over()
     gateway_app.start(slack_post=_mirror_post)
     # After the gateway's version check, so a gateway user can be told too.
     releases.start(lambda who, text: _dm(app.client, who, text))
@@ -1317,6 +1364,10 @@ def main():
     # Deaf-but-alive is the failure mode KeepAlive cannot see (#66), so we watch
     # the connection ourselves and exit when it stops hearing Slack.
     watchdog.start(socket_mode.client, config.WATCHDOG_TIMEOUT_SEC)
+    # Last, so nothing above can still stop the boot once a card is up.
+    reissue.deliver(lambda channel: ":" not in channel,
+                    lambda channel, thread_ts: _post_pending(app.client, channel, thread_ts),
+                    lambda row: _say_lost(app.client, row))
     socket_mode.start()
 
 

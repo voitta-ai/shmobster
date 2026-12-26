@@ -49,6 +49,26 @@ does:
   resume from `approvals.take_deferred(channel, thread_ts)` if it returns an
   outcome. A parked request no human can see still counts as parked, and holds
   the thread's resume forever.
+- **Asking again after a restart (#589)** -- once the mode can post, call
+  `reissue.deliver(mine, cards, line)` once. `mine(channel)` accepts this mode's
+  conversations. `cards(channel, thread_ts)` is the surfacing pass a turn ends
+  with. `line(row)` posts `reissue.text(row)` and `reissue.excerpt(row)` in the
+  row's thread, and returns whether they went out. In the surfacing pass, call
+  `approvals.note(req_id, posted=True)` when a card is up (with `card_ts=` if a
+  card can be edited later), and show the id in `req["replaces"]` on a card that
+  has one. If the thread id alone does not lead back to the thread, pass
+  `anchor=` to `approvals.claim_unsurfaced`; it comes back on the request and the
+  row. When a card is given up or rejected, call `approvals.unsurface` (for a
+  rejected one too) and then `approvals.owe(req_id, reissue.CARD_FAILED)`, before
+  `approvals.withdraw`. True means that the request was a re-issued one and is
+  such a row now: withdraw nothing and say nothing yet. Once `line` got a row
+  out, resume from `approvals.take_deferred` as above, on a thread of its own. A
+  bare "approve" must not decide a card that has `replaces`: it may have been
+  typed under the old one. Skipping all this does not look broken: the requests
+  are parked again, but their cards wait for the next turn in the thread, and a
+  request that was lost is never mentioned. Do not save or re-judge a request
+  yourself: `approvals` owns the saved copy, and `reissue.take_over()` the
+  judging, once per process and before any ingest starts.
 - **Answers to cards hold them (#620)** -- the moment a message arrives,
   before reading history or files, call `handler.answer_hold(text, channel,
   thread_ts, user_id, via_app)` and pass what it returns to
@@ -146,9 +166,11 @@ default to "warn".
 
 Everything that posts goes through the check: through the gateway (Signal,
 Matrix), `gateway_app.send` withholds a post while the group is not closed, an approval card withheld that
-way is withdrawn for good, and nothing resumes a task because of it; on Slack,
-the turn, the resume after an approval, the upgrade announcement, the mirror
-from the gateway and the agent's own post tool each check first. The new-release
+way is withdrawn for good (one re-issued after a restart only once the group is
+known to be open; until then it is tried again through the same check, #589), and
+nothing resumes a task because of it; on Slack, the turn, the resume after an approval, the cards and lines after a restart
+(#589), the upgrade announcement, the mirror from the gateway and the agent's own
+post tool each check first. The new-release
 message (#584) makes no check because it cannot reach a channel: `slack_app._dm`
 takes only user ids, and `gateway_app.dm` only a person's address. The fix for a
 refused conversation is in the platform: make the Slack channel private and

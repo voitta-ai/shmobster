@@ -1310,11 +1310,11 @@ as a copy, so the other parts show as the agent's own words there.
   members of each room at boot.
 - **Each member keeps its own policy** (`cwd`, grants, credentials), unless it has a
   `link`. An approval card is decided only where it was posted.
-- **A Signal group or a Matrix room can be read once a message to or from the agent
-  has gone through it** on this version; the upgrade announcement is one. Until then it
-  is left out, and so it is after someone joins or leaves, until the next such message.
-  The gateway does not say which group a label stands for now, so a changed membership
-  counts as another group.
+- **A Signal group or a Matrix room can be read once the agent has written there** on
+  this version: an answer, or the upgrade announcement. Until then it is left out, and so
+  it is after someone joins or leaves, until the agent's next message there. The gateway
+  does not say which group a label stands for now, so a changed membership counts as
+  another group.
 - **Every turn in a room costs more**: up to about 3000 tokens for each other member,
   and the time to read them, which is cut off at 10 seconds.
 

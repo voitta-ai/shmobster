@@ -1518,7 +1518,6 @@ def _guard(fn, data, *args):
     # Every lane, not only turns: an approval can be the first message after a
     # restart (#589), and the turn it resumes reads the history by this.
     _CONVERSATIONS[channel] = data.get("conversation_id")
-    _learn(channel, data.get("conversation_id"))
     if _group(channel) is not None and not _tool(data):   # a tool post is never a member
         sender_id = (data.get("sender") or {}).get("id")
         sender = _member(channel, sender_id)
@@ -1910,15 +1909,21 @@ def _people(channel):
 
 def _learn(channel, conversation_id):
     """Keep a listed conversation's gateway id across restarts, for its room
-    (#636): another conversation's turn reads its history by it. The gateway
-    gives the id only with a message, in or out, and the id is the group's, while
-    the privacy check goes by the label. A label can be given to another group in
-    gateway.yaml, and then only who is in it tells the two apart."""
+    (#636): another conversation's turn reads its history by it. The id is the
+    group's, while the privacy check goes by the label, and gateway.yaml can give
+    a label to another group. So the id comes from a message sent there, which
+    went to the group that has the label now; an event may be older than that.
+    Later, who is in the group tells whether the label is still the same one's.
+
+    shortcut: two groups with the same people pass for each other after their
+    labels were swapped, until this agent writes in either; take the id from the
+    members report once the gateway puts it there."""
     if not conversation_id or _group(channel) is None:
         return
     entry = [conversation_id, _people(channel)]
     if (state.get(_IDS) or {}).get(channel) != entry:
-        state.update(_IDS, lambda ids: {**(ids or {}), channel: entry})
+        state.update(_IDS, lambda ids: {**{c: e for c, e in (ids or {}).items() if e[0] != conversation_id},
+                                        channel: entry})
 
 
 def _room_rows(channel, asker):
@@ -1929,7 +1934,7 @@ def _room_rows(channel, asker):
     cid, people = (state.get(_IDS) or {}).get(channel) or (None, None)
     why = _closed(channel) if _READY else ["the gateway is not answering"]
     if not why and (not cid or people != _people(channel)):
-        why = ["it can be read only after a message to me, or from me, there"]
+        why = ["it can be read only after I have written there"]
     if why:
         retval = (None, "; ".join(why))
         return retval

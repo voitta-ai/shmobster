@@ -2774,7 +2774,8 @@ What a notice may say is an allowlist, by exact key:
 
 - **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
   `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
-  `unattended`, `show_usage` and `images`; trusted users added, as mentions
+  `unattended`, `show_usage` and `images` ("image settings changed" for a
+  change inside the `images` block); trusted users added, as mentions
   in their own transport and a count elsewhere, and removed, as a count, never
   an id; and the waterfall by model name, or only "changed" when a name is a
   `${VAR}` reference.

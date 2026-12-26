@@ -104,8 +104,13 @@ def snapshot(channel):
             continue
         if key in VALUES or key == NOTE_KEY:
             retval[key] = value
+        elif key == "images":
+            # On or off, and the block itself as a digest: a changed daily
+            # image cap is a change too, named without its values.
+            retval[key] = True
+            retval["_images"] = "#" + _digest(value)
         elif key in SWITCHES:
-            retval[key] = bool(value) if key != "images" else True
+            retval[key] = bool(value)
         else:
             retval[key] = "#" + _digest(value)
     for key in _OWN_ONLY:
@@ -149,6 +154,8 @@ def changes(old, new, channel=None):
     for key, label in SWITCHES.items():
         if bool(old.get(key)) != bool(new.get(key)):
             lines.append(f"{label} is now {'on' if new.get(key) else 'off'}")
+    if old.get("images") and new.get("images") and old.get("_images") != new.get("_images"):
+        lines.append("image settings changed")
     before, after = set(old.get("_trusted") or ()), set(new.get("_trusted") or ())
     added = sorted(u for u in config.trusted_in(channel) if _digest(u) in after - before) if channel else []
     if added:

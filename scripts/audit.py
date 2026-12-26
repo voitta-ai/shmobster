@@ -22,11 +22,12 @@ def accepted(today):
     """The advisory ids accepted on `today`. Prints every entry."""
     ids = []
     for n, entry in enumerate(tomllib.loads(ACCEPTED.read_text()).get("accept", []), 1):
-        vuln, expires, reason = entry.get("id"), entry.get("expires"), entry.get("reason")
+        block = entry if isinstance(entry, dict) else {}     # [accept], in single brackets, is no list of blocks
+        vuln, expires, reason = block.get("id"), block.get("expires"), block.get("reason")
         if not (isinstance(vuln, str) and vuln.strip() and type(expires) is datetime.date
                 and isinstance(reason, str) and reason.strip()):
-            sys.exit(f"{ACCEPTED.name}, entry {n}: needs an id, a reason and an expires date "
-                     "(2027-01-31, without quotes)")
+            sys.exit(f"{ACCEPTED.name}, entry {n}: must be an [[accept]] block with an id, a reason and "
+                     "an expires date (2027-01-31, without quotes)")
         if today > expires:
             print(f"no longer accepted, expired on {expires}: {vuln}: {reason}", flush=True)
         else:

@@ -81,9 +81,11 @@ does:
   position in the state file, and a record of each message taken, written before
   its turn starts, so that a restart neither skips nor repeats one. Once contact
   is back, go by the age of a message sent before that: up to
-  `handler.FRESH_SEC`, pass `late=True` to `handler.handle()` and take no
-  `answer_hold` for it; up to a day, only ask in its thread whether it is still
-  wanted; older, only log it. `slack_catchup.admit` does this for Slack. Give a
+  `handler.FRESH_SEC`, answer it, and take no `answer_hold` for it; up to a day,
+  only ask in its thread whether it is still wanted; older, only log it. Pass
+  every turn's `handler.handle()` a `late` function that says whether the agent
+  was offline after the message was sent, for an outage or a sleep can also come
+  while the turn runs. `slack_catchup.admit` does this for Slack. Give a
   message back only when its turn never started. Skipping it does not look
   broken: a message is lost and nobody is told, or an `approve` typed hours ago
   decides a card. The gateway ingest keeps a position and nothing else.

@@ -21,14 +21,17 @@ and goes by its age when it was sent before contact came back:
 - up to a day: not acted on; the thread is asked whether it is still wanted;
 - older: logged.
 
-A message that late never approves, denies or grants anything: whoever wrote it
-could not see what happened since (`late=True`, enforced in handler).
+A message from before the agent was offline never approves, denies or grants
+anything: whoever wrote it could not see what happened since. That includes one
+Slack delivered in time, whose turn an outage or a sleep then held up. admit()
+hands the turn a function that knows, `late`, and handler enforces it.
 
 **Nothing is skipped quietly.** `_BEHIND` holds each channel that may still have
 a message nobody took, from when, and is saved with the position. A channel
 leaves it when its read worked and every message found there was taken. A read
 that fails is logged and made again; one cut short by a limit says what it did
-not look at.
+not look at. A message that was taken and then could not be dealt with is given
+back: it stays on record as owed, with its thread, and its channel is read again.
 
 What it cannot find: a mention in a thread that is older than the channel's last
 page of messages and that this agent had no part in lately. Slack has no call
@@ -81,6 +84,7 @@ _RUN = _ASK = None     # what start() was given
 _FLOOR = 0.0           # the first start with this module: before it another version answered
 _BEHIND = {}           # channel -> a message newer than this may not have been taken there
 _FAILED = set()        # the channels in _BEHIND to read again
+_TO_READ = set()       # the ones the pass under way has not come to yet
 _QUEUED = set()        # (channel, ts) found and not taken yet
 _LINES = {}            # (channel, thread) -> the found messages waiting there, oldest first
 _WORK = queue.Queue()  # keys of _LINES
@@ -102,7 +106,7 @@ class _Contact:
         self.lost = None       # when a gap began that the read under way does not cover
         self.heard = at        # the newest proof
         self.out = True        # no connection has lasted _HOLD_SEC since contact was lost
-        self.back = None       # when contact came back; older messages are late
+        self.back = None       # since when there is contact, None without; older messages are late
         self._sid = None
         self._held = 0.0
         self._wall, self._mono = time.time(), time.monotonic()
@@ -119,18 +123,21 @@ class _Contact:
         if slept or sid != self._sid:
             self._sid, self._held = sid, mono
             if self.out:
-                self.back = None
-        if not self.out and wall - self.heard > _GAP_SEC:
-            self.out, self.back = True, None
-            if not self.owed:
-                self.owed, self.at = True, self.heard
-            elif self.lost is None:
-                self.lost = self.heard
+                # Seen now, but it can be as old as the last look.
+                self.back = None if sid is None else wall - _POLL_SEC
+        if self.back is not None and wall - max(self.heard, self.back) > _GAP_SEC:
+            self.back = None
+            if not self.out:
+                self.out = True
+                if not self.owed:
+                    self.owed, self.at = True, self.heard
+                elif self.lost is None:
+                    self.lost = self.heard
         alive, queued = watchdog._probe_processing(self._socket)
         drained = alive is not False and queued in (0, watchdog._MISSING)
         if pong is not None and wall - pong <= _PONG_SEC and drained:
-            if self.out and self.back is None:
-                self.back = pong
+            if self.back is None:      # the connection from before came to life again
+                self.back, self._held = pong, mono
             self.heard = pong
             if mono - self._held >= _HOLD_SEC:
                 self.out = False
@@ -170,7 +177,18 @@ def _records(saved):
     return retval
 
 
-def _take(event, asked):
+def _entry(event, **more):
+    retval = {"at": round(time.time(), 1), "thread": event.get("thread_ts") or event.get("ts"), **more}
+    return retval
+
+
+def _taken(saved, key):
+    entry = (saved or {}).get(key)
+    retval = isinstance(entry, dict) and not entry.get("owed")
+    return retval
+
+
+def _take(event):
     """(taken, on record) for one message: taken False when it was before, by
     this process or an earlier one."""
     key = _key(event)
@@ -180,90 +198,94 @@ def _take(event, asked):
         _MINE[key] = None
         if len(_MINE) > 5000:
             del _MINE[next(iter(_MINE))]
-    entry = {"at": round(time.time(), 1), "thread": event.get("thread_ts") or event.get("ts")}
-    if asked:
-        entry["asked"] = True
     new = []
 
     def add(saved):
         saved = _records(saved)
-        if key not in saved:
-            saved[key] = entry
+        if not _taken(saved, key):
+            saved[key] = _entry(event)
             new.append(key)
         return saved
     value, ok = state.update(_TAKEN, add, default={})
-    retval = (bool(new) or (not ok and key not in (value or {})), ok)
+    retval = (bool(new) or (not ok and not _taken(value, key)), ok)
     return retval
 
 
 def _give_back(event):
-    """Not taken after all: another delivery, or the next read, may take it."""
+    """Not taken after all: another delivery, or the next read, may take it. Its
+    thread stays on record, or that read would not know to look there."""
     key = _key(event)
     with _LOCK:
         _MINE.pop(key, None)
-    state.update(_TAKEN, lambda saved: {k: v for k, v in (saved or {}).items() if k != key}, default={})
+    state.update(_TAKEN, lambda saved: {**_records(saved), key: _entry(event, owed=True)}, default={})
 
 
-def _asked_lately(event):
-    """Whether this thread was already asked in the last hour: several old
-    mentions in one thread get one question."""
-    thread = event.get("thread_ts") or event.get("ts")
-    retval = any(v.get("asked") and v.get("thread") == thread and time.time() - v["at"] < 3600
-                 and k.startswith(f"{event.get('channel')}:")
-                 for k, v in _records(state.get(_TAKEN)).items())
-    return retval
+def _first_to_ask(event):
+    """Whether this message is the one to ask about its thread: several old ones
+    in one thread get one question an hour. On record before it is posted."""
+    first = True
+
+    def claim(saved):
+        nonlocal first
+        saved, mine = _records(saved), _entry(event, asked=True)
+        first = not any(v.get("asked") and v.get("thread") == mine["thread"] and mine["at"] - v["at"] < 3600
+                        and k.startswith(f"{event.get('channel')}:") for k, v in saved.items())
+        if first:
+            saved[_key(event)] = mine
+        return saved
+    state.update(_TAKEN, claim, default={})
+    return first
 
 
-def _late(ts):
-    """Whether a message Slack delivers now was sent before contact came back."""
+def _back():
+    """_Contact.back as of now, or 0 when nothing watches the connection."""
     with _LOCK:
         if _CONTACT is None:
-            return False
-        _CONTACT.look()    # the event can be here before the next poll
-        back = _CONTACT.back
-        if back is None and _CONTACT.out:
-            # The connection is too new for its first pong.
-            back = time.time() - _POLL_SEC
-    retval = back is not None and ts < back
+            return 0
+        _CONTACT.look()    # an event can be here before the next poll
+        retval = _CONTACT.back
     return retval
 
 
-def admit(event, run, ask, settled=None):
-    """Take one message, live or found, and do what its age allows: `run(late)`
-    is its turn, False when it never started, and `ask(age)` posts the question
-    and returns whether that needs no other try. A found one passes
-    `settled(ok)`: called once nothing more is owed for it (ok), or once it has
-    to be found again."""
-    ts = float(event.get("ts") or 0)
-    late = settled is not None or _late(ts)
-    age = time.time() - ts if late else 0
-    old = handler.FRESH_SEC < age <= _ASK_SEC
-    # Before this message is itself on record.
-    quiet = old and _asked_lately(event)
-    taken, on_record = _take(event, asked=old)
-    done = settled or (lambda ok: None)
+def admit(event, run, ask, found=False):
+    """Take one message, live or found by a read, and do what its age allows.
+    `run(late)` is its turn. It asks `late()` whenever that matters: whether the
+    agent was offline after the message was sent, which can also happen while
+    the turn runs. It returns False when it never started, because it waited for
+    the network until the message was old. `ask(age)` posts the question, and
+    returns whether that needs no other try."""
+    ts, back = float(event.get("ts") or 0), _back()
+    came_late = found or back is None or ts < back
+
+    def late():
+        retval = came_late or _back() != back
+        return retval
+    done = functools.partial(_settled, event.get("channel"), event.get("ts"))
+    taken, on_record = _take(event)
     if not taken:
         done(True)
-    elif settled is not None and not on_record:
+        return
+    if found and not on_record:
         # A restart would run it again. A live one is answered all the same.
         _give_back(event)
         done(False)
-    elif age <= handler.FRESH_SEC:
-        started = run(late) is not False
-        if not started:
-            _give_back(event)
-        done(started)
-    elif old:
-        ok = quiet or ask(age)
-        if not ok:
-            _give_back(event)
-        logging.info("catch-up: %s was sent ~%d min ago: %s", _key(event), age // 60,
-                     "its thread was already asked" if quiet else "asked whether it is still wanted" if ok
-                     else "could not ask")
-        done(ok)
-    else:
+        return
+    if (not came_late or time.time() - ts <= handler.FRESH_SEC) and run(late) is not False:
+        done(True)
+        return
+    age = time.time() - ts
+    if age > _ASK_SEC:
         logging.warning("catch-up: %s was sent at %s, over a day ago; not answered", _key(event), _clock(ts))
         done(True)
+        return
+    first = _first_to_ask(event)
+    ok = not first or ask(age)
+    if not ok:
+        _give_back(event)
+    logging.info("catch-up: %s was sent ~%d min ago: %s", _key(event), age // 60,
+                 "its thread was already asked" if not first else "asked whether it is still wanted" if ok
+                 else "could not ask; it will be tried again")
+    done(ok)
 
 
 def heard(event):
@@ -355,9 +377,9 @@ def _reacted(message):
     return retval
 
 
-def _missed(channel, kind, since, back):
+def _missed(channel, kind, since, until):
     """The messages in `channel` after `since` that no turn was started for,
-    oldest first, up to `back`: Slack delivers the later ones. With them the
+    oldest first, up to `until`: Slack delivers the later ones. With them the
     error of a thread that could not be read, or None: the rest is still worth
     having. Raises when nothing could be read."""
     why = slack_privacy.closed(_CLIENT, channel)
@@ -396,12 +418,14 @@ def _missed(channel, kind, since, back):
         if more:
             logging.warning("catch-up: thread %s in %s has more than %d replies since %s; the rest was not looked at",
                             thread, channel, _PAGE * _PAGES, _clock(since))
-    taken = _records(state.get(_TAKEN))
+    saved = _records(state.get(_TAKEN))
     found = {}
     for message in seen:
         event = {**message, "channel": channel, "channel_type": kind}
-        if (since < float(event["ts"]) < back and _addressed(event) and not _reacted(event)
-                and _key(event) not in taken):
+        at, entry = float(event["ts"]), saved.get(_key(event))
+        # One given back is owed even if Slack delivered it after `until`.
+        open_still = entry.get("owed") if entry else at < until
+        if open_still and at > since and _addressed(event) and not _reacted(event):
             found[event["ts"]] = event
     retval = ([found[ts] for ts in sorted(found, key=float)], failed)
     return retval
@@ -431,6 +455,8 @@ def _read():
             _FAILED.discard(channel)
         todo = {c: _BEHIND[c] for c in kinds if c in _BEHIND and (full or c in _FAILED)}
         _FAILED.difference_update(todo)
+        _TO_READ.clear()
+        _TO_READ.update(todo)
     if full:
         logging.info("catch-up: out of touch with Slack since %s; reading %d conversation(s)",
                      _clock(since), len(todo))
@@ -440,13 +466,16 @@ def _read():
         try:
             if _CONTACT.out:
                 raise RuntimeError("out of touch again")
-            events, failed = _missed(channel, kinds[channel], max(_FLOOR, at - _MARGIN_SEC), back)
+            # `back` can be a poll earlier than the connection.
+            events, failed = _missed(channel, kinds[channel], max(_FLOOR, at - _MARGIN_SEC), back + _POLL_SEC)
         except Exception as exc:  # noqa: BLE001 -- one unreadable channel must not cost the others
             failed = exc
         if failed is not None:
             logging.warning("catch-up: could not read all of %s since %s (%s); it will be read again",
                             channel, _clock(at), _why(failed))
-            with _LOCK:
+        with _LOCK:
+            _TO_READ.discard(channel)
+            if failed is not None:
                 _FAILED.add(channel)
         count += len(events)
         _queue(channel, events)
@@ -494,21 +523,26 @@ def _queue(channel, events):
 
 def _caught_up(channel):
     global _TRIES
-    if channel not in _FAILED and not any(c == channel for c, _ts in _QUEUED):
+    if channel not in _FAILED and channel not in _TO_READ and not any(c == channel for c, _ts in _QUEUED):
         _BEHIND.pop(channel, None)
         if not _BEHIND:
             _TRIES = 0
 
 
 def _settled(channel, ts, ok):
+    """Nothing more is owed for this message (ok), or its channel has to be read
+    again for it."""
     with _LOCK:
-        if (channel, ts) not in _QUEUED:
-            return
+        found = (channel, ts) in _QUEUED
         _QUEUED.discard((channel, ts))
         if not ok:
+            _BEHIND[channel] = min(float(ts), _BEHIND.get(channel, float(ts)))
             _FAILED.add(channel)
             _again()
-        _caught_up(channel)
+        if found:      # a live one says nothing about the rest of its channel
+            _caught_up(channel)
+    if not ok:         # it can be older than what the saved position covers
+        _save()
 
 
 def _work():
@@ -521,12 +555,12 @@ def _work():
                     del _LINES[line]
                     break
                 event = _LINES[line].popleft()
-            settled = functools.partial(_settled, line[0], event["ts"])
             try:
-                admit(event, functools.partial(_RUN, event), functools.partial(_ASK, event), settled)
+                admit(event, functools.partial(_RUN, event), functools.partial(_ASK, event), found=True)
             except Exception:  # noqa: BLE001 -- the next one still gets its turn
                 logging.exception("catch-up: the turn for %s failed", _key(event))
-                settled(False)      # nothing, once it was taken
+                # Finds nothing if the message was taken before that.
+                _settled(line[0], event["ts"], False)
 
 
 # ------------------------------------------------------------------- the watch

@@ -155,10 +155,10 @@ TOOLS.append({
     },
 })
 NAMES = {t["function"]["name"] for t in TOOLS}
-# What a message sent while the agent was offline may still ask for (#676). The
-# rest are answers to a card.
+# What a message may still ask for when the agent was offline after it was sent
+# (#676). The rest are answers to a card.
 _LATE_OK = {"set_policy", "reload_skills"}
-LATE = ("REFUSED: this message was sent while you were offline, so it decides nothing: whoever wrote it could not "
+LATE = ("REFUSED: you were offline after this message was sent, so it decides nothing: whoever wrote it could not "
         "see what has happened since. Say so, and that they can answer the card now if they still want it.")
 
 

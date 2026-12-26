@@ -1193,8 +1193,9 @@ of the message.
   was stopped in the middle of it. If Slack delivers a message late as well, it
   is still answered once.
 - **It approves nothing.** An `approve <id>` typed while the agent was offline
-  decides nothing: whoever wrote it could not see what has happened since. The
-  card stays open for an answer given now.
+  decides nothing, and neither does one the agent had not acted on when it went
+  offline: whoever wrote it could not see what has happened since. The card
+  stays open for an answer given now.
 - **It takes a minute or two.** The agent starts to read once its connection has
   lasted a minute, which is longer than the short wakes macOS makes by itself.
 - **A turn that is running waits.** When the network goes away while the agent

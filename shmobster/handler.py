@@ -309,13 +309,15 @@ def fresh_thread_posted(channel, thread_ts, reply):
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=False):
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496).
 
-    `late`: the message was sent while this agent was offline (#676). It is
-    answered, but it approves, denies and grants nothing, whoever wrote it: they
-    could not see what has happened since."""
+    `late()`, when given, says whether this agent was offline after the message
+    was sent (#676), and is asked at each tool call: an outage or a sleep can
+    come while the turn runs. Such a message is answered, but it approves,
+    denies and grants nothing, whoever wrote it: they could not see what has
+    happened since."""
     try:
         retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
                          earlier_images, via_app, thread_len, late)
@@ -362,7 +364,7 @@ def _complete(messages, until, tools=None):
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False, thread_len=None, late=False):
+            earlier_images=None, via_app=False, thread_len=None, late=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -612,13 +614,14 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 except ValueError:
                     args = {}
                 name = call.function.name
+                old = bool(late and late())
                 if name in admin_tools.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
-                           "resumed_by": resumed_by, "late": late,
+                           "resumed_by": resumed_by, "late": old,
                            # A plan card's note is read from the person's own
                            # message (#603); a resumed turn's text is ours, and
                            # a late one decides nothing (#676).
-                           "asker_text": "" if resumed_by or late else text}
+                           "asker_text": "" if resumed_by or old else text}
                     result = admin_tools.dispatch(name, args, ctx)
                     # An admin tool (set_policy) may have just changed this channel's
                     # policy; re-resolve so the rest of THIS turn's tool calls see the
@@ -630,7 +633,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                         "user_id": user_id, "channel": channel, "thread_ts": thread_ts,
                         "resumed_by": resumed_by, "agent_name": config.AGENT_LABEL or "shmobster",
                         "via_app": via_app, "policy": policy, "turn": turn_token,
-                        "late": late, "asker_text": "" if late else text})
+                        "late": old, "asker_text": "" if old else text})
                 elif name in peers.NAMES:
                     # The gate, not the prompt (#607): the tools are not offered
                     # here, and a call made anyway is refused by the key's name,

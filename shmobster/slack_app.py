@@ -880,14 +880,14 @@ def on_decline_skill(ack, body, client, action):
     )
 
 
-def _turn(event, say, client, logger, late=False):
+def _turn(event, say, client, logger, late):
     """_serve() with a trusted person's answer to the thread's cards held from
     the moment it arrives (#620): reading the thread and its files comes first,
     and a concurrent turn must not withdraw the card they mean meanwhile. A late
     message (#676) answers no card, so it holds none."""
     channel = event.get("channel")
     via_app = identity.posted_by_app(event) and not policy_mod.agents_as_users(channel)
-    hold = None if late else handler.answer_hold(
+    hold = None if late() else handler.answer_hold(
         event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
         None if event.get("bot_id") else event.get("user"), via_app=via_app)
     try:
@@ -897,9 +897,9 @@ def _turn(event, say, client, logger, late=False):
     return retval
 
 
-def _serve(event, say, client, logger, late=False):
+def _serve(event, say, client, logger, late):
     """One turn, from whichever Slack event carried it. False when it never
-    started and may be found and taken again (#676); `late` as in handler.handle.
+    started and the message is old by now (#676); `late` as in handler.handle.
 
     A mention in a channel and a direct message are the same turn: the same
     handler, the same policy lookup, the same approval cards. Only the door
@@ -910,11 +910,10 @@ def _serve(event, say, client, logger, late=False):
     # Private conversations only (#524), checked before anything is read or
     # acked: a public or Slack Connect channel gets one line an hour saying
     # why, and nothing else -- no reaction, no thread read, no turn.
-    began = time.time()
-    why = _closed(client, channel, began + handler.FRESH_SEC)
-    if time.time() - began > 60 and time.time() - float(event.get("ts") or 0) > handler.FRESH_SEC:
+    why = _closed(client, channel, time.time() + handler.FRESH_SEC)
+    if late() and time.time() - float(event.get("ts") or 0) > handler.FRESH_SEC:
         # The network went away as this message came in, for so long that it is
-        # now one to ask about. The read after the outage does that.
+        # now one to ask about.
         return False
     if why is not None:
         logging.warning("slack: not serving %s: %s", channel, "; ".join(why))

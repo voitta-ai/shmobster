@@ -790,7 +790,7 @@ def dispatch(name, args, ctx):
         return _plan_card(target, ctx)
     if name == "grant_claude_session":
         if ctx.get("late"):
-            return ("REFUSED: this message was sent while you were offline, so it grants nothing (#676). Say so, and "
+            return ("REFUSED: you were offline after this message was sent, so it grants nothing (#676). Say so, and "
                     "that a trusted user can grant the session now.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"

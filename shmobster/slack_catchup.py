@@ -423,9 +423,10 @@ def _missed(channel, kind, since, until):
     for message in seen:
         event = {**message, "channel": channel, "channel_type": kind}
         at, entry = float(event["ts"]), saved.get(_key(event))
-        # One given back is owed even if Slack delivered it after `until`.
-        open_still = entry.get("owed") if entry else at < until
-        if open_still and at > since and _addressed(event) and not _reacted(event):
+        # One given back is owed even if Slack delivered it after `until`, and
+        # whatever its turn left on it.
+        open_still = entry.get("owed") if entry else at < until and not _reacted(event)
+        if open_still and at > since and _addressed(event):
             found[event["ts"]] = event
     retval = ([found[ts] for ts in sorted(found, key=float)], failed)
     return retval
@@ -541,8 +542,6 @@ def _settled(channel, ts, ok):
             _again()
         if found:      # a live one says nothing about the rest of its channel
             _caught_up(channel)
-    if not ok:         # it can be older than what the saved position covers
-        _save()
 
 
 def _work():
@@ -566,14 +565,15 @@ def _work():
 # ------------------------------------------------------------------- the watch
 
 def _save():
-    with _LOCK:
-        if _CONTACT is None:
-            return
-        record = {"floor": _FLOOR, "at": round(_CONTACT.position(), 1), "behind": dict(_BEHIND),
-                  "hears": sorted(_HEARS), "dms": sorted(_DMS)}
-    # Two saves can land in the wrong order. That is safe: an older record only
-    # makes the next read start earlier, and what was taken is on record.
-    state.put(_POSITION, record)
+    # The record is made under the file's lock, so of two saves at once the one
+    # that lands last is the newer. So never call into state while holding _LOCK.
+    def record(saved):
+        with _LOCK:
+            retval = saved if _CONTACT is None else {
+                "floor": _FLOOR, "at": round(_CONTACT.position(), 1), "behind": dict(_BEHIND),
+                "hears": sorted(_HEARS), "dms": sorted(_DMS)}
+        return retval
+    state.update(_POSITION, record)
 
 
 def _loop():
@@ -620,6 +620,11 @@ def start(socket, client, run, ask):
     _FLOOR = now if first else saved["floor"]
     at = saved.get("at") if isinstance(saved.get("at"), (int, float)) else _FLOOR
     _BEHIND.update({c: t for c, t in (saved.get("behind") or {}).items() if isinstance(t, (int, float))})
+    # An owed message can be older than all that, and its own record is the only
+    # one that is always written.
+    for key in (k for k, v in _records(state.get(_TAKEN)).items() if v.get("owed")):
+        channel, ts = key.rsplit(":", 1)
+        _BEHIND[channel] = min(float(ts), _BEHIND.get(channel, float(ts)))
     _HEARS.update(saved.get("hears") or ())
     _DMS.update(saved.get("dms") or ())
     _CLIENT = copy.copy(client)

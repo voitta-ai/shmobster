@@ -907,13 +907,17 @@ def _serve(event, say, client, logger, late):
     mention gets -- attachments, thread context, the parked-request cards --
     which is exactly what a second copy of this would drift into."""
     channel = event.get("channel")
+    def stale():
+        """An outage or a sleep held this message up for so long that it is now
+        one to ask about."""
+        retval = late() and time.time() - float(event.get("ts") or 0) > handler.FRESH_SEC
+        return retval
+
     # Private conversations only (#524), checked before anything is read or
     # acked: a public or Slack Connect channel gets one line an hour saying
     # why, and nothing else -- no reaction, no thread read, no turn.
     why = _closed(client, channel, time.time() + handler.FRESH_SEC)
-    if late() and time.time() - float(event.get("ts") or 0) > handler.FRESH_SEC:
-        # The network went away as this message came in, for so long that it is
-        # now one to ask about.
+    if stale():
         return False
     if why is not None:
         logging.warning("slack: not serving %s: %s", channel, "; ".join(why))
@@ -985,6 +989,9 @@ def _serve(event, say, client, logger, late):
                 "as no asker and cannot approve, deny, grant or use anything that needs a trusted "
                 "user]\n" + text)
         asker = None
+    if stale():     # in one of the reads above, which then came back empty
+        _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
+        return False
     failed = False
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,

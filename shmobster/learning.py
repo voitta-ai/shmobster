@@ -431,7 +431,7 @@ def draft(name, why, channel, thread_ts):
     found = _skill_text(text)
     if found is None:
         logging.warning("learning: draft for %s had no frontmatter; it began %r",
-                        name, redact.scrub(text[:200]))
+                        name, redact.clip(text, 200)[0])
         retval = (None, "draft did not start with frontmatter")
         return retval
     text = found

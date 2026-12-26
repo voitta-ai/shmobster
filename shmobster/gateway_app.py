@@ -1041,12 +1041,11 @@ _ZIP_MAX_INFLATED = 64 * 1024 * 1024
 
 def _holds_secret(blob):
     """None when `blob` holds none of the credentials this process knows
-    (redact.known_values), else why it may not go out. A caption is scrubbed,
+    (redact.in_bytes), else why it may not go out. A caption is scrubbed,
     but a file's bytes cannot be, so a file holding one is refused. A zip is
     read member by member, since compression hides the value; any other
     compressed or encrypted format is not looked inside."""
-    values = [v.encode() for v in redact.known_values()]
-    if any(v in blob for v in values):
+    if redact.in_bytes(blob):
         return "it contains a credential this agent holds"
     if not zipfile.is_zipfile(io.BytesIO(blob)):
         return None
@@ -1058,8 +1057,7 @@ def _holds_secret(blob):
             for info in infos:
                 if info.flag_bits & 0x1:
                     return "the archive is encrypted, so it cannot be checked for credentials"
-                data = zf.read(info)
-                if any(v in data for v in values):
+                if redact.in_bytes(zf.read(info)):
                     return f"{info.filename} in the archive contains a credential this agent holds"
     except (zipfile.BadZipFile, RuntimeError, OSError, NotImplementedError, EOFError) as exc:
         return f"the archive could not be read to check it ({type(exc).__name__})"

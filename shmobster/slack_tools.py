@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity, slack_privacy
+from . import config, identity, redact, slack_privacy
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -100,9 +100,9 @@ def _fmt(messages):
         text = (m.get("text") or "").strip()
         if text:
             lines.append(f"[{who}] {text}")
-    out = "\n".join(lines) or "(no messages)"
-    if len(out) > _MAX_OUTPUT:
-        out = out[:_MAX_OUTPUT] + "\n...[truncated]"
+    out, cut = redact.clip("\n".join(lines) or "(no messages)", _MAX_OUTPUT)
+    if cut:
+        out += "\n...[truncated]"
     return out
 
 

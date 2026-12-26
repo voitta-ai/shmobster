@@ -1,13 +1,15 @@
 """Small persistent key/value store for facts that must survive a restart.
 
 The watchdog and launchd restart this process routinely, so anything the agent
-*learned* has to outlive the process or it is re-learned every few minutes. Two
-users today: the last announced version (#77) and the parked-vendor expiries
+*learned* has to outlive the process or it is re-learned every few minutes. The
+first two users: the last announced version (#77) and the parked-vendor expiries
 (#80) -- without persistence the second one is pointless, since a restart would
 send every turn back to dialling a vendor known to be out of budget.
 
-Not secret (versions and timestamps), but it lives next to the config and is
-gitignored: path from SHMOBSTER_STATE, default ./shmobster-state.json.
+It holds no credential, but since #589 it does hold the open approval requests
+(their commands, scrubbed), so keep it as private as the log. It lives next to
+the config and is gitignored: path from SHMOBSTER_STATE, default
+./shmobster-state.json.
 
 Read-modify-write per call rather than a cached dict: writes are rare (an
 upgrade, a vendor going dark), and re-reading means a second instance or a hand

@@ -553,6 +553,15 @@ if isinstance(BUDGET_PARK_SEC, bool) or not isinstance(BUDGET_PARK_SEC, int) or 
         f"config budget_park_sec must be a non-negative integer (got {BUDGET_PARK_SEC!r})"
     )
 
+# How old an approval request may be, in seconds since it was first asked, for a
+# restart to ask it again on a fresh card (#589). An older one gets a line that
+# says it was lost; 0 gives every one the line.
+APPROVAL_REISSUE_MAX_AGE_SEC = _cfg.get("approval_reissue_max_age_sec", 86400)
+if (isinstance(APPROVAL_REISSUE_MAX_AGE_SEC, bool) or not isinstance(APPROVAL_REISSUE_MAX_AGE_SEC, int)
+        or APPROVAL_REISSUE_MAX_AGE_SEC < 0):
+    raise SystemExit("config approval_reissue_max_age_sec must be a non-negative integer "
+                     f"(got {APPROVAL_REISSUE_MAX_AGE_SEC!r})")
+
 # Liveness watchdog (#66): seconds without a working Socket Mode connection
 # before we exit nonzero so the supervisor restarts us. 0 disables it.
 #

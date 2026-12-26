@@ -457,6 +457,8 @@ const tick = async ($) => {
     if (link?.id !== linkId) return;
     if (value?.id !== linkId) {
       disconnect($, 'another session connected');
+      // If that session's attempt was cancelled, this one's connection is back by the next look.
+      isRestoring = true;
       return;
     }
     const cursorOf = (messages, cursor) => messages.reduce((last, { ts }) => (Number(ts) > Number(last) ? ts : last), cursor);
@@ -614,10 +616,12 @@ export const register = (on, options) => {
     const result = await next(e);
     if (MODES.has(e.value)) return result;
     const isConnected = link !== undefined;
-    const turn = active;
+    // The mod can have been loaded again during the turn, and not have taken the connection over yet.
+    const kept = active ?? await keptTurn($).catch(() => undefined);
+    const turn = kept?.turnId ? kept : undefined;
     disconnect($, `permission mode ${e.value}`);
     await forget($);
-    if (isConnected) {
+    if (isConnected || turn) {
       if (turn) await $.turn.abort({ turnId: turn.turnId }).catch(() => undefined);
       await tell($, turn?.thread, '_Disconnected: the permission mode of the session has changed to one that is not allowed here._');
     }

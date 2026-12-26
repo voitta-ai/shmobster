@@ -28,7 +28,10 @@ let use the machine.
   the first answer counts. No answer never means yes.
 - **Bypass permissions is refused.** A switch to it ends the connection and the turn that Slack started.
 - **The channel has to be private**, and not shared with another workspace. Tool requests show the tool's input there.
-- **Only turns that Slack started are posted.** Your own work in the session is not.
+- **Turns that Slack started are posted.** Your own work in the session is not, unless Claude posts something with the
+  mod's `post` tool. It is told to do that only when you ask for it, or to report in a Slack thread that work asked for
+  there was finished in the app. The tool can post only in the connected channel, and each use shows in the session. In
+  Manual mode Claude Code asks you first; in Auto mode it does not have to.
 - **You connect each conversation yourself**, and a line above the prompt shows it. One on a machine is connected at a
   time. It stays connected until something under [What ends the connection](#what-ends-the-connection) happens.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.

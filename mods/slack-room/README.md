@@ -71,6 +71,18 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
 5. **Type `/slack-connect`.** It says who can do what, by their Slack names. An app without the `users:read` scope still
    works, but shows IDs. `/slack-disconnect` stops it.
 
+6. **Turn on automatic updates, if you want them.** They are off by default. With them on, new code from this repository
+   is installed on the machine without anyone there reviewing it.
+   - In a terminal session: `/plugin`, *Marketplaces*, `voitta`, then turn on auto-update.
+   - In the desktop app, ask Claude:
+
+     ```
+     In .claude/settings.json in my user folder, set "autoUpdate": true on the "voitta" entry under "extraKnownMarketplaces". If that entry is missing, add it with "source": {"source": "github", "repo": "voitta-ai/shmobster"}. Keep everything else as it is, check that the file is still valid JSON, and show me only that entry.
+     ```
+
+   Then restart Claude Code. It looks for updates within about 10 minutes of the first message in a session, and loads a
+   new version the next time it starts.
+
 To remove it, uninstall the plugin, and delete the app at <https://api.slack.com/apps>.
 
 ## What ends the connection

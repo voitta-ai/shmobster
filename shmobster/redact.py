@@ -24,6 +24,7 @@ Redaction happens at collection (the tool result), not only at render, so every
 downstream copy -- model context, vendor-side logs, the Slack message -- inherits
 it."""
 import importlib.util
+import json
 import logging
 import os
 
@@ -89,11 +90,11 @@ def known_values():
         for server in (policy.get("mcp") or {}).values():
             for value in (server.get("headers") or {}).values():
                 values.append(value)
-    retval = sorted(
-        {v for v in values if isinstance(v, str) and len(v) >= _MIN_VALUE_LEN},
-        key=len,
-        reverse=True,
-    )
+    values = {v for v in values if isinstance(v, str) and len(v) >= _MIN_VALUE_LEN}
+    # A quote, a backslash or an accent reads differently inside JSON text, such
+    # as the arguments on an MCP card, so that form of a value counts too (#589).
+    values |= {json.dumps(v, ensure_ascii=a)[1:-1] for v in values for a in (True, False)}
+    retval = sorted(values, key=len, reverse=True)
     return retval
 
 

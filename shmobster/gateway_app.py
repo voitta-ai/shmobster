@@ -476,7 +476,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
         else:
-            _learn(channel, (sent or {}).get("conversation_id"))
+            _learn(channel, sent or {})
     return retval
 
 
@@ -1907,18 +1907,20 @@ def _people(channel):
     return retval
 
 
-def _learn(channel, conversation_id):
+def _learn(channel, sent):
     """Keep a listed conversation's gateway id across restarts, for its room
     (#636): another conversation's turn reads its history by it. The id is the
     group's, while the privacy check goes by the label, and gateway.yaml can give
-    a label to another group. So the id comes from a message sent there, which
-    went to the group that has the label now; an event may be older than that.
-    Later, who is in the group tells whether the label is still the same one's.
+    a label to another group. So the id comes from the answer to a message sent
+    there, which went to the group that has the label now. An event may be older
+    than that, and so may the answer to a repeated key (`duplicate`). Later, who is
+    in the group tells whether the label is still the same one's.
 
     shortcut: two groups with the same people pass for each other after their
     labels were swapped, until this agent writes in either; take the id from the
     members report once the gateway puts it there."""
-    if not conversation_id or _group(channel) is None:
+    conversation_id = sent.get("conversation_id")
+    if not conversation_id or sent.get("duplicate") or _group(channel) is None:
         return
     entry = [conversation_id, _people(channel)]
     if (state.get(_IDS) or {}).get(channel) != entry:
@@ -1933,7 +1935,7 @@ def _room_rows(channel, asker):
     as a turn there is given them."""
     cid, people = (state.get(_IDS) or {}).get(channel) or (None, None)
     why = _closed(channel) if _READY else ["the gateway is not answering"]
-    if not why and (not cid or people != _people(channel)):
+    if not why and (not people or people != _people(channel)):
         why = ["it can be read only after I have written there"]
     if why:
         retval = (None, "; ".join(why))

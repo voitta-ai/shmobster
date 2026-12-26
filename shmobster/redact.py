@@ -11,8 +11,8 @@ uses, rather than a second pattern list that drifts from it. Its markers name
 the shape (`[REDACTED:github-token]`), so a redacted record stays diagnosable.
 
 On top of that, one thing YOLT cannot know: **the secrets this process holds**.
-Every Slack token, waterfall api_key and per-channel policy `env` value is
-redacted by exact match, so a credential in a format nobody anticipated is still
+Every Slack token, waterfall api_key, the gateway token, the image API key and
+every per-channel policy `env` value is redacted by exact match, so a credential in a format nobody anticipated is still
 caught when it is one of ours.
 
 **Fails loudly, never open.** If `secret_redact` cannot be imported, `scrub()`
@@ -73,7 +73,8 @@ def require():
 def known_values():
     """Secrets this process holds, longest first -- so a value containing a
     shorter one is masked whole instead of leaving a tail behind."""
-    values = [config.SLACK_BOT_TOKEN, config.SLACK_APP_TOKEN]
+    values = [config.SLACK_BOT_TOKEN, config.SLACK_APP_TOKEN, config.GATEWAY_TOKEN,
+              config.IMAGES.get("api_key")]
     for vendor in config.WATERFALL:
         values.append(vendor.get("api_key") or "")
     for policy in list(config.CHANNEL_POLICIES.values()) + [config.DEFAULT_POLICY]:

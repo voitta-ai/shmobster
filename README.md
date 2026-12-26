@@ -1802,7 +1802,8 @@ Two layers:
   Both Slack tokens, every waterfall `api_key`, the gateway token, the image API
   key, and every `env` value, `user_env` value and MCP header in a policy are
   matched by value, so a credential in a format nobody anticipated is still caught
-  when it is one of ours. A value is matched as it is and as JSON spells it.
+  when it is one of ours. In an `Authorization: Bearer <token>` header, the token
+  alone is matched too. A value is matched as it is and as JSON spells it.
   Writers of JSON differ there: PHP writes `/` as `\/`, and Go writes `&` as
   `\u0026`. JSON inside other JSON counts too. Other encodings, such as base64 or
   the `%2F` of a URL, are not recognized.

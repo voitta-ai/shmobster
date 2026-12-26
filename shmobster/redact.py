@@ -99,8 +99,11 @@ def known_values():
         # MCP servers carry their credentials in per-server request headers
         # (#299), a second place a secret lives besides `env` -- scrub those too.
         for server in (policy.get("mcp") or {}).values():
-            for value in (server.get("headers") or {}).values():
+            for name, value in (server.get("headers") or {}).items():
                 values.append(value)
+                # "Bearer <token>": a server's error may quote the token alone.
+                if name.lower() == "authorization" and isinstance(value, str):
+                    values.append(value.partition(" ")[2].strip())
     values = {v for v in values if isinstance(v, str) and len(v) >= _MIN_VALUE_LEN}
     retval = sorted(values, key=len, reverse=True)
     return retval

@@ -22,10 +22,10 @@ import time
 
 from . import approvals, config, mcp, policy as policy_mod, redact, tools
 
-# Seconds before each pass over what is still unsaid. The later ones are for a
-# platform that was down at boot, or a channel whose privacy could not be read;
-# a card that failed to post has its own retry (approvals.unsurface).
-_PASSES = (0, 30, 120, 600)
+# Seconds before each pass over what is still unsaid, some 8 hours in all. The
+# later ones are for a platform that is down, or a channel whose privacy cannot
+# be read; a card that failed to post has its own retry (approvals.unsurface).
+_PASSES = (0, 30, 120, 600, 1800, 3600, 7200, 14400)
 # How many times one request is asked again. A process that keeps dying after it
 # came up would otherwise put a new card in the thread on every start.
 _AGAIN_MAX = 3

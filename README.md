@@ -1582,7 +1582,8 @@ the command and the reason:
   before anyone answered.
 
 A conversation that is no longer private gets neither, and the request is
-dropped.
+dropped. While the platform is down, both are tried again for about 8 hours. A
+line that is still not out then is given up on, and the log says so.
 
 The copy leaves the file when the request is answered or withdrawn. The sandbox
 keeps every channel's commands from writing the state file. Like the log, the

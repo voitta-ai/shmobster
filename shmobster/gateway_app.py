@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, rooms, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -63,8 +63,10 @@ _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old 
 _READY = False
 _THREAD = "main"            # a conversation without threads, or a message outside one
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
+_IDS = "gateway_conversations"   # channel -> [conversation id, _people()], persisted for rooms (#636)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
+_ROOM_EVENTS = 100       # of a Matrix room, for a turn in another member of its room (#636)
 _GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
 # The gateway's own bounds on `unaddressed_context` are its config; these hold
 # whatever it sends (#529): newest rows kept.
@@ -464,7 +466,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         if key:
             body["idempotency_key"] = f"{key}:{i}"
         try:
-            _call("POST", "/v1/messages", body)
+            sent = _call("POST", "/v1/messages", body)
         except urllib.error.HTTPError as exc:
             logging.warning("gateway: send to %s refused: %s %s", channel, exc.code, _error_code(exc))
             if exc.code < 500 and exc.code != 429:
@@ -473,6 +475,8 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
+        else:
+            _learn(channel, sent or {})
     return retval
 
 
@@ -1738,10 +1742,10 @@ def _when(m):
     return retval
 
 
-def _speaker(m, channel, medium):
+def _speaker(m, channel, medium, files=True):
     """(label, text) for one history row, labelled by who wrote it."""
     sender = m.get("sender") or {}
-    text = _text(m, channel)
+    text = _text(m, channel, files=files)
     if m.get("message_id") in _TOOL_POSTS:
         who = _tool_label(_TOOL_POSTS[m["message_id"]])
     elif sender.get("kind") == "self":
@@ -1893,6 +1897,69 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES
     return retval
+
+
+def _people(channel):
+    """Who is in a listed conversation, as a digest; None when that cannot be read."""
+    info = members(channel)
+    retval = (hashlib.sha256("\n".join(sorted(str(m.get("id")) for m in info["members"])).encode()).hexdigest()[:16]
+              if info else None)
+    return retval
+
+
+def _learn(channel, sent):
+    """Keep a listed conversation's gateway id across restarts, for its room
+    (#636): another conversation's turn reads its history by it. The id is the
+    group's, while the privacy check goes by the label, and gateway.yaml can give
+    a label to another group. So the id comes from the answer to a message sent
+    there, which went to the group that has the label now. An event may be older
+    than that, and so may the answer to a repeated key (`duplicate`). Later, who is
+    in the group tells whether the label is still the same one's.
+
+    shortcut: two groups with the same people pass for each other after their
+    labels were swapped, until this agent writes in either; take the id from the
+    members report once the gateway puts it there."""
+    conversation_id = sent.get("conversation_id")
+    if not conversation_id or sent.get("duplicate") or _group(channel) is None:
+        return
+    entry = [conversation_id, _people(channel)]
+    if (state.get(_IDS) or {}).get(channel) != entry:
+        state.update(_IDS, lambda ids: {**{c: e for c, e in (ids or {}).items() if e[0] != conversation_id},
+                                        channel: entry})
+
+
+def _room_rows(channel, asker):
+    """A listed conversation as another one's turn sees it (#636): rows for
+    rooms.set_reader. What is recorded, and nothing more: on Signal the messages
+    addressed to an agent and the agents' own, on Matrix the room's recent ones,
+    as a turn there is given them."""
+    cid, people = (state.get(_IDS) or {}).get(channel) or (None, None)
+    why = _closed(channel) if _READY else ["the gateway is not answering"]
+    if not why and (not people or people != _people(channel)):
+        why = ["it can be read only after I have written there"]
+    if why:
+        retval = (None, "; ".join(why))
+        return retval
+    medium = _medium(channel)
+    # More than are shown, because the copies skipped below take up the page. So do
+    # the reactions on Matrix, where a page counts events; and each event that cannot
+    # be decrypted may cost the gateway a request, so not the most it gives.
+    limit = _ROOM_EVENTS if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
+    rows = []
+    for m in _messages(_call("GET", f"/v1/conversations/{cid}/history?limit={limit}", timeout=10), True):
+        who, text = _speaker(m, channel, medium, files=False)
+        # shortcut: only the first part of a copy that was split has the mark, so the
+        # others pass for this agent's own; mark every part if that misleads it.
+        if _mine(m, medium) and _MIRRORED in text:
+            continue
+        rows.append((_when(m), who.removesuffix(" (trusted)") + (", in a thread" if m.get("thread") else ""), text,
+                     [p.get("filename") or p.get("content_type") or "a file" for p in _files(m)]))
+    retval = (rows, None)
+    return retval
+
+
+for _m in _CHECKED_MEDIA:
+    rooms.set_reader(_m, _room_rows)
 
 
 def _unaddressed(text):

@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, policy_notice, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, policy_notice, projectdocs, redact, rooms, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -477,6 +477,11 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         turn_part += "\n\n" + (surface or _NO_SURFACE).location(channel, thread_ts)
     if thread_context:
         turn_part += "\n\n## Conversation so far in this thread\n" + thread_context
+    # After the thread too (#437): an "I cannot see that channel" in it was true
+    # before the operator made the two one room (#636).
+    _room = rooms.prompt_block(channel)
+    if _room:
+        turn_part += "\n\n" + _room
     # The vercel grant's calling convention, which the model cannot infer: a
     # command missing --token parked for a card, one missing --scope hit the
     # wrong team. In the per-turn part: with `user_env` it depends on the

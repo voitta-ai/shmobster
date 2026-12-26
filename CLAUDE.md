@@ -86,6 +86,16 @@ does:
   where `post(channel, text)` delivers to one channel and returns True only once
   it did, and `channels()` lists the ids that mode serves. A failed post must
   return False so it is retried; do not record anything yourself.
+- **Rooms (#636)** -- register how one of the mode's conversations is read:
+  `rooms.set_reader(medium, fn)`, once at startup, where `medium` is the part of the
+  conversation id before the colon. `fn(channel, asker)` first makes the mode's own
+  closed-conversation check, and returns `(None, why)` when it fails or there is
+  nothing to read by; else `(rows, None)`, each row `(epoch seconds, speaker, text, file
+  names)`, oldest first. Return only what a turn in that conversation would be given,
+  store nothing, and leave out this agent's own mirrored copies. It may raise and it may
+  be slow: `rooms` turns both into a line that says the member was left out. Skipping it
+  does not break anything visibly: a `room` in such a conversation's entry does nothing,
+  apart from a line at boot.
 - **Identity** -- resolve the agent label and self id before serving, so history
   can be labelled by real speaker (#60).
 - **Version reporting** -- the build string comes from `shmobster.build()`; do

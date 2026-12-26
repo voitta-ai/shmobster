@@ -444,8 +444,10 @@ def park(exc, deployment=""):
         logging.error("waterfall: %s is out of budget but the park could not be recorded", name)
         retval = None
         return retval
-    if until - time.time() > max(config.BUDGET_PARK_SEC, RECHECK_SEC):
-        # The vendor named the date: ask again before it (#553).
+    stated = human.startswith("until") or "the vendor said" in human
+    if until - time.time() > RECHECK_SEC and (stated or until - time.time() > config.BUDGET_PARK_SEC):
+        # The vendor named the date: ask again before it (#553), whatever the
+        # configured window is.
         _schedule_recheck(name, time.time() + RECHECK_SEC)
     # The message can carry the failed request; never log it (#72 covers the
     # handlers, this keeps the vendor's prose out of the record entirely).
@@ -504,23 +506,33 @@ def recheck_parks(now=None, wait=False):
     Billed to the channel of the turn that triggered it. `wait` runs it on this
     thread instead (for a check run by hand)."""
     now = time.time() if now is None else now
+    # The slot first, then the claim: a check claimed while another runs
+    # would be pushed on an hour without being asked.
+    if not _RECHECKING.acquire(blocking=False):
+        return
+    started = False
     try:
         due = _claim_rechecks(now)
+        if due:
+            ctx = spend.context()
+            started = True   # _recheck releases the slot
+            if wait:
+                _recheck(due, ctx)
+            else:
+                try:
+                    threading.Thread(target=_recheck, args=(due, ctx), name="park-recheck", daemon=True).start()
+                except Exception:
+                    started = False
+                    raise
     except Exception:  # noqa: BLE001 -- a re-check must never fail a turn
-        logging.exception("waterfall: could not read the park re-checks")
-        return
-    if not due:
-        return
-    ctx = spend.context()
-    if wait:
-        _recheck(due, ctx)
-        return
-    threading.Thread(target=_recheck, args=(due, ctx), name="park-recheck", daemon=True).start()
+        logging.exception("waterfall: could not run the park re-checks")
+    finally:
+        if not started:
+            _RECHECKING.release()
 
 
 def _recheck(due, ctx):
-    if not _RECHECKING.acquire(blocking=False):
-        return   # one is running; these come round again in an interval
+    """Runs holding _RECHECKING, which it releases."""
     try:
         spend.adopt(ctx)
         cost.start()
@@ -544,6 +556,13 @@ def _recheck_one(name, until):
     except spend.CapReached:
         logging.info("waterfall: %s is due a re-check, but the channel's cap has no room; "
                      "it stays parked", name)
+        return
+    if held is not None and not held.allows(params.get("model")):
+        # As complete() filters rungs: a priced rung with the dollars spent
+        # (or a subscription one with its calls spent) is not dialled.
+        spend.release(held)
+        logging.info("waterfall: %s is due a re-check, but the channel's cap has no room "
+                     "for it; it stays parked", name)
         return
     spend.attempts_begin(held)
     try:

@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, peers, policy as policy_mod, policy_notice, projectdocs, redact, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -495,6 +495,11 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         turn_part += "\n\n" + _fresh
     # After the thread, for the reason IMAGES_SENT is (#437): a history written
     # in the old register would otherwise outweigh the voice it replaces.
+    # After the thread too: a change of settings outdates what the history
+    # says the agent can and cannot do here (#583).
+    _changed = policy_notice.prompt_block(channel)
+    if _changed:
+        turn_part += "\n\n" + _changed
     _voice = skills.voice_block(channel)
     if _voice:
         turn_part += "\n\n" + _voice

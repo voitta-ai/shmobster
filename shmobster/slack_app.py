@@ -12,7 +12,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, sandbox, skills, slack_blocks, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1234,6 +1234,27 @@ def main():
         return danced > 0
 
     announce.check(_post)
+
+    # Tell a channel when its settings changed (#583): on this boot, and after
+    # each set_policy. To the same channels as the announcement, through the
+    # same privacy checks; a gateway conversation through gateway_app.send,
+    # which withholds a post to a group that is not closed.
+    def _notice_channels():
+        slack = (_members | _listed_dms) if _members is not None else set(config.CHANNELS)
+        gw = (gateway_app.conversations() or ()) if config.GATEWAY_URL else ()
+        return set(slack) | set(gw)
+
+    def _notice_post(channel, text):
+        if ":" in str(channel):
+            retval = not gateway_app._closed(channel) and gateway_app.send(channel, text) == "ok"
+            return retval
+        if slack_privacy.closed(app.client, channel) is not None:
+            return False
+        app.client.chat_postMessage(channel=channel, **_reply_payload(text))
+        return True
+
+    policy_notice.register(_notice_post, _notice_channels)
+    policy_notice.check()
     # Git runs over https with gh's token in every channel (gitcfg.py). Say
     # so now if this host cannot do that, instead of at the first push.
     # Trajectories are appended per turn and only ever read 14 days back (#155).

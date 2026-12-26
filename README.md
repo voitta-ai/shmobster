@@ -975,6 +975,11 @@ machine's channel layout is versioned separately from the token/key config:
     was said most recently. A Signal or Matrix conversation reads its newest
     messages and has no thread to leave.
 
+  - `notice` -- text from the operator, posted verbatim in this channel's
+    next settings notice (#583, below) and again only when the text changes.
+    Policy file only; `set_policy` cannot write it. In `default_policy` it
+    reaches every channel that inherits the default.
+
   - `skill_check` -- `true` runs the post-answer skill check (#232) in this
     channel. `flag_skill` is a tool the model may call *while composing*, so the
     judgment about a turn's conclusion is asked for before the conclusion exists;
@@ -2604,7 +2609,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `skills.py` | the skill menu and the `load_skill` tool |
 | `learning.py`, `proposals.py`, `trajectory.py` | flag -> card -> PR, and the per-turn record behind it |
 | `config.py`, `spine.py`, `identity.py`, `state.py` | config and `${VAR}`, the `.md` spine, who spoke (#60), what survives a restart |
-| `announce.py`, `releases.py`, `watchdog.py` | upgrade announcements (#77), telling the operator about a newer release (#584), and exiting when the socket wedges (#66) |
+| `announce.py`, `releases.py`, `policy_notice.py`, `watchdog.py` | upgrade announcements (#77), telling the operator about a newer release (#584), settings notices (#583), and exiting when the socket wedges (#66) |
 | `selfcheck.py` (repo root) | the entire test surface, offline |
 
 ### Where a change goes
@@ -2751,6 +2756,52 @@ It runs the same script over the same paths before a push, with whatever
 wordlist that machine has. Put yours at `~/.config/shmobster/sensitive-terms.txt`
 or `~/.config/skillz/sensitive-terms.txt`, one term per line. `git push
 --no-verify` bypasses it for a push you have checked yourself.
+
+#### Settings notices (#583)
+
+When what the agent may do in a channel changes, that channel gets one notice
+saying what changed:
+
+> My settings in this channel changed:
+> - the daily spend cap is now $15 (was $10)
+> - shell rules changed
+> - 1 other setting changed
+
+The comparison is of the channel's effective settings, the ones `policy.resolve`
+serves: its own entry (after a gateway `link`), or `default_policy` when it has
+none, plus who is trusted there and the model waterfall. It runs at boot, so a
+hand edit followed by a restart is covered, and a minute after a `set_policy`,
+so several changes close together make one notice. The channel that asked for a
+`set_policy` for its own settings has its reply and is not told again, unless
+it had an earlier change it was not yet told about; a gateway conversation
+linked to it is told. A channel whose settings did not change gets nothing.
+
+What a notice may say is an allowlist, by exact key:
+
+- **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
+  `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
+  `unattended`, `show_usage` and `images` ("image settings changed" for a
+  change inside the `images` block); trusted users added, as mentions
+  in their own transport and a count elsewhere, and removed, as a count, never
+  an id; and the waterfall by model name, or only "changed" when a name is a
+  `${VAR}` reference.
+- **Named without values:** "shell rules changed" (`github_repos`,
+  `github_write`, `github_write_free`, `allow_read`, `allow_write`,
+  `allow_domains`, `read_domains`, `exclude`, `vercel`, `aws_profile`) and
+  "skills changed" (`skills`, `always_skills`, `voice`, `skill_check`).
+- **Never named:** `env`, `user_env`, `cwd` and every other key, counted as
+  "N other settings changed".
+
+The last copy each channel was told about is kept in `shmobster-state.json`
+under `policy_notified`. It is taken from the policy file as written, before
+`${VAR}` expansion, and holds a short digest, never the value, for every key a
+notice does not show. A channel is recorded only once its notice was delivered,
+so a failed post, or one withheld from a Signal or Matrix group that is not
+closed, is tried again at the next comparison. A channel with no record is
+recorded silently: the first boot with this feature posts nothing. For 14 days
+after a notice, the agent's own context for that channel carries one line saying
+its settings changed, so an earlier "I can't" in the thread does not outlive it
+(#437).
 
 #### Upgrade announcements (#77)
 

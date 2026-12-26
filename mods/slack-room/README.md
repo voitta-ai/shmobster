@@ -29,8 +29,8 @@ let use the machine.
 - **Bypass permissions is refused.** A switch to it ends the connection and the turn that Slack started.
 - **The channel has to be private**, and not shared with another workspace. Tool requests show the tool's input there.
 - **Only turns that Slack started are posted.** Your own work in the session is not.
-- **You connect each session yourself**, and a line above the prompt shows it. One session on a machine is connected at
-  a time. A restart, `/clear` or a changed option disconnects it.
+- **You connect each conversation yourself**, and a line above the prompt shows it. One on a machine is connected at a
+  time. It stays connected until something under [What ends the connection](#what-ends-the-connection) happens.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
 - **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
   dropped.
@@ -69,6 +69,26 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
    works, but shows IDs. `/slack-disconnect` stops it.
 
 To remove it, uninstall the plugin, and delete the app at <https://api.slack.com/apps>.
+
+## What ends the connection
+
+- `/slack-disconnect`, `/clear`, or going to another conversation.
+- `/slack-connect` in another session on the same machine.
+- A changed channel, owner, `people` or `agents`, or the token of another bot. Type `/slack-connect` to accept the change.
+- Turning the plugin off, or uninstalling it. To install it again is to start again: type `/slack-connect`.
+- A switch to Bypass permissions. Only you can make it; the mod never changes the mode.
+
+An update or a reload of the plugin does not end it, nor does a restart of Claude Code: the mod connects again by itself
+when the same conversation is open. **While that conversation is not open, nothing reads the channel.** When you open it
+again, messages that were sent meanwhile are treated as after sleep.
+
+## If it does not answer
+
+1. Look for *Slack can message this session* above the prompt. If it is not there, type `/slack-connect`. That starts
+   from now, so send your message again.
+2. If the line is there, check that you mentioned the bot in a message in the channel, or in a thread it is part of, and
+   that your Slack ID is in `people`.
+3. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
 
 ## Check a machine first
 

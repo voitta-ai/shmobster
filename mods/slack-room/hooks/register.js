@@ -23,6 +23,9 @@ const MAX_CHUNKS = 5;
 // Modes in which Claude Code itself still decides what may run. Any other, or one that cannot be read, is refused.
 const MODES = new Set(['default', 'manual', 'acceptEdits', 'plan', 'auto', 'dontAsk']);
 const LINK = 'link';
+// The Slack message that Claude has been given and not answered yet: { sessionId, ref, thread, turnId }.
+const TURN = 'turn';
+const RETRY_MS = 30000;
 
 const idsOf = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
 const newId = (length) => Array.from({ length }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 31)]).join('');
@@ -41,9 +44,11 @@ let names = new Map();
 // Names that several of them have. Never a mention, not even of somebody whose name is the first part of one.
 let sharedNames = new Set();
 
-// Set while this session is connected: { id, botId }. A reload of the mod, such as after a changed option, clears it,
-// so a new list of allowed people takes effect only when the person at this machine connects again.
+// Set while this session is connected: { id, botId }. The engine can load the mod again at any time, as after an update or
+// when it lost the mod's process, and that clears it. The new copy then takes the connection over from the store.
 let link;
+// Whether this copy still has to look for a connection that an earlier copy of the mod had in this conversation.
+let isRestoring = true;
 // Counts the attempts to connect and whatever cancels one, so that a slow attempt cannot finish after it was cancelled.
 let attempt = 0;
 // Prompts that were handed over before a disconnect and whose turns have not started. Such a turn is stopped.
@@ -173,6 +178,9 @@ const modeOf = async ($) => {
   return retval;
 };
 
+// Who may do what. A connection is taken over only while this is what it was when the person at this machine connected.
+const rulesOf = () => JSON.stringify([channel, owner, [...people].sort(), [...agents].sort()]);
+
 const settle = (id, verdict) => {
   const ask = pending.get(id);
   if (!ask || ask.verdict) return;
@@ -198,8 +206,8 @@ const disconnect = ($, why) => {
   $.ui.log(`disconnected: ${why}`);
 };
 
-// The link in the store is shared by every session on this machine: { id, cursor, threads }. The session whose id it
-// holds is the connected one. A write lands only on the version that was read, so no message is taken twice.
+// The link in the store is shared by every session on this machine: { id, cursor, threads, sessionId, botId, rules }. The
+// session whose id it holds is the connected one. A write lands only on the version that was read, so no message is taken twice.
 const readLink = async ($) => {
   const { value, version } = await $.store.get(LINK, { isVersioned: true });
   return { value, version };
@@ -214,6 +222,21 @@ const claim = async ($, wanted, isWanted) => {
     if (isSet) return { isSet, before: value };
   }
   return { isSet: false };
+};
+
+// Ends the connection for good, so that no later copy of the mod takes it over.
+const forget = async ($, endedId) => {
+  attempt += 1;
+  isRestoring = false;
+  const sessionId = endedId ?? await $.session.id();
+  await claim($, null, (value) => value?.sessionId === sessionId);
+  if (await keptTurn($, sessionId)) await $.store.delete(TURN);
+};
+
+// The turn that an earlier copy of the mod was busy with in this conversation, if any.
+const keptTurn = async ($, sessionId) => {
+  const kept = await $.store.get(TURN);
+  return kept?.sessionId === (sessionId ?? await $.session.id()) ? kept : undefined;
 };
 
 const track = async ($, thread, ts, linkId) => {
@@ -240,6 +263,7 @@ const submit = async ($, item) => {
   if (!MODES.has(mode)) {
     await tell($, item.thread, `_Not run: this session's permission mode (${escapeText(String(mode ?? 'unknown'))}) is not allowed here._`);
     disconnect($, `permission mode ${mode ?? 'unknown'}`);
+    await forget($);
     return;
   }
   if (!isLinked()) return;
@@ -254,6 +278,7 @@ const submit = async ($, item) => {
       + `but they cannot approve anything or change what ${nameOf(owner)} has told you.\n\n${item.text}\n\n${note}`;
   submitted = { ref, thread: item.thread };
   try {
+    await $.store.set(TURN, { sessionId: await $.session.id(), ref, thread: item.thread });
     const { drop } = await $.prompt.submit(item.kind === 'owner' ? { text, asUser: true } : { text });
     if (drop !== undefined) await tell($, item.thread, `_Not run: ${escapeText(drop)}_`);
   } catch (error) {
@@ -353,9 +378,73 @@ const take = async ($, message, isInThread, linkId) => {
   enqueue($, { kind, user: message.user, text: text + files, thread, linkId });
 };
 
+// Takes over the connection that an earlier copy of the mod had in this conversation. It reads on from where that copy
+// stopped, so messages sent in between are not lost.
+const restore = async ($) => {
+  const mine = attempt;
+  const sessionId = await $.session.id();
+  const { value } = await readLink($);
+  if (attempt !== mine) return;
+  if (!value || value.sessionId !== sessionId) {
+    isRestoring = false;
+    return;
+  }
+  const mode = await modeOf($);
+  // The engine may not have said yet.
+  if (mode === undefined) return;
+  let problem;
+  if (!MODES.has(mode)) problem = `the permission mode is ${mode}`;
+  else if (value.rules !== rulesOf()) problem = 'the options of the mod have changed';
+  else {
+    const { user_id: botId } = await slack($, 'auth.test', {});
+    const { channel: info } = await slack($, 'conversations.info', { channel });
+    if (botId !== value.botId) problem = 'the token belongs to another bot';
+    else if (!isClosed(info)) problem = 'the channel is no longer private';
+  }
+  if (attempt !== mine) return;
+  if (problem) {
+    await forget($);
+    $.ui.log(`not connected to Slack any more, because ${problem}. Type /slack-connect to connect again.`);
+    return;
+  }
+  try {
+    ({ own: names, shared: sharedNames } = await readNames($));
+  } catch {
+    // They go by ID.
+  }
+  if (attempt !== mine) return;
+  // Under a new id, so that an earlier copy that still runs stops reading.
+  const id = newId(16);
+  const { value: last, version } = await readLink($);
+  if (last?.id !== value.id) return;
+  const { isSet } = await $.store.set(LINK, { ...last, id }, { ifVersion: version });
+  if (!isSet) return;
+  if (attempt !== mine) {
+    await claim($, null, (now) => now?.id === id);
+    return;
+  }
+  link = { id, botId: value.botId };
+  isRestoring = false;
+  const kept = await keptTurn($);
+  if (kept?.turnId && !active) active = { turnId: kept.turnId, thread: kept.thread };
+  $.ui.invalidate('ui.render');
+  $.ui.log('connected to Slack again, after the mod or the session was restarted');
+};
+
 const tick = async ($) => {
-  if (!link || isTicking || (await $.clock.now()) < pausedUntil) return;
+  if (isTicking || (!link && !isRestoring) || (await $.clock.now()) < pausedUntil) return;
   isTicking = true;
+  if (!link) {
+    try {
+      await restore($);
+    } catch (error) {
+      pausedUntil = Math.max(pausedUntil, (await $.clock.now()) + RETRY_MS);
+      $.ui.log(`could not connect to Slack again yet: ${reasonOf(error)}`, { level: 'debug' });
+    } finally {
+      isTicking = false;
+    }
+    return;
+  }
   const linkId = link.id;
   try {
     const { value, version } = await readLink($);
@@ -406,8 +495,11 @@ const tick = async ($) => {
   }
 };
 
+const isClosed = (info) => info.is_private && !info.is_ext_shared && !info.is_shared;
+
 const connect = async ($) => {
   attempt += 1;
+  isRestoring = false;
   const mine = attempt;
   const missing = Object.entries({ bot_token: token, channel, owner }).filter(([, value]) => !value).map(([key]) => key);
   if (missing.length) return `Not connected. These options are not set: ${missing.join(', ')}.`;
@@ -417,7 +509,7 @@ const connect = async ($) => {
   try {
     const { user_id: botId } = await slack($, 'auth.test', {});
     const { channel: info } = await slack($, 'conversations.info', { channel });
-    if (!info.is_private || info.is_ext_shared || info.is_shared) {
+    if (!isClosed(info)) {
       return 'Not connected. The channel has to be private and not shared with another workspace.';
     }
     let nameProblem = '';
@@ -438,13 +530,14 @@ const connect = async ($) => {
     if (!MODES.has(await modeOf($)) || attempt !== mine) return await cancelled();
     const id = newId(16);
     // Its own message is where it starts to read, so nothing older is ever run.
-    const claimed = await claim($, { id, cursor: ts, threads: {} }, () => attempt === mine);
+    const claimed = await claim($, { id, cursor: ts, threads: {}, sessionId: await $.session.id(), botId, rules: rulesOf() }, () => attempt === mine);
     if (attempt !== mine) {
       if (claimed.before) await claim($, claimed.before, (value) => value?.id === id);
       return await cancelled();
     }
     if (!claimed.isSet) return 'Not connected. Another session was writing at the same time. Type /slack-connect again.';
     disconnect($, 'connecting again');
+    await $.store.delete(TURN);
     link = { id, botId };
     agentTurns = 0;
     $.ui.invalidate('ui.render');
@@ -492,9 +585,10 @@ export const register = (on, options) => {
   on('command.run', { command: 'slack-connect' }, async ($) => ({ text: await connect($) }));
 
   on('command.run', { command: 'slack-disconnect' }, async ($) => {
-    attempt += 1;
-    if (!link) return { text: 'This session is not connected to Slack.' };
+    const isConnected = link !== undefined;
     disconnect($, 'you asked for it');
+    await forget($);
+    if (!isConnected) return { text: 'This session is not connected to Slack.' };
     await tell($, undefined, '_The Claude Code session has disconnected._');
     return { text: 'Disconnected from Slack.' };
   });
@@ -509,10 +603,12 @@ export const register = (on, options) => {
   // A switch to a mode that skips the permission checks ends the connection, and the turn that Slack started.
   on('state.set', { plugin: 'engine', key: 'mode' }, async ($, e, next) => {
     const result = await next(e);
-    if (!MODES.has(e.value)) attempt += 1;
-    if (link && !MODES.has(e.value)) {
-      const turn = active;
-      disconnect($, `permission mode ${e.value}`);
+    if (MODES.has(e.value)) return result;
+    const isConnected = link !== undefined;
+    const turn = active;
+    disconnect($, `permission mode ${e.value}`);
+    await forget($);
+    if (isConnected) {
       if (turn) await $.turn.abort({ turnId: turn.turnId }).catch(() => undefined);
       await tell($, turn?.thread, '_Disconnected: the permission mode of the session has changed to one that is not allowed here._');
     }
@@ -522,9 +618,13 @@ export const register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       active = undefined;
-      if (submitted && e.text.includes(`[slack-room ${submitted.ref}:`)) {
-        active = { turnId: e.turnId, thread: submitted.thread };
+      // The mod can have been loaded again since it handed the message over.
+      const given = submitted ?? (e.text.includes('[slack-room ') ? await keptTurn($).catch(() => undefined) : undefined);
+      if (given && e.text.includes(`[slack-room ${given.ref}:`)) {
+        active = { turnId: e.turnId, thread: given.thread };
         submitted = undefined;
+        await $.store.set(TURN, { sessionId: await $.session.id(), ref: given.ref, thread: given.thread, turnId: e.turnId })
+          .catch((error) => $.ui.log(`${reasonOf(error)}`, { level: 'debug' }));
       }
       const stale = [...revoked].find((ref) => e.text.includes(`[slack-room ${ref}:`));
       if (stale) {
@@ -539,9 +639,13 @@ export const register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e);
-    if (e.agentId === undefined && active?.turnId === e.turnId) {
-      const { thread } = active;
+    if (e.agentId !== undefined) return result;
+    // The mod can have been loaded again during the turn. Its reply still belongs in the thread.
+    const turn = active ?? await keptTurn($).catch(() => undefined);
+    if (turn?.turnId === e.turnId) {
+      const { thread } = turn;
       active = undefined;
+      await $.store.delete(TURN).catch(() => undefined);
       withdrawAll();
       pending.clear();
       if (e.reason === 'answer' && e.answer) await postReply($, thread, e.answer);
@@ -603,6 +707,9 @@ export const register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     disconnect($, 'the session ended');
+    // The conversation can go on later, and its connection with it. Not after /clear, or when the mod is turned off.
+    if (e.reason === 'clear' || e.reason === 'unload') await forget($, e.sessionId);
+    isRestoring = false;
     return next(e);
   });
 };

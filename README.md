@@ -2766,16 +2766,18 @@ serves: its own entry (after a gateway `link`), or `default_policy` when it has
 none, plus who is trusted there and the model waterfall. It runs at boot, so a
 hand edit followed by a restart is covered, and a minute after a `set_policy`,
 so several changes close together make one notice. The channel that asked for a
-`set_policy` has its reply and is not told again; a gateway conversation linked
-to it is. A channel whose settings did not change gets nothing.
+`set_policy` for its own settings has its reply and is not told again, unless
+it had an earlier change it was not yet told about; a gateway conversation
+linked to it is told. A channel whose settings did not change gets nothing.
 
 What a notice may say is an allowlist, by exact key:
 
 - **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
   `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
-  `unattended`, `show_usage` and `images`; trusted users added or removed, as
-  mentions in their own transport and a count elsewhere, never an id; and the
-  waterfall by model name.
+  `unattended`, `show_usage` and `images`; trusted users added, as mentions
+  in their own transport and a count elsewhere, and removed, as a count, never
+  an id; and the waterfall by model name, or only "changed" when a name is a
+  `${VAR}` reference.
 - **Named without values:** "shell rules changed" (`github_repos`,
   `github_write`, `github_write_free`, `allow_read`, `allow_write`,
   `allow_domains`, `read_domains`, `exclude`, `vercel`, `aws_profile`) and

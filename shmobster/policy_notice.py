@@ -16,7 +16,7 @@ What a notice may say is an allowlist, by exact key, and everything else fails
 closed into "N other settings changed":
 
 - shown with values: the spend caps, `fresh_thread_after`, features switched
-  on or off, trusted users added or removed (as a mention, never an id), and
+  on or off, trusted users added (as a mention, never an id) or removed (a count), and
   the waterfall by model name;
 - named without values: shell and grant rules, skills;
 - never named: `env`, `cwd` and other paths, and any key not listed here.
@@ -110,7 +110,9 @@ def snapshot(channel):
             retval[key] = "#" + _digest(value)
     for key in _OWN_ONLY:
         retval[key] = own.get(key) is True
-    retval["_trusted"] = sorted(config.trusted_in(channel))
+    # Digests, not ids: the state holds no user id (#583 review). Additions are
+    # named from the live list in changes(); removals can only be counted.
+    retval["_trusted"] = sorted(_digest(u) for u in config.trusted_in(channel))
     retval["_waterfall"] = _waterfall()
     return retval
 
@@ -148,16 +150,18 @@ def changes(old, new, channel=None):
         if bool(old.get(key)) != bool(new.get(key)):
             lines.append(f"{label} is now {'on' if new.get(key) else 'off'}")
     before, after = set(old.get("_trusted") or ()), set(new.get("_trusted") or ())
-    for verb, users in (("added", sorted(after - before)), ("removed", sorted(before - after))):
-        if not users:
-            continue
-        here = identity.same_medium(users, channel)
+    added = sorted(u for u in config.trusted_in(channel) if _digest(u) in after - before) if channel else []
+    if added:
+        here = identity.same_medium(added, channel)
         named = [identity.mention(u, channel) for u in here]
-        elsewhere = len(users) - len(here)
+        elsewhere = len(added) - len(here)
         if elsewhere:
             named.append(f"{elsewhere} on another transport" if named
                          else f"{elsewhere} trusted user{'s' if elsewhere > 1 else ''} on another transport")
-        lines.append(f"trusted users {verb}: {', '.join(named)}")
+        lines.append(f"trusted users added: {', '.join(named)}")
+    removed = len(before - after)
+    if removed:
+        lines.append(f"{removed} trusted user{'s' if removed > 1 else ''} removed")
     if old.get("_waterfall") != new.get("_waterfall"):
         models = new.get("_waterfall") or ()
         if any(str(m).startswith("#") for m in models):
@@ -204,7 +208,16 @@ def _record(channel, snap, text=None):
 def pending(channel):
     """Whether `channel` has a change it was not told about yet."""
     prev = ((state.get(_STATE_KEY, {}) or {}).get(channel) or {}).get("snap")
-    retval = prev is not None and bool(changes(prev, snapshot(channel), channel))
+    if prev is None:
+        return False
+    snap = snapshot(channel)
+    retval = bool(changes(prev, snap, channel)) or bool(_new_note(prev, snap))
+    return retval
+
+
+def _new_note(prev, snap):
+    """The operator note to post, when its text changed and is not empty."""
+    retval = snap.get(NOTE_KEY) if snap.get(NOTE_KEY) != prev.get(NOTE_KEY) else None
     return retval
 
 
@@ -233,7 +246,7 @@ def check():
             _record(channel, snap)
             continue
         lines = changes(prev, snap, channel)
-        note = snap.get(NOTE_KEY) if snap.get(NOTE_KEY) != prev.get(NOTE_KEY) else None
+        note = _new_note(prev, snap)
         if not lines and not note:
             if prev != snap:
                 _record(channel, snap)
@@ -246,7 +259,10 @@ def check():
             ok = False
         if not ok:
             continue
-        _record(channel, snap, "; ".join(lines) if lines else "an operator note")
+        # Kept for the agent's context line; a mention carries a user id, so the
+        # trusted-users line is kept without the names.
+        kept = ["trusted users added" if line.startswith("trusted users added:") else line for line in lines]
+        _record(channel, snap, "; ".join(kept) if kept else "an operator note")
         posted[channel] = text
         logging.info("policy notice: posted to %s (%s)", config.CHANNEL_NAMES.get(channel, channel), "; ".join(lines))
     retval = posted

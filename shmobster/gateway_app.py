@@ -1122,7 +1122,7 @@ def send_file(channel, path, caption="", thread=_THREAD):
     if why:
         logging.warning("gateway: send_file to %s refused: %s", channel, why)
         return f"could not send: {why}"
-    filename = redact.scrub(attachments._safe_name(os.path.basename(real)))
+    filename = attachments._safe_name(redact.scrub(os.path.basename(real)))
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     if _group(channel) is not None and not _may_post(channel):
         return "could not send: this group is not closed, so nothing is posted to it"

@@ -162,13 +162,13 @@ def clip(text, limit):
     """(the first `limit` characters of `text`, scrubbed, whether any were left
     out). Scrubbed before the cut: half a credential matches nothing, so a cut
     through one would let that half out. Only the start of a long text is read,
-    which is such a cut too: the end of what was read is dropped, back to the
-    last mask in it or for half the margin."""
+    which is such a cut too, so a shorter start is read as well: what both give
+    is not from the end of either."""
     head = text[:limit + _CLIP_MARGIN]
     out = scrub(head)
     cut = len(head) < len(text)
     if cut:
-        out = out[:max(out.rfind("[REDACTED:"), len(out) - _CLIP_MARGIN // 2)]
+        out = os.path.commonprefix([out, scrub(head[:-_CLIP_MARGIN // 2])])
     retval = out[:limit], cut or len(out) > limit
     return retval
 

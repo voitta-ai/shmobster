@@ -324,11 +324,8 @@ def fetch(url, policy):
         if watch.expired:
             return (None, f"{_safe_url(url)} did not answer within {_DEADLINE}s")
         return (None, f"could not fetch {_safe_url(url)}: {redact.scrub(str(exc))}")
-    truncated = len(body) > _MAX_BYTES
-    text = _text_from(body[:_MAX_BYTES], ctype)
-    if len(text) > _MAX_TEXT:
-        text = text[:_MAX_TEXT]
-        truncated = True
+    text, cut = redact.clip(_text_from(body[:_MAX_BYTES], ctype), _MAX_TEXT)
+    truncated = cut or len(body) > _MAX_BYTES
     if not text.strip():
         return (None, f"{_safe_url(url)} returned nothing readable as text "
                       f"(Content-Type: {ctype or 'unknown'})")

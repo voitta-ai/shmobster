@@ -1799,9 +1799,14 @@ Two layers:
   source of truth, not a second pattern list that drifts. Markers name the shape
   (`[REDACTED:github-token]`) so a redacted record stays diagnosable.
 - **Known values** -- the one thing YOLT cannot know: this process's own secrets.
-  Every Slack token, waterfall `api_key` and per-channel policy `env` value is
-  matched exactly, so a credential in a format nobody anticipated is still caught
-  when it is one of ours.
+  Both Slack tokens, every waterfall `api_key`, the gateway token, the image API
+  key, and every `env` value, `user_env` value and MCP header in a policy are
+  matched by value, so a credential in a format nobody anticipated is still caught
+  when it is one of ours. In an `Authorization: Bearer <token>` header, the token
+  alone is matched too. A value is matched as it is and as JSON spells it.
+  Writers of JSON differ there: PHP writes `/` as `\/`, and Go writes `&` as
+  `\u0026`. JSON inside other JSON counts too. Other encodings, such as base64 or
+  the `%2F` of a URL, are not recognized.
 
 The redactor is the second line here, not the first. `printenv SOME_TOKEN`
 returns a bare value with no shape to match and no name beside it, so a
@@ -1813,9 +1818,10 @@ from seeing 152 variables to 20, none of them credential-shaped.
 
 Scrubbing happens **at collection** -- the tool result, before it enters the
 model's context -- so every downstream copy inherits it: the vendor's logs, the
-thread, and anything the model later quotes. The final reply and the
-approval-button messages are scrubbed again on the way out, since a parked
-command carries its own argv.
+thread, and anything the model later quotes. A result that is too long is
+scrubbed before it is cut, because half a credential matches nothing. The final
+reply and the approval-button messages are scrubbed again on the way out, since
+a parked command carries its own argv.
 
 Deliberately not included: a generic "40 characters of base64" rule. It matches a
 git SHA, so it would redact half of any `git log`. A redactor that mangles

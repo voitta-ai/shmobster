@@ -18,6 +18,8 @@ import json
 import urllib.error
 import urllib.request
 
+from . import redact
+
 _PROTOCOL = "2024-11-05"
 _CLIENT = {"name": "shmobster", "version": "1"}
 _DEFAULT_TIMEOUT = 30.0
@@ -53,7 +55,7 @@ def _post(url, headers, payload, timeout):
             body = resp.read().decode("utf-8", "replace")
             session = resp.headers.get("mcp-session-id")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300] if exc.fp else ""
+        detail = redact.clip(exc.read().decode("utf-8", "replace"), 300)[0] if exc.fp else ""
         raise MCPError(f"server returned HTTP {exc.code}: {detail}") from None
     except (urllib.error.URLError, OSError) as exc:
         raise MCPError(f"cannot reach the MCP server: {exc}") from None

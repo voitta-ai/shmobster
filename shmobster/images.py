@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, attachments, config, cost, sandbox, spend, spine, state
+from . import admin_tools, attachments, config, cost, redact, sandbox, spend, spine, state
 
 _API = (config.IMAGES.get("api_base") or "https://api.openai.com/v1").rstrip("/")
 _TIMEOUT = 600            # one image call; the model can take minutes
@@ -316,7 +316,7 @@ def _call(prompt, refs, size, model, quality):
                 err = (json.loads(exc.read() or b"{}").get("error") or {}).get("message") or ""
             except ValueError:
                 err = ""
-            why = f"the image API refused it ({exc.code}){': ' + err[:300] if err else ''}"
+            why = f"the image API refused it ({exc.code}){': ' + redact.clip(err, 300)[0] if err else ''}"
             if exc.code < 500:
                 break
         except Exception as exc:  # noqa: BLE001 -- timeouts, resets, a malformed answer

@@ -21,7 +21,7 @@ import os
 
 import yaml
 
-from . import config, policy as policy_mod
+from . import config, policy as policy_mod, redact
 
 _SUMMARY_MAX = 150
 _BODY_MAX = 20000
@@ -294,8 +294,9 @@ def load(name, channel=None):
     if meta is None:
         retval = f"skill {key} could not be read from {entry['path']}"
         return retval
-    if len(body) > _BODY_MAX:
-        body = body[:_BODY_MAX] + "\n...[truncated]"
+    body, cut = redact.clip(body, _BODY_MAX)
+    if cut:
+        body += "\n...[truncated]"
     retval = f"# skill: {key}\n(source: {entry['path']})\n\n{body}"
     return retval
 

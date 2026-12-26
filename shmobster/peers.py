@@ -477,7 +477,7 @@ def _received(line, rpath):
                         pend["name"], pend["channel"])
         return
     m = _BODY.match(content.strip())
-    body = (m.group(1) if m else content)[:_MAX_TEXT]
+    body = redact.clip(m.group(1) if m else content, _MAX_TEXT)[0]
     logging.info("peers: reply from %r for %s (%d chars)", pend["name"], pend["channel"], len(body))
     with _LOCK:
         _LAST_REPLY[(pend["channel"], pend["thread_ts"], pend["name"])] = body

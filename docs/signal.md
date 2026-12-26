@@ -171,9 +171,10 @@ Upgrade the gateway first, then shmobster.
 - **Sending files.** A conversation that can `send_image` can also `send_file`:
   any regular file from its working directory (a ZIP, a PDF, a document), sent
   as a file attachment under its own name, with the same folder rule and size
-  cap. A file holding a credential the agent knows (`redact.known_values`) is
-  refused, and so is a ZIP with such a member, an encrypted ZIP, or one too
-  large to check. Other compressed or encrypted formats are not looked inside.
+  cap. A file holding a credential the agent knows (`redact.known_values`), as
+  it is or as JSON spells it, is refused, and so is a ZIP with such a member, an
+  encrypted ZIP, or one too large to check. Other compressed or encrypted
+  formats are not looked inside.
   Matrix too; not on Slack.
 - **Drawing (#486).** A conversation that can `send_image` can also draw, once
   it opts in. `draw_panel` sends a prompt and optional reference images (a

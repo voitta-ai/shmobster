@@ -565,9 +565,9 @@ def execute(command, policy, effect=None):
         )
         logging.info("run_shell: exit %s: %s", proc.returncode, safe_cmd)
         if proc.returncode == 0:
-            out = (proc.stdout or "") + (proc.stderr or "")
-            if len(out) > _MAX_OUTPUT:
-                out = out[:_MAX_OUTPUT] + "\n...[truncated]"
+            out, cut = redact.clip((proc.stdout or "") + (proc.stderr or ""), _MAX_OUTPUT)
+            if cut:
+                out += "\n...[truncated]"
             out = out.strip()
         else:
             out = _failure_output(proc.stdout or "", proc.stderr or "")

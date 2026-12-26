@@ -82,8 +82,9 @@ def _scan(policy):
            if k in tools._BASE_ENV_NAMES or k.startswith(tools._BASE_ENV_PREFIXES)}
     retval = None
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
     except OSError:
         return None
     try:

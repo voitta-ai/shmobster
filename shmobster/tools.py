@@ -557,6 +557,7 @@ def execute(command, policy, effect=None):
         proc = subprocess.run(
             sandbox.wrap(command, policy, network=effect not in _NARROWED,
                          writes=effect != grant.READ),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             cwd=policy_mod.cwd_for(policy),

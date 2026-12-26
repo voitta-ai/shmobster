@@ -1528,7 +1528,7 @@ _home = os.path.realpath(os.path.expanduser("~"))
 assert _prof.startswith("(version 1)\n(allow default)\n(deny file-write*)\n"), _prof
 assert f'(subpath "{_real_tree}")' in _prof, _prof
 assert f'(subpath "{_real_tree}.worktrees")' in _prof, "the sibling worktrees dir is part of the tree"
-assert '(deny file-read* (subpath "/Users") (subpath "/Volumes"))' in _prof, _prof
+assert '(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/dev"))' in _prof, _prof
 # excludes are the last rule, so they win over every allow above them
 assert _prof.rstrip().splitlines()[-1].startswith("(deny file-read* file-write* "), _prof
 assert f'(subpath "{_real_tree}/secret")' in _prof.rstrip().splitlines()[-1], _prof

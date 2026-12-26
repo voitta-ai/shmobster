@@ -1,5 +1,5 @@
 {
-  "name": "shmobster",
+  "name": "voitta",
   "owner": { "name": "voitta-ai", "url": "https://github.com/voitta-ai" },
   "description": "Claude Code mods that work alongside shmobster.",
   "plugins": [

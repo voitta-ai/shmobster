@@ -1,7 +1,7 @@
 # Sets slack-room's options on Windows, where the Claude desktop app has no form for them. README.md says how to run it.
 # Wrapped in a block, so that pasting it into a console does not feed its own lines to the questions.
 & {
-  $plugin = 'slack-room@shmobster'
+  $plugin = 'slack-room@voitta'
   $exe = Get-ChildItem "$env:LOCALAPPDATA\Claude-Data" -Directory -ErrorAction SilentlyContinue |
     ForEach-Object { Join-Path $_.FullName 'claude-code' } | Where-Object { Test-Path $_ } |
     ForEach-Object { Get-ChildItem $_ -Recurse -File -Filter 'claude.exe' -ErrorAction SilentlyContinue } |

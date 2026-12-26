@@ -82,6 +82,8 @@ An update or a reload of the plugin does not end it, nor does a restart of Claud
 when the same conversation is open. **While that conversation is not open, nothing reads the channel.** When you open it
 again, messages that were sent meanwhile are treated as after sleep.
 
+No message is run twice. So one that was still waiting behind another when the mod restarted is lost: send it again.
+
 ## If it does not answer
 
 1. Look for *Slack can message this session* above the prompt. If it is not there, type `/slack-connect`. That starts

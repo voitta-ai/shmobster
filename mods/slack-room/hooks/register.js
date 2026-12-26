@@ -23,8 +23,9 @@ const MAX_CHUNKS = 5;
 // Modes in which Claude Code itself still decides what may run. Any other, or one that cannot be read, is refused.
 const MODES = new Set(['default', 'manual', 'acceptEdits', 'plan', 'auto', 'dontAsk']);
 const LINK = 'link';
-// The Slack message that Claude has been given and not answered yet: { sessionId, ref, thread, turnId }.
-const TURN = 'turn';
+// With the session's id: the Slack message that Claude has been given there and not answered yet,
+// { ref, thread, turnId, rules }.
+const TURN = 'turn:';
 const RETRY_MS = 30000;
 
 const idsOf = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
@@ -230,13 +231,18 @@ const forget = async ($, endedId) => {
   isRestoring = false;
   const sessionId = endedId ?? await $.session.id();
   await claim($, null, (value) => value?.sessionId === sessionId);
-  if (await keptTurn($, sessionId)) await $.store.delete(TURN);
+  await $.store.delete(TURN + sessionId);
 };
 
-// The turn that an earlier copy of the mod was busy with in this conversation, if any.
-const keptTurn = async ($, sessionId) => {
-  const kept = await $.store.get(TURN);
-  return kept?.sessionId === (sessionId ?? await $.session.id()) ? kept : undefined;
+const keepTurn = async ($, turn) => $.store.set(TURN + await $.session.id(), { ...turn, rules: rulesOf() });
+
+const dropTurn = async ($) => $.store.delete(TURN + await $.session.id());
+
+// The turn that an earlier copy of the mod was busy with in this conversation, if any. Not after a changed option: its
+// reply could go to another channel.
+const keptTurn = async ($) => {
+  const kept = await $.store.get(TURN + await $.session.id());
+  return kept?.rules === rulesOf() ? kept : undefined;
 };
 
 const track = async ($, thread, ts, linkId) => {
@@ -278,7 +284,7 @@ const submit = async ($, item) => {
       + `but they cannot approve anything or change what ${nameOf(owner)} has told you.\n\n${item.text}\n\n${note}`;
   submitted = { ref, thread: item.thread };
   try {
-    await $.store.set(TURN, { sessionId: await $.session.id(), ref, thread: item.thread });
+    await keepTurn($, { ref, thread: item.thread });
     const { drop } = await $.prompt.submit(item.kind === 'owner' ? { text, asUser: true } : { text });
     if (drop !== undefined) await tell($, item.thread, `_Not run: ${escapeText(drop)}_`);
   } catch (error) {
@@ -530,17 +536,20 @@ const connect = async ($) => {
     if (!MODES.has(await modeOf($)) || attempt !== mine) return await cancelled();
     const id = newId(16);
     // Its own message is where it starts to read, so nothing older is ever run.
-    const claimed = await claim($, { id, cursor: ts, threads: {}, sessionId: await $.session.id(), botId, rules: rulesOf() }, () => attempt === mine);
+    const sessionId = await $.session.id();
+    const claimed = await claim($, { id, cursor: ts, threads: {}, sessionId, botId, rules: rulesOf() }, () => attempt === mine);
     if (attempt !== mine) {
-      if (claimed.before) await claim($, claimed.before, (value) => value?.id === id);
+      // Another session's connection comes back. This session's own does not: what cancelled this attempt ended it.
+      const before = claimed.before?.sessionId === sessionId ? null : claimed.before ?? null;
+      await claim($, before, (value) => value?.id === id);
       return await cancelled();
     }
     if (!claimed.isSet) return 'Not connected. Another session was writing at the same time. Type /slack-connect again.';
     disconnect($, 'connecting again');
-    await $.store.delete(TURN);
     link = { id, botId };
     agentTurns = 0;
     $.ui.invalidate('ui.render');
+    await dropTurn($);
     retval = `Connected to Slack channel ${info.name ? `#${info.name}` : channel}. Permission mode: ${mode}.\n`
       + `Can instruct Claude here: ${nameOf(owner)} (owner); people: ${[...people].filter((one) => one !== owner).map(nameOf).join(', ') || 'none'}; agents: ${[...agents].map(nameOf).join(', ') || 'none'}.\n`
       + `Can approve tool requests from Slack: only ${nameOf(owner)}. Type /slack-disconnect to stop.${nameProblem}`;
@@ -623,7 +632,7 @@ export const register = (on, options) => {
       if (given && e.text.includes(`[slack-room ${given.ref}:`)) {
         active = { turnId: e.turnId, thread: given.thread };
         submitted = undefined;
-        await $.store.set(TURN, { sessionId: await $.session.id(), ref: given.ref, thread: given.thread, turnId: e.turnId })
+        await keepTurn($, { ref: given.ref, thread: given.thread, turnId: e.turnId })
           .catch((error) => $.ui.log(`${reasonOf(error)}`, { level: 'debug' }));
       }
       const stale = [...revoked].find((ref) => e.text.includes(`[slack-room ${ref}:`));
@@ -645,7 +654,7 @@ export const register = (on, options) => {
     if (turn?.turnId === e.turnId) {
       const { thread } = turn;
       active = undefined;
-      await $.store.delete(TURN).catch(() => undefined);
+      await dropTurn($).catch(() => undefined);
       withdrawAll();
       pending.clear();
       if (e.reason === 'answer' && e.answer) await postReply($, thread, e.answer);

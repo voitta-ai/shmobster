@@ -309,7 +309,10 @@ def _trusted_tags(channel=None):
     return retval
 
 
-def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
+def judge(command, policy, channel=None, user_id=None, thread_ts=None):
+    """Whether a command may run without a card: (granted, why, refused,
+    effect, rebuilt). One place, so a request re-checked after a restart (#589)
+    is asked what a new one is."""
     decision, reason = yolt_gate.classify(command, cwd=policy_mod.cwd_for(policy))
     # Every command goes through the grant layer, which vouches for it by its
     # own rules or parks it. The classifier's verdict is kept for the refusals
@@ -341,6 +344,12 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
         # it could not rebuild is the walk's grant without a way to run it as
         # judged, so a human decides, as for any other card.
         granted, why = False, f"granted ({why}), but it cannot be run as judged: it has {unbuilt}"
+    retval = (granted, why, refused, effect, rebuilt)
+    return retval
+
+
+def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
+    granted, why, refused, effect, rebuilt = judge(command, policy, channel, user_id, thread_ts)
     if granted:
         logging.info(
             "run_shell: granted in %s (%s) as %s: %s",
@@ -362,7 +371,7 @@ def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
     # worktrees" -- which is not true of this codebase.
     #
     # `why` is the right value in both branches: on a classifier refusal it
-    # IS `reason`, set three lines up, and otherwise it is the grant
+    # IS the classifier's reason, set in judge(), and otherwise it is the grant
     # layer's own account of the segment it would not vouch for.
     req_id = approvals.add(command, channel, why, refused=refused, requester=user_id,
                            thread_ts=thread_ts)

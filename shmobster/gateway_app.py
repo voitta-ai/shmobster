@@ -66,6 +66,7 @@ _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.
 _IDS = "gateway_conversations"   # channel -> conversation id, persisted for rooms (#636)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
+_ROOM_EVENTS = 100       # of a Matrix room, for a turn in another member of its room (#636)
 _GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
 # The gateway's own bounds on `unaddressed_context` are its config; these hold
 # whatever it sends (#529): newest rows kept.
@@ -1923,13 +1924,16 @@ def _room_rows(channel, asker):
         retval = (None, "; ".join(why))
         return retval
     medium = _medium(channel)
-    # Signal's come from the gateway's own database, so all of them: the copies
-    # skipped below would otherwise fill the page. Matrix's are fetched and decrypted.
-    limit = _HISTORY if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
+    # More than are shown, because the copies skipped below take up the page. So do
+    # the reactions on Matrix, where a page counts events; and each event that cannot
+    # be decrypted may cost the gateway a request, so not the most it gives.
+    limit = _ROOM_EVENTS if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
     rows = []
     for m in _messages(_call("GET", f"/v1/conversations/{cid}/history?limit={limit}", timeout=10), True):
         who, text = _speaker(m, channel, medium, files=False)
-        if _mine(m, medium) and _MIRRORED in text:    # a copy: the original is where it was said
+        # shortcut: only the first part of a copy that was split has the mark, so the
+        # others pass for this agent's own; mark every part if that misleads it.
+        if _mine(m, medium) and _MIRRORED in text:
             continue
         rows.append((_when(m), who.removesuffix(" (trusted)") + (", in a thread" if m.get("thread") else ""), text,
                      [p.get("filename") or p.get("content_type") or "a file" for p in _files(m)]))

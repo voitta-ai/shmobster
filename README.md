@@ -1277,7 +1277,9 @@ file and restart, and they are one room for the agent:
 **Content moves between the members, and the members may have different people in
 them.** What is said in one can be told in any other. Nothing in a conversation shows
 that it is in a room, and a settings notice does not say it, so tell the people in each
-one: the `notice` key posts your own words there.
+one. The `notice` key can do that, but only in an entry with limits of its own: an entry
+that holds more than `link`, `mirror` and `room` no longer falls back to
+`default_policy`, so `room` and `notice` alone leave a conversation without any.
 
 A turn in a member then also gets the newest messages of each other member, with the
 place, the time and the speaker. For each member that is at most 25 messages, 1500
@@ -1291,13 +1293,16 @@ records:
 - **Matrix** -- the room's newest messages, everyone's, as a turn in that room gets
   them. They are read from the server for each turn and not stored here.
 
-Copies that `mirror` made are left out: the original is there, from where it was said.
-Files are named, not shown.
+Files are named, not shown. Copies that `mirror` made are left out: a member's words come
+from where they were said, and a conversation outside the room gives nothing. One limit:
+a long answer copied to Signal or Matrix may be split, and only its first part is marked
+as a copy, so the other parts show as the agent's own words there.
 
 - **Every member must be private**, by the check that a turn there has to pass
-  ([Trust model](#trust-model)), made on each read. A member that is open, or that
-  cannot be checked or read, gives nothing, and the agent is told that it was left out
-  and why. A member in `allow_open_channels` neither gives nor gets, and nor does a DM.
+  ([Trust model](#trust-model)). It is made for each read; on Signal and Matrix its answer
+  may be up to a minute old, as for a turn. A member that is open, or that cannot be
+  checked or read, gives nothing, and the agent is told that it was left out and why. A
+  member in `allow_open_channels` neither gives nor gets, and nor does a DM.
 - **Only the operator sets it, in the policy file.** It counts in a conversation's own
   entry only: not through a `link`, and not from `default_policy`. The log names the
   members of each room at boot.

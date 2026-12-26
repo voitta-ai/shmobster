@@ -117,7 +117,7 @@ def _section(channel, rows, why):
         logging.warning("room: %s left out: %s", channel, why)
         body = f"Left out: {why}. You do not know what was said there."
     else:
-        body = "\n".join(_lines(rows)) or "Nothing recorded there."
+        body = "\n".join(_lines(rows)) or "No recent message was found there."
     retval = f"### {_label(channel)}\n{body}"
     return retval
 

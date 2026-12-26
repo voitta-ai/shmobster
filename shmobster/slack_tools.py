@@ -141,7 +141,7 @@ def _mirrored(m):
 def _name_elsewhere(uid):
     """A Slack member for a reader on another medium, where the member id says
     nothing and is nobody's business (gateway_app.for_signal)."""
-    retval = config.AGENT_LABEL if uid == config.BOT_USER_ID else identity.handle(f"slack:{uid}")
+    retval = (config.AGENT_LABEL or "me") if uid == config.BOT_USER_ID else identity.handle(f"slack:{uid}")
     return retval
 
 
@@ -170,7 +170,7 @@ def room_rows(client, channel, asker):
             found.update((m["ts"], m) for m in page["messages"])
     rows = []
     for ts, m in sorted(found.items()):
-        if _mirrored(m):              # a copy: the original is where it was said
+        if _mirrored(m):              # its original is where it was said
             continue
         who, text = identity.speaker(m), m.get("text") or ""
         if ":" in asker:

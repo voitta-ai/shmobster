@@ -93,6 +93,16 @@ _BUILD_LOCK = threading.Lock()
 
 _STATE_KEY = "parked_vendors"  # {vendor name: epoch seconds when it may be used again}
 
+# Re-checks of a park whose end the vendor stated (#553): {vendor name: epoch
+# seconds of the next check}. A spend or usage limit is one an admin can raise
+# within the hour, and a park to the vendor's date would hold the rung out for
+# weeks after that. A short park (the `budget_park_sec` window) has no record
+# and simply expires, as before.
+_RECHECK_KEY = "park_rechecks"
+RECHECK_SEC = 3600
+# One re-check at a time, never on the turn's own thread.
+_RECHECKING = threading.Lock()
+
 # Budget exhaustion, by status plus message shape. Status alone is too broad --
 # a 400 is also a malformed request, and parking a vendor for an hour over a bad
 # prompt would be worse than the problem.
@@ -434,12 +444,143 @@ def park(exc, deployment=""):
         logging.error("waterfall: %s is out of budget but the park could not be recorded", name)
         retval = None
         return retval
+    if until - time.time() > max(config.BUDGET_PARK_SEC, RECHECK_SEC):
+        # The vendor named the date: ask again before it (#553).
+        _schedule_recheck(name, time.time() + RECHECK_SEC)
     # The message can carry the failed request; never log it (#72 covers the
     # handlers, this keeps the vendor's prose out of the record entirely).
     logging.warning("waterfall: %s is out of budget; parked %s", name, human)
     _invalidate()
     retval = name
     return retval
+
+
+def _schedule_recheck(name, when):
+    def _set(raw):
+        raw = dict(raw or {})
+        raw[name] = when
+        return raw
+    state.update(_RECHECK_KEY, _set)
+
+
+def _claim_rechecks(now):
+    """The parked vendors whose re-check is due, each claimed by moving its
+    next check on by RECHECK_SEC in one locked step, so a second turn or a
+    restart does not ask again. Records whose park is gone are dropped. A long
+    park with no record (one made before #553) gets one, due an interval from
+    now. Returns [(vendor, park expiry)]."""
+    parks = state.get(_STATE_KEY) or {}
+    long_park = max(config.BUDGET_PARK_SEC, RECHECK_SEC)
+    due = []
+
+    def _claim(raw):
+        raw = {k: v for k, v in (raw or {}).items()
+               if isinstance(v, (int, float)) and isinstance(parks.get(k), (int, float)) and parks[k] > now}
+        for name, until in parks.items():
+            if not isinstance(until, (int, float)) or until <= now:
+                continue
+            if name not in raw:
+                if until - now > long_park:
+                    raw[name] = now + RECHECK_SEC
+                continue
+            if raw[name] <= now:
+                raw[name] = now + RECHECK_SEC
+                due.append((name, until))
+        return raw
+    current = state.get(_RECHECK_KEY) or {}
+    # Read-only on the common turn: a dry run on a copy, and a locked write
+    # only when something is due, dropped or added.
+    if _claim(dict(current)) == current and not due:
+        return []
+    due.clear()
+    _, ok = state.update(_RECHECK_KEY, _claim)
+    retval = due if ok else []
+    return retval
+
+
+def recheck_parks(now=None, wait=False):
+    """Ask each parked vendor whose re-check is due (#553) whether it answers
+    again, on a thread of its own so the turn that noticed is not slowed.
+    Billed to the channel of the turn that triggered it. `wait` runs it on this
+    thread instead (for a check run by hand)."""
+    now = time.time() if now is None else now
+    try:
+        due = _claim_rechecks(now)
+    except Exception:  # noqa: BLE001 -- a re-check must never fail a turn
+        logging.exception("waterfall: could not read the park re-checks")
+        return
+    if not due:
+        return
+    ctx = spend.context()
+    if wait:
+        _recheck(due, ctx)
+        return
+    threading.Thread(target=_recheck, args=(due, ctx), name="park-recheck", daemon=True).start()
+
+
+def _recheck(due, ctx):
+    if not _RECHECKING.acquire(blocking=False):
+        return   # one is running; these come round again in an interval
+    try:
+        spend.adopt(ctx)
+        cost.start()
+        for name, until in due:
+            _recheck_one(name, until)
+    finally:
+        spend.end()
+        cost.start()
+        _RECHECKING.release()
+
+
+def _recheck_one(name, until):
+    vendor = next((v for v in config.WATERFALL if v.get("name") == name), None)
+    if vendor is None:
+        return
+    params = dict(_deployment("recheck", vendor)["litellm_params"])
+    params.pop("cache_control_injection_points", None)
+    params["timeout"] = min(params.get("timeout") or 20, 20)
+    try:
+        held = spend.before_call()
+    except spend.CapReached:
+        logging.info("waterfall: %s is due a re-check, but the channel's cap has no room; "
+                     "it stays parked", name)
+        return
+    spend.attempts_begin(held)
+    try:
+        try:
+            resp = litellm.completion(**params, messages=[{"role": "user", "content": "ping"}],
+                                      max_tokens=1, num_retries=0,
+                                      metadata={"deployment": params.get("model")})
+        except Exception as exc:  # noqa: BLE001 -- the park simply stands
+            if held is not None and _refused(exc) and not held.metered:
+                spend.release(held)
+            else:
+                spend.after_call(held, answered=False)
+            # Type and status only: the message can carry the request (#72).
+            logging.warning("waterfall: %s still fails its re-check (%s %s); it stays parked, "
+                            "next check in %s", name, type(exc).__name__,
+                            getattr(exc, "status_code", None) or "no status", _hours(RECHECK_SEC))
+            return
+        spend.after_call(held, cost.note(resp, name))
+    finally:
+        spend.attempts_end()
+    back = []
+
+    def _unpark(raw):
+        raw = dict(raw or {})
+        if raw.get(name) == until:   # not re-parked meanwhile with a new date
+            raw.pop(name)
+            back.append(name)
+        return raw
+    state.update(_STATE_KEY, _unpark)
+    if back:
+        def _drop(raw):
+            raw = dict(raw or {})
+            raw.pop(name, None)
+            return raw
+        state.update(_RECHECK_KEY, _drop)
+        logging.info("waterfall: %s answered its re-check; back in the chain before its park ended", name)
+        _invalidate()
 
 
 def dead_reason(exc):
@@ -880,6 +1021,9 @@ def complete(messages, tools=None):
     kwargs = {"messages": messages}
     if tools:
         kwargs["tools"] = tools
+    # A park to a vendor's stated date is asked again each interval (#553),
+    # off this thread: this turn goes on with the chain it has.
+    recheck_parks()
     router, rungs = _ensure()
     if _has_image(messages):
         rungs = _images_first(rungs)

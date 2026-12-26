@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -136,7 +136,8 @@ def _attachment_source(p):
 # (channel, thread) -> the file parts of the message that started the task under way, so
 # the turn that resumes it after an approval gets them back (#413, as Slack's
 # #362). Refs only, never bytes: a resume re-fetches through to_parts, with the
-# same caps. In memory, like the parked requests they serve.
+# same caps. In memory only: a card re-issued after a restart (#589) resumes its
+# task from the history, without them.
 _TASK_FILES = {}
 _TASK_FILES_MAX = 200
 _TASK_FILES_PER_TASK = 10
@@ -299,8 +300,8 @@ def _mine(m, medium):
 # (channel, thread) -> the gateway id of the newest message seen in that thread.
 # The gateway has no thread field on a send: a post goes into a thread by
 # quoting a message in it, so every post for a thread -- a reply, a card, a
-# note after an approval -- quotes this one. In memory, like the parked
-# requests that post there after a turn.
+# note after an approval -- quotes this one. In memory; a parked request keeps
+# its thread's for the card it gets after a restart (#589).
 _ANCHORS = {}
 _ANCHORS_MAX = 500
 _THREAD_OF = {}           # message id -> the thread its turn was in, for its edits
@@ -1368,6 +1369,9 @@ for _m in _CHECKED_MEDIA:
     identity.set_namer(_m, _name)
 
 
+_UNREADABLE = "I could not check who is in it"
+
+
 def _closed(channel):
     """None when this conversation may be served, else the reasons it may not.
     DMs pass; a group must be closed, unless the operator listed it in
@@ -1379,7 +1383,7 @@ def _closed(channel):
         return [f"I cannot check who can join a {medium.title()} conversation"]
     info = members(channel)
     if info is None:
-        return ["I could not check who is in it"]
+        return [_UNREADABLE]
     retval = (info.get("reasons") or ["it is open"]) if info.get("open") else None
     return retval
 
@@ -1509,6 +1513,9 @@ def _guard(fn, data, *args):
                           + "Then ask me again.",
                  reply_to=data.get("message_id"), force=True)
         return
+    # Every lane, not only turns: an approval can be the first message after a
+    # restart (#589), and the turn it resumes reads the history by this.
+    _CONVERSATIONS[channel] = data.get("conversation_id")
     if _group(channel) is not None and not _tool(data):   # a tool post is never a member
         sender_id = (data.get("sender") or {}).get("id")
         sender = _member(channel, sender_id)
@@ -1964,13 +1971,15 @@ def _approval(data):
     if m is None:
         # Which card a bare word means is read now, as it arrives, not when its
         # lane gets to it: a card parked in between is not one they could mean
-        # (#620 review). One open card, not a plan (#632), is that card; with
-        # several the lane only replies.
+        # (#620 review). One open card, not a plan (#632) nor one re-issued
+        # after a restart (#589: they may have typed under the card it
+        # replaces), is that card; else the lane only replies.
         ids = approvals.pending_ids(channel_of(data), _thread(data))
         if not ids:
             return None       # nothing open to answer: an ordinary message, for the model
         sole = approvals.peek(ids[0], channel_of(data)) if len(ids) == 1 else None
-        if sole is not None and ((sole.get("payload") or {}).get("kind")) != "plan":
+        if (sole is not None and ((sole.get("payload") or {}).get("kind")) != "plan"
+                and not sole.get("replaces")):
             req_id = ids[0]
     approved = m.group(1).lower() == "approve" if m else bare
     retval = (approved, req_id, channel_of(data), user, GatewaySurface(medium),
@@ -2010,7 +2019,6 @@ def _turn(data):
     _remember_thread(data["message_id"], thread)
     sender = data.get("sender") or {}
     user = f"{medium}:{sender.get('id')}"
-    _CONVERSATIONS[channel] = data["conversation_id"]
     surface = GatewaySurface(medium)
     text = _text(data, files=False)
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
@@ -2073,7 +2081,8 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
     if req is None:
         if approvals.status(req_id, channel)[0] != "held":   # held: another surface reports it
             send(channel, f"[{req_id}] is not pending here: it was already acted on, it is from "
-                          "before a restart, or it belongs to another conversation.",
+                          "before a restart (a newer card here may replace it), or it belongs to "
+                          "another conversation.",
                  reply_to=mid if said_in != _THREAD else None, thread=said_in)
         return
     _run_acquired(approved, req_id, req, channel, user, surface)
@@ -2119,8 +2128,8 @@ def _resolve_bare(approved, channel, user, surface, said_in, mid):
     verb = "approve" if approved else "deny"
     ids = approvals.pending_ids(channel, said_in)
     if len(ids) == 1:
-        text = (f"[{ids[0]}] is open here; it is a plan card or appeared after your message. "
-                f"Reply `{verb} {ids[0]}` to decide it.")
+        text = (f"[{ids[0]}] is open here; it is a plan card, was re-issued after a restart, or "
+                f"appeared after your message. Reply `{verb} {ids[0]}` to decide it.")
     elif ids:
         text = (f"{len(ids)} cards are open here: {', '.join(f'[{k}]' for k in ids)}. "
                 f"Reply `{verb} <id>` for the one you mean.")
@@ -2227,23 +2236,27 @@ def _how_to_answer(channel, req_id):
 
 def _post_pending(channel, surface, thread=_THREAD):
     """Cards for what the turn parked, as text a trusted user answers in text."""
-    for req_id, req in approvals.claim_unsurfaced(channel, thread):
+    for req_id, req in approvals.claim_unsurfaced(channel, thread, anchor=_anchor(channel, thread)):
+        if req.get("anchor") and not _anchor(channel, thread):
+            _anchor(channel, thread, req["anchor"])      # the thread is only known from before a restart
         cmd = _card_command(redact.scrub(req["command"]))
         reason = f" ({redact.scrub(req['reason'])})" if req.get("reason") else ""
         # A refusal and a question must not look alike (#172)
         head = (f"\u26d4 REFUSED by the classifier -- approve only if you are sure [{req_id}]{reason}"
                 if req.get("refused") else f"\U0001F512 Needs approval [{req_id}]{reason}")
-        # Plain words when it changes files (#540), on the short card too.
+        # On the short card too: plain words when it changes files (#540), and
+        # which card a re-issued one replaces (#589).
         warning = policy.tree_warning(req["command"])
-        if warning:
-            head += "\n\u26a0\ufe0f " + warning
+        notes = "\n\u26a0\ufe0f " + warning if warning else ""
+        if req.get("replaces"):
+            notes += (f"\nReplaces [{req['replaces']['id']}]: re-issued after a restart. An answer to the "
+                      "old card does not count here.")
+        head += notes
         card = _verbatim(head, cmd, _how_to_answer(channel, req_id))
         if gateway_text.size(card[0]) > gateway_text.LIMIT:      # a reason long enough to push it over:
             short = (f"\u26d4 REFUSED by the classifier -- approve only if you are sure [{req_id}]"
                      if req.get("refused") else f"\U0001F512 Needs approval [{req_id}]")
-            if warning:
-                short += "\n\u26a0\ufe0f " + warning
-            card = _verbatim(short, cmd, _how_to_answer(channel, req_id))   # one message
+            card = _verbatim(short + notes, cmd, _how_to_answer(channel, req_id))   # one message
         if gateway_text.size(card[0]) > gateway_text.LIMIT:      # a card is never split (#386 review)
             _card_failed(channel, req_id, surface, rejected=True, thread=thread)
             continue
@@ -2253,6 +2266,8 @@ def _post_pending(channel, surface, thread=_THREAD):
             logging.warning("gateway: withdrew [%s]: its card was withheld in %s", req_id, channel)
         elif outcome != "ok":
             _card_failed(channel, req_id, surface, rejected=outcome == "rejected", thread=thread)
+        else:
+            approvals.note(req_id, posted=True)
     for key, prop in proposals.claim_unsurfaced(channel, thread):
         card = redact.scrub(f"Worth a skill? [{key}] {prop['name']} -- {prop['why']}\n"
                             f"A trusted user can ask me to open it ({key}) or decline it.")
@@ -2290,6 +2305,24 @@ def _card_failed(channel, req_id, surface, rejected=False, thread=_THREAD):
         _resume(channel, outcome["req_id"], {"command": outcome["command"], "requester": outcome["requester"],
                                              "thread_ts": thread},
                 outcome["approved"], outcome["result"], outcome["user_id"], surface)
+
+
+def _post_again(channel, thread):
+    """A thread's cards re-issued after a restart (#589). Left for a later pass
+    while the group's members cannot be read: _post_pending() would take that
+    for an open group, and drop the requests."""
+    if _closed(channel) == [_UNREADABLE]:
+        return
+    _post_pending(channel, GatewaySurface(_medium(channel)), thread)
+
+
+def _say_lost(row):
+    """A request from before a restart that is not asked again (#589): the line
+    in its thread. Whether it is out."""
+    outcome = send(row["channel"], None, raw=_verbatim(reissue.text(row), reissue.excerpt(row)),
+                   reply_to=row.get("anchor"), key=f"lost:{row['id']}", thread=row.get("thread_ts") or _THREAD)
+    retval = outcome == "ok"
+    return retval
 
 
 _STARTED = "gateway_started"   # message ids whose turn began, kept across restarts
@@ -2669,7 +2702,7 @@ def _loop():
     acked = fetched = state.get(_CURSOR) or "now"
     started = list(state.get(_STARTED) or [])
     inflight = []                         # [(event id, future or None)], in order
-    last_log, recheck, avatar_tried = 0.0, True, False
+    last_log, recheck, came_up = 0.0, True, False
     while True:
         # Nothing is served from a gateway too old to trust. Asked again after
         # any failed poll: a gateway that went away may come back older.
@@ -2680,12 +2713,13 @@ def _loop():
                 continue
             if recheck:
                 logging.info("gateway: voitta-gateway is at least %s", ".".join(map(str, GATEWAY_MIN)))
-                if not avatar_tried:
+                if not came_up:
                     # Once per process, the first time the gateway is known
                     # good: at boot, or after a gateway that was down came up.
-                    avatar_tried = True
+                    came_up = True
                     threading.Thread(target=set_avatar, args=(mascot.avatar_file(),),
                                      name="gateway-avatar", daemon=True).start()
+                    reissue.deliver(lambda channel: ":" in channel, _post_again, _say_lost)
             recheck = False
         try:
             while inflight and (inflight[0][1] is None or inflight[0][1].done()):

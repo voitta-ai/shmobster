@@ -247,6 +247,18 @@ def begin(channel, pol):
     _local.calls = call_cap(pol) if channel else None
 
 
+def context():
+    """This thread's spending context, for work it hands to another thread
+    that must be billed the same way (#553)."""
+    retval = (getattr(_local, "channel", None), getattr(_local, "cap", None), getattr(_local, "calls", None))
+    return retval
+
+
+def adopt(ctx):
+    """Spend on this thread as `context()` did on the one that captured it."""
+    _local.channel, _local.cap, _local.calls = ctx
+
+
 def end():
     _local.channel = None
     _local.cap = None

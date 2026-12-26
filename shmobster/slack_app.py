@@ -386,7 +386,9 @@ def _card_failed(client, channel, thread_ts, req_id, exc):
 
     One re-issued after a restart becomes the line that it is lost (#589),
     which is tried until it is out: a note sent now would meet the same outage."""
-    if not _rejected(exc) and approvals.unsurface(req_id, retry_after=_retry_after(exc)):
+    # Called for a rejected card too: owe() takes only one that is not on its way.
+    may_pass = approvals.unsurface(req_id, retry_after=_retry_after(exc))
+    if may_pass and not _rejected(exc):
         _schedule_retry(client, channel, thread_ts, req_id)
         return
     if approvals.owe(req_id, reissue.CARD_FAILED) or approvals.withdraw(req_id) is None:

@@ -1577,7 +1577,8 @@ the command and the reason:
 - its text holds a credential. The copy is scrubbed, so the request that could
   run is not in it;
 - it is a plan card (`plan_card`);
-- its new card could not be posted for 15 minutes;
+- its new card could not be posted: the platform refused it, or posting kept
+  failing for 15 minutes;
 - it is older than `approval_reissue_max_age_sec`;
 - it was asked again three times already, and each time the process restarted
   before anyone answered.

@@ -25,7 +25,8 @@ from . import approvals, config, mcp, policy as policy_mod, redact, tools
 # Seconds before each pass over what is still unsaid, some 8 hours in all. The
 # later ones are for a platform that is down, or a channel whose privacy cannot
 # be read. A card that failed to post has its own retry (approvals.unsurface);
-# when that gives up, the ingest calls approvals.owe() with CARD_FAILED.
+# when that gives up, or the platform rejects the card, the ingest calls
+# approvals.owe() with CARD_FAILED.
 _PASSES = (0, 30, 120) + (600,) * 47
 CARD_FAILED = "its new card could not be posted"
 # How many times one request is asked again. A process that keeps dying after it
@@ -161,19 +162,18 @@ def _deliver(mine, cards, line):
     for wait in _PASSES:
         time.sleep(wait)
         waiting = approvals.reissued(mine)
+        if not waiting and not approvals.owed(mine):
+            return
         for key, req in waiting:         # the platform can be away for longer than the limit
             old = _too_old(req["parked_at"])
             if old:
                 approvals.owe(key, old)
-        lines = approvals.owed(mine)
-        if not waiting and not lines:
-            return
         for channel, thread_ts in dict.fromkeys((req["channel"], req["thread_ts"]) for _key, req in waiting):
             try:
                 cards(channel, thread_ts)
             except Exception:  # noqa: BLE001 -- one thread's trouble is not the next one's
                 logging.exception("reissue: could not post the cards in %s", channel)
-        for row in lines:
+        for row in approvals.owed(mine):
             try:
                 if line(row):
                     approvals.settle(row["id"])

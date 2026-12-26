@@ -312,7 +312,7 @@ def owe(key, why):
     """Give up on the card of a re-issued request (#589): the request leaves the
     queue unrun, and its thread is owed the line instead, under the id of the
     card people saw. Whether it did. False for any other request, and for one
-    whose card is up, on its way, or was just rejected (not unsurface()d)."""
+    whose card is up or on its way: unsurface() a card that failed first."""
     with _LOCK:
         k = canonical(key)
         req = _PENDING.get(k)

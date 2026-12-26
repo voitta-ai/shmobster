@@ -2290,7 +2290,9 @@ def _card_failed(channel, req_id, surface, rejected=False, thread=_THREAD):
     it or it kept failing past that, as slack_app does (#356, #376), so it
     cannot hold the thread. One re-issued after a restart becomes the line that
     it is lost (#589), which is tried until it is out."""
-    if not rejected and approvals.unsurface(req_id):
+    # Called for a rejected card too: owe() takes only one that is not on its way.
+    may_pass = approvals.unsurface(req_id)
+    if may_pass and not rejected:
         # Retried when the backoff ends, not only on the next message (#376);
         # see slack_app._schedule_retry. claim_unsurfaced() keeps it single.
         delay = approvals.retry_delay(req_id)

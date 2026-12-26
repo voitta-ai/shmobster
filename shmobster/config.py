@@ -333,22 +333,34 @@ def _load_policies(cfg=None):
     the old one at that point. Reading the global there left a set_policy write
     to the inline (back-compat) location reporting success while the agent kept
     running on the previous capability envelope."""
+    retval, _ = _load_policies_raw(cfg)
+    return retval
+
+
+def _load_policies_raw(cfg=None):
+    """(policies, the same as written): the second is before ${VAR} expansion,
+    for what may be compared or kept without holding a secret (#583)."""
     if os.path.exists(_POLICIES_PATH):
         with open(_POLICIES_PATH, "r") as f:
             raw = json.load(f)
         _check_user_env(raw)
-        retval = _interpolate(raw)
+        retval = (_interpolate(raw), raw)
         return retval
     _check_user_env(_RAW)
     src = _cfg if cfg is None else cfg
-    retval = {
+    pols = {
         "channel_policies": src.get("channel_policies", {}),
         "default_policy": src.get("default_policy", {}),
     }
+    raw = {
+        "channel_policies": (_RAW or {}).get("channel_policies", {}),
+        "default_policy": (_RAW or {}).get("default_policy", {}),
+    }
+    retval = (pols, raw)
     return retval
 
 
-_policies = _load_policies()
+_policies, RAW_POLICIES = _load_policies_raw()
 CHANNEL_POLICIES = _policies.get("channel_policies", {})
 DEFAULT_POLICY = _policies.get("default_policy", {})
 
@@ -443,14 +455,15 @@ def reload_policies():
 
 
 def _reload_locked():
-    global CHANNEL_POLICIES, DEFAULT_POLICY, _cfg, _policies
+    global CHANNEL_POLICIES, DEFAULT_POLICY, _cfg, _policies, RAW_POLICIES
     try:
         cfg = _load()
-        pols = _load_policies(cfg)
+        pols, raw = _load_policies_raw(cfg)
     except SystemExit as exc:
         raise RuntimeError(f"policy reload refused, keeping the loaded policies: {exc}") from None
     _cfg = cfg
     _policies = pols
+    RAW_POLICIES = raw
     CHANNEL_POLICIES = _policies.get("channel_policies", {})
     DEFAULT_POLICY = _policies.get("default_policy", {})
 

@@ -9,7 +9,7 @@ approve_command grants *permission* for one already-parked command; the channel
 policy still bounds its scope when it runs, and deny_command drops one unrun. reload_skills re-reads the skills
 catalog (#74) -- gated too, since it changes which instructions I will follow."""
 import re
-from . import approvals, config, identity, learning, mcp, policy as policy_mod, proposals, redact, skills, slack_blocks, tools
+from . import approvals, config, identity, learning, mcp, policy as policy_mod, policy_notice, proposals, redact, skills, slack_blocks, tools
 
 TOOLS = [
     {
@@ -751,6 +751,10 @@ def dispatch(name, args, ctx):
     channel_id = policy_mod.linked(channel_id) or channel_id
     try:
         pol = config.set_channel_policy(channel_id, updates)
+        # The channel that asked gets this reply; every other channel the
+        # change reaches hears of it from policy_notice (#583).
+        policy_notice.mark_notified(ctx.get("channel"))
+        policy_notice.schedule()
         return f"policy for {channel_id} updated (live): {pol}"
     except Exception as exc:
         return f"set_policy failed: {exc}"

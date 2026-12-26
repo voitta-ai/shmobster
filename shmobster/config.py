@@ -400,6 +400,19 @@ CHANNEL_TRUSTED_USERS = {c: set(us) for c, us in _cfg.get("channel_trusted_users
 # policy key, so neither set_policy nor the agent can add one.
 ALLOW_OPEN_CHANNELS = frozenset(_cfg.get("allow_open_channels", []))
 
+# The daily look for a newer release (#584, releases.py). `admin` is one user
+# id, as trusted_users lists them: the only person told, instead of everyone in
+# trusted_users. It grants nothing.
+RELEASE_CHECK = _cfg.get("release_check", True)
+RELEASE_REPO = _cfg.get("release_repo", "voitta-ai/shmobster")
+ADMIN = _cfg.get("admin", "")
+if not isinstance(RELEASE_CHECK, bool):
+    raise SystemExit("config: release_check must be true or false")
+if not isinstance(RELEASE_REPO, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", RELEASE_REPO):
+    raise SystemExit("config: release_repo must be <owner>/<name>")
+if not isinstance(ADMIN, str):
+    raise SystemExit("config: admin must be one user id, a string")
+
 
 def trusted_in(channel):
     """Everyone trusted in `channel`: the deployment-wide list plus that

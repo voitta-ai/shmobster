@@ -147,6 +147,14 @@ Upgrade the gateway first, then shmobster.
   Add the line it prints to `trusted_users` and restart. An ACI is an account
   id: keep it out of channels, commits and logs, like any other id in the
   config.
+- **New releases (#584).** A Signal user in `trusted_users` hears about a newer
+  shmobster release in a one-to-one chat with the account (see
+  [New-release message](../README.md#new-release-message-584)). When agents share
+  the account and `gateway.yaml` names a `direct_consumer`, that has two effects.
+  A chat with no messages yet can be opened by this agent, and the person's next
+  message there then comes to it. A chat that another agent serves is refused, and
+  the log says `forbidden_conversation`: make this agent the `direct_consumer`, or
+  set `admin` to a Slack user id.
 - **Approvals are text.** A card names the request id. If a trusted user's
   whole message is `approve <id>` or `deny <id>`, it resolves the request the
   way a button click does on Slack, and the task carries on (#169). The

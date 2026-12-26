@@ -16,6 +16,12 @@ display_information:
   name: Shmobster
   description: Standalone multi-vendor Slack agent (bottom-up).
 features:
+  # On, so the agent can write to a person (a new release, #584); read-only, so
+  # nobody can write to it there. See the note on direct messages below.
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: true
   bot_user:
     display_name: Shmobster
     always_online: true
@@ -37,9 +43,9 @@ oauth_config:
       - channels:read
       - groups:read
       - mpim:read
-# Direct messages are OFF with this manifest (no app_home Messages tab, no message.im
-# event): the bot's DM is read-only. docs/slack.md, "Direct messages are off", has the
-# lines to add if you want them.
+# Direct messages TO the agent are OFF with this manifest (a read-only Messages tab, no
+# message.im event). docs/slack.md, "Direct messages are off", has the lines to change if
+# you want them.
 settings:
   socket_mode_enabled: true
   # Approve/Deny buttons on parked commands (#50). Over Socket Mode this needs

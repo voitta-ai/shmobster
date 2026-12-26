@@ -81,8 +81,8 @@ class SlackSurface(Surface):
             loc += f" ({_cname})"
         loc += "."
         if thread_ts:
-            loc += f" This thread's ts is {thread_ts}."
-        loc += " Use the slack tools with this channel_id to read history or post here."
+            loc += f" This thread's ts is {thread_ts}; your reply is posted in it."
+        loc += " Use the slack tools with this channel_id to read history."
         retval = loc
         return retval
 

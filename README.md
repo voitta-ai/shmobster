@@ -1458,6 +1458,11 @@ instance's own messages show as `<label> (me)`, a sibling's as
 from mistaking a sibling's (or its own) posts for impersonation. `SOUL.md`
 tells the agent siblings are normal collaborators, not spoofing.
 
+To ask a sibling something, the agent mentions it in its reply. `slack_post` refuses the
+thread the agent is answering in (#683): a post there and the reply after it were two
+messages for people, and two turns for the sibling mentioned in both. So one turn puts
+one message in its own thread.
+
 ### Approving mutating commands (#48)
 
 Two independent gates, deliberately separate:

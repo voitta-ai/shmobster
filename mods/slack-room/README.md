@@ -54,7 +54,7 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
      ```
 4. **Set its options**, then restart Claude Code. The IDs are under *Copy member ID* in a Slack profile, and at the
    bottom of the channel's details.
-   - In a terminal session: `/plugin configure slack-room@shmobster`.
+   - In a terminal session: `/plugin configure slack-room@voitta`.
    - In the desktop app on Windows, that command opens the list of plugins instead. Paste this into PowerShell. It runs
      [`configure-windows.ps1`](configure-windows.ps1), which asks for each option:
 

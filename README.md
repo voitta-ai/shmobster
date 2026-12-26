@@ -2218,7 +2218,8 @@ dialled again until its window expires:
   answers, the park is dropped and the log says
   `waterfall: <vendor> answered its re-check; back in the chain before its park ended`.
   When it still fails, the park and its date stand and the log says so. A
-  window park (`budget_park_sec`) has no re-check and simply expires. The next
+  window park (`budget_park_sec`), and a park made before this version, has no
+  re-check and simply expires. The next
   check times live in `shmobster-state.json` under `park_rechecks`, so a
   restart does not ask again early.
 - **The window is `budget_park_sec`** (default 3600). `0` disables parking.

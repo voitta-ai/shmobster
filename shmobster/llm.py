@@ -468,11 +468,10 @@ def _schedule_recheck(name, when):
 def _claim_rechecks(now):
     """The parked vendors whose re-check is due, each claimed by moving its
     next check on by RECHECK_SEC in one locked step, so a second turn or a
-    restart does not ask again. Records whose park is gone are dropped. A long
-    park with no record (one made before #553) gets one, due an interval from
-    now. Returns [(vendor, park expiry)]."""
+    restart does not ask again. Records whose park is gone are dropped. A park
+    with no record (a window park, or one made before #553) is left to expire.
+    Returns [(vendor, park expiry)]."""
     parks = state.get(_STATE_KEY) or {}
-    long_park = max(config.BUDGET_PARK_SEC, RECHECK_SEC)
     due = []
 
     def _claim(raw):
@@ -482,9 +481,7 @@ def _claim_rechecks(now):
             if not isinstance(until, (int, float)) or until <= now:
                 continue
             if name not in raw:
-                if until - now > long_park:
-                    raw[name] = now + RECHECK_SEC
-                continue
+                continue   # a window park, or one from before #553: its expiry stands
             if raw[name] <= now:
                 raw[name] = now + RECHECK_SEC
                 due.append((name, until))
@@ -1035,9 +1032,6 @@ def complete(messages, tools=None):
     kwargs = {"messages": messages}
     if tools:
         kwargs["tools"] = tools
-    # A park to a vendor's stated date is asked again each interval (#553),
-    # off this thread: this turn goes on with the chain it has.
-    recheck_parks()
     router, rungs = _ensure()
     if _has_image(messages):
         rungs = _images_first(rungs)
@@ -1046,6 +1040,10 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
+    # A park to a vendor's stated date is asked again each interval (#553),
+    # off this thread, after this turn holds its own reservation, so a probe's
+    # cost can never take the room this call needed.
+    recheck_parks()
     spend.attempts_begin(held)
     chain_len = len(rungs)
     # Only the rungs whose cap had room (#605): with the dollars spent, the

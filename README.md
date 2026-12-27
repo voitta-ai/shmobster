@@ -417,7 +417,8 @@ One JSON config, no `.env`. Copy the example and fill it in:
   nothing.
 - `owner` -- the person whose machine this install runs on (#608): one user
   id, or a list of that person's ids, one per medium, written as in
-  `trusted_users`, each of which must also be in `trusted_users`. With it set,
+  `trusted_users`. The owner is always a trusted user, deployment-wide, whether
+  or not `trusted_users` lists them. With it set,
   two things are theirs alone, because both act on their machine outside
   shmobster's sandbox: granting a Claude session (`grant_claude_session`), and
   approving an MCP card. Anyone else trusted is refused with a line naming the

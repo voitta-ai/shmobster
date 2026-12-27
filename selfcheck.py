@@ -6349,7 +6349,11 @@ assert _g608.startswith("REFUSED: only this machine's owner") and "ws:tab" not i
 _g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"},
                            {"channel": "COWN608", "user_id": "UOWN608", "resumed_by": ["UTRUST608"]})
 assert _g608.startswith("REFUSED"), "a non-owner whose approval feeds the turn caps it"
-_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"}, {"channel": "COWN608", "user_id": "UOWN608"})
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"},
+                           {"channel": "COWN608", "user_id": "UOWN608", "asker_text": "which sessions are there?"})
+assert _g608.startswith("REFUSED: a grant") and "ws:tab" not in _peers607.grants("COWN608"), _g608
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"},
+                           {"channel": "COWN608", "user_id": "UOWN608", "asker_text": "please grant `ws:tab`."})
 assert _g608.startswith("granted") and "ws:tab" in _peers607.grants("COWN608"), _g608
 _peers607.revoke("COWN608", "ws:tab")
 # No owner: today's behaviour.

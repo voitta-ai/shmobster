@@ -773,6 +773,13 @@ def decide(req, verdict, note, ctx):
     return retval
 
 
+def _names_session(text, name):
+    """Whether `text` names session `name` as a word of its own, quotes and
+    trailing punctuation aside."""
+    retval = re.search(r"(?<!\S)[`\"'(]*" + re.escape(name) + r"[`\"'.,;:!?)]*(?!\S)", text) is not None
+    return retval
+
+
 def dispatch(name, args, ctx):
     """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app, late,
     policy (the channel's, resolved for this turn), turn (this turn's token)."""
@@ -800,6 +807,10 @@ def dispatch(name, args, ctx):
             return (f"REFUSED: only this machine's owner{', ' + owners + ',' if owners else ''} may grant a session "
                     "(#608): a granted session acts on their machine with their permissions, outside the sandbox. "
                     "Say so, and that the owner can grant it.")
+        if config.OWNER and not _names_session(ctx.get("asker_text") or "", target):
+            # The owner's own words, not the model's choice (#608 review, as #620 for cards).
+            return (f"REFUSED: a grant of session '{target}' counts only when the owner's own message names it, "
+                    f"for example 'grant {target}'. Nothing was granted; ask them to say which session.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
     if name == "revoke_claude_session":

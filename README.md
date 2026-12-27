@@ -2207,6 +2207,23 @@ dialled again until its window expires:
   parse falls back to the window rather than being trusted -- a mis-parse could
   park a vendor for a year -- and a date more than 31 days out is clamped to 31
   days for the same reason.
+- **A park to a stated date is asked again every hour (#553).** A spend or
+  usage limit is one an admin can raise at once, and the date can be weeks out.
+  So a park to a date the vendor stated (or the 31-day clamp), more than an
+  hour away, gets a re-check: at most once an hour, one
+  1-token call to that rung, on a thread of its own so the turn that noticed is
+  not slowed. Its cost is added to that turn's channel's daily total after
+  the call (the reserve when the price is unknown; nothing for a subscription
+  rung), never reserved first, so it cannot take the room a turn needs. It is
+  started by a model call that has its own reservation; a turn the cap refuses
+  starts none, and the check stays due for the next turn. When it
+  answers, the park is dropped and the log says
+  `waterfall: <vendor> answered its re-check; back in the chain before its park ended`.
+  When it still fails, the park and its date stand and the log says so. A
+  window park (`budget_park_sec`), and a park made before this version, has no
+  re-check and simply expires. The next
+  check times live in `shmobster-state.json` under `park_rechecks`, so a
+  restart does not ask again early.
 - **The window is `budget_park_sec`** (default 3600). `0` disables parking.
 - **It survives restarts.** Expiries live in `shmobster-state.json`; the watchdog
   restarts this process routinely, and an in-memory park would be re-learned

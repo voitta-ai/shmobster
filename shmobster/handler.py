@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, redact, rooms, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, busy, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, redact, rooms, skills, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -319,8 +319,10 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     denies and grants nothing, whoever wrote it: they could not see what has
     happened since."""
     try:
-        retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                         earlier_images, via_app, thread_len, late)
+        # Noted while it runs, so an upgrade does not restart under it (#585).
+        with busy.turn(channel, thread_ts):
+            retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
+                             earlier_images, via_app, thread_len, late)
     finally:
         spend.end()
     return retval

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Manage the Shmobster launchd service (macOS).
-# Usage: deploy/service.sh {install|update|restart|status|logs|secrets|uninstall}
+# Usage: deploy/service.sh {install|update|upgrade|restart|status|logs|secrets|uninstall}
 #
 # First time:
 #   cp deploy/ai.shmobster.plist.sample deploy/ai.shmobster.plist
@@ -10,6 +10,10 @@
 # install  -- copy your (gitignored) deploy/ai.shmobster.plist into
 #             ~/Library/LaunchAgents and start it.
 # update   -- re-copy the plist (after editing it) and restart.
+# upgrade  -- take this checkout to the latest release (or `upgrade --master`),
+#             install its locked dependencies, run selfcheck, and restart --
+#             refusing while a card is open or a turn is running (#585).
+#             `--force` restarts anyway and says what that costs.
 # restart  -- restart the service (use after `git pull` to load new code).
 # status   -- pid / state.
 # logs     -- tail the error log.
@@ -65,6 +69,34 @@ need_src() {
   }
 }
 
+
+PY="$REPO/.venv/bin/python"
+
+# The state file the service uses: SHMOBSTER_STATE from its plist or from
+# launchd, else the default, relative to the service's directory (the repo).
+state_path() {
+  local _p=""
+  [ -f "$DST" ] && _p=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:SHMOBSTER_STATE" "$DST" 2>/dev/null || true)
+  [ -n "$_p" ] || _p=$(launchctl getenv SHMOBSTER_STATE 2>/dev/null || true)
+  [ -n "$_p" ] || _p="shmobster-state.json"
+  case "$_p" in /*) echo "$_p" ;; *) echo "$REPO/$_p" ;; esac
+}
+
+# Where the service logs: the config's logging.path, else launchd's stderr file.
+log_path() {
+  local _p=""
+  _p=$("$PY" -c 'import json,sys; print((json.load(open(sys.argv[1])).get("logging") or {}).get("path") or "")' \
+       "$REPO/shmobster-config.json" 2>/dev/null || true)
+  [ -n "$_p" ] || _p=$(/usr/libexec/PlistBuddy -c "Print :StandardErrorPath" "$DST" 2>/dev/null || true)
+  case "$_p" in /*) echo "$_p" ;; "") echo "" ;; *) echo "$REPO/$_p" ;; esac
+}
+
+# Open cards and running turns, from the process's own record (#585). Prints
+# them; exit 1 when there is any, 2 when the record cannot be read.
+busy() {
+  (cd "$REPO" && "$PY" -m shmobster.busy "$(state_path)")
+}
+
 case "${1:-}" in
   install)
     need_src
@@ -84,6 +116,121 @@ case "${1:-}" in
     wait_gone
     bootstrap_retry
     echo "re-copied plist + reloaded $LABEL"
+    ;;
+  upgrade)
+    shift
+    _force=0; _to=release
+    for _a in "$@"; do
+      case "$_a" in
+        --force) _force=1 ;;
+        --master) _to=master ;;
+        *) echo "usage: $0 upgrade [--master] [--force]"; exit 1 ;;
+      esac
+    done
+    [ -x "$PY" ] || { echo "no $PY: install first (README, Quick start)"; exit 1; }
+    cd "$REPO"
+    # 1. Nothing is touched while the service is busy.
+    if ! _busy=$(busy); then
+      echo "$_busy"
+      if [ "$_force" -eq 0 ]; then
+        echo "not upgrading: a restart now would cost the work above. Nothing was changed."
+        echo "Answer or withdraw the cards and let the turns finish, then run: $0 upgrade"
+        exit 1
+      fi
+    fi
+    # 2. Fast-forward only, and never over local changes.
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+      echo "not upgrading: this checkout has local changes (git status). Nothing was changed."
+      exit 1
+    fi
+    git fetch -q --tags origin
+    if [ "$_to" = master ]; then
+      _ref=origin/master
+    else
+      _ref=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1)
+      [ -n "$_ref" ] || { echo "no release tag found on origin"; exit 1; }
+    fi
+    _before=$(git rev-parse HEAD)
+    if [ "$(git rev-parse "$_ref^{commit}")" = "$_before" ] || git merge-base --is-ancestor "$_ref" HEAD; then
+      echo "already at $_ref or newer ($(git describe --tags --always)); nothing to do"
+      exit 0
+    fi
+    _plist_changed=0
+    git diff --quiet "$_before" "$_ref" -- deploy/ai.shmobster.plist.sample || _plist_changed=1
+    git merge -q --ff-only "$_ref" || {
+      echo "not upgrading: $_ref is not a fast-forward of this checkout. Nothing was changed."; exit 1; }
+    echo "checkout: $(git rev-parse --short "$_before") -> $(git rev-parse --short HEAD) ($_ref)"
+    # 3. The locked dependencies, with what this venv has.
+    if "$PY" -m pip --version >/dev/null 2>&1; then
+      "$PY" -m pip install -q --require-hashes -r requirements.txt
+    elif command -v uv >/dev/null 2>&1; then
+      uv pip install -q --python "$PY" -r requirements.txt
+    else
+      echo "the venv has no pip and uv is not on PATH: the dependencies were not installed." >&2
+      echo "The old process is still serving; the checkout is now $_ref." >&2
+      exit 1
+    fi
+    # 4. Selfcheck before the restart; a failure leaves the old process serving.
+    mkdir -p "$REPO/logs"
+    if ! "$PY" selfcheck.py >/dev/null 2>"$REPO/logs/upgrade-selfcheck.err"; then
+      echo "selfcheck failed (logs/upgrade-selfcheck.err): not restarting. The old process is still serving;" >&2
+      echo "the checkout is now $_ref. To go back to where it was: git reset --keep $_before" >&2
+      exit 1
+    fi
+    # 5. Busy again? The install took a while. Wait up to 10 minutes.
+    for _i in $(seq 1 40); do
+      _busy=$(busy) && break
+      [ "$_force" -eq 1 ] && break
+      [ "$_i" -eq 1 ] && { echo "$_busy"; echo "waiting up to 10 minutes for the above to finish..."; }
+      sleep 15
+    done
+    if ! _busy=$(busy); then
+      echo "$_busy"
+      if [ "$_force" -eq 0 ]; then
+        echo "not restarting: still busy. The new code is installed; run $0 restart once it is idle." >&2
+        exit 1
+      fi
+      echo "--force: restarting anyway. The running turns above are killed; the open cards are re-issued" >&2
+      echo "after the restart if they are younger than approval_reissue_max_age_sec, else they expire." >&2
+    fi
+    # 6. Restart, and wait for the new build's boot banner.
+    _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
+    _log=$(log_path)
+    _off=0
+    [ -n "$_log" ] && [ -f "$_log" ] && _off=$(wc -c < "$_log" | tr -d ' ')
+    if [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST"; then
+      # kickstart reuses the loaded definition (#56): an edited plist needs a reload.
+      echo "deploy/ai.shmobster.plist differs from the loaded one: reloading it (as $0 update does)"
+      cp "$SRC" "$DST"
+      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+      wait_gone
+      bootstrap_retry
+    else
+      launchctl kickstart -k "$DOMAIN/$LABEL"
+    fi
+    if [ -z "$_log" ]; then
+      echo "restarted; no log path found, so check the boot banner yourself for shmobster $_build"
+    else
+      _seen=0
+      for _i in $(seq 1 60); do
+        _size=$(wc -c < "$_log" 2>/dev/null | tr -d ' ' || echo 0)
+        [ "${_size:-0}" -lt "$_off" ] && _off=0      # rotated
+        if tail -c +"$((_off + 1))" "$_log" 2>/dev/null | grep -qF -- "-- shmobster $_build"; then
+          _seen=1; break
+        fi
+        sleep 2
+      done
+      if [ "$_seen" -eq 1 ]; then
+        echo "upgraded: the service booted shmobster $_build"
+      else
+        echo "restarted, but no boot banner for shmobster $_build within 2 minutes: check $_log" >&2
+        exit 1
+      fi
+    fi
+    if [ "$_plist_changed" -eq 1 ]; then
+      echo "NOTE: deploy/ai.shmobster.plist.sample changed in this upgrade. Compare it with your" >&2
+      echo "deploy/ai.shmobster.plist, carry the change over, then run: $0 update" >&2
+    fi
     ;;
   restart)
     launchctl kickstart -k "$DOMAIN/$LABEL"
@@ -146,7 +293,7 @@ case "${1:-}" in
     echo "uninstalled $LABEL"
     ;;
   *)
-    echo "usage: $0 {install|update|restart|status|logs|secrets|uninstall}"
+    echo "usage: $0 {install|update|upgrade|restart|status|logs|secrets|uninstall}"
     exit 1
     ;;
 esac

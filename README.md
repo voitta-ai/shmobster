@@ -1794,6 +1794,15 @@ could. Verified on Darwin 25: write outside the tree, write through an escaping
 symlink, read of `$HOME`, `/Users/Shared` and `/Volumes` -- all `Operation not
 permitted`; `git`, `gh`, `node` run normally.
 
+A command also cannot rename or delete a write root *itself* -- the `cwd`, its
+worktrees sibling, the temp dir, the caches, an `allow_write` path -- only the
+files and directories inside it. Otherwise a command could move a root aside and
+recreate its path as a symlink, and the next command's profile, which resolves
+each root afresh, would grant the symlink's target. Verified on Darwin 25: `mv`,
+`rmdir`, `rm` and a `renameatx_np` swap of a root all fail `Operation not
+permitted`, while writing, creating and deleting inside it, and `git worktree
+add`/`remove`, are unaffected.
+
 Allowances are **per channel**, in the policy (`allow_read` / `allow_write`),
 never global. The rule behind the built-in list: **a secret never enters a
 channel through a readable file** -- it comes from the keychain, an agent, or

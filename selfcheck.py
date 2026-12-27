@@ -1528,6 +1528,13 @@ _home = os.path.realpath(os.path.expanduser("~"))
 assert _prof.startswith("(version 1)\n(allow default)\n(deny file-write*)\n"), _prof
 assert f'(subpath "{_real_tree}")' in _prof, _prof
 assert f'(subpath "{_real_tree}.worktrees")' in _prof, "the sibling worktrees dir is part of the tree"
+# a writable root's own directory entry cannot be removed or renamed, so a command
+# cannot swap a root for a symlink and widen the next command's profile (its contents
+# stay writable; only the root dir itself is frozen)
+_unlink_deny = [l for l in _prof.splitlines() if l.startswith("(deny file-write-unlink ")]
+assert _unlink_deny, "the profile denies unlink of the writable roots"
+assert f'(literal "{_real_tree}")' in _unlink_deny[0], "the cwd root cannot be unlinked or renamed"
+assert f'(literal "{_real_tree}.worktrees")' in _unlink_deny[0], "nor the worktrees root"
 assert '(deny file-read* (subpath "/Users") (subpath "/Volumes") (subpath "/dev"))' in _prof, _prof
 # excludes are the last rule, so they win over every allow above them
 assert _prof.rstrip().splitlines()[-1].startswith("(deny file-read* file-write* "), _prof
@@ -1669,6 +1676,11 @@ if _HAVE_SANDBOX:
     assert "Operation not permitted" in _sb_run(f"ls {_home}"), "$HOME is not readable"
     assert "Operation not permitted" in _sb_run("ls /Users/Shared"), "nor another home"
     assert "Operation not permitted" in _sb_run("ls /Volumes"), "nor a mounted drive"
+    # the cwd root itself cannot be renamed away, so no command can swap it for a
+    # symlink that the next command's profile would resolve outside the tree
+    os.makedirs(f"{_sb_tree}.worktrees", exist_ok=True)
+    assert "Operation not permitted" in _sb_run(f"mv {_sb_tree} {_sb_tree}.worktrees/swapped"), "the cwd root cannot be renamed away"
+    assert os.path.isdir(_sb_tree) and not os.path.islink(_sb_tree), "the cwd root survived the attempt"
     _rel_out = tools.execute("d=secret; cat $d/x", {"cwd": _sb_tree, "exclude": ["secret"]})
     assert "hidden" not in _rel_out and "Operation not permitted" in _rel_out, _rel_out
     # the textual guard (#55) already blocks `cat secret/x`; this is the case

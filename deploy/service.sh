@@ -161,13 +161,18 @@ case "${1:-}" in
       echo "not upgrading: $_ref is not a fast-forward of this checkout. Nothing was changed."; exit 1; }
     echo "checkout: $(git rev-parse --short "$_before") -> $(git rev-parse --short HEAD) ($_ref)"
     # 3. The locked dependencies, with what this venv has.
+    _installed=1
     if "$PY" -m pip --version >/dev/null 2>&1; then
-      "$PY" -m pip install -q --require-hashes -r requirements.txt
+      "$PY" -m pip install -q --require-hashes -r requirements.txt || _installed=0
     elif command -v uv >/dev/null 2>&1; then
-      uv pip install -q --python "$PY" -r requirements.txt
+      uv pip install -q --python "$PY" -r requirements.txt || _installed=0
     else
-      echo "the venv has no pip and uv is not on PATH: the dependencies were not installed." >&2
-      echo "The old process is still serving; the checkout is now $_ref." >&2
+      echo "the venv has no pip and uv is not on PATH." >&2
+      _installed=0
+    fi
+    if [ "$_installed" -eq 0 ]; then
+      echo "the dependencies were not installed: not restarting. The old process is still serving;" >&2
+      echo "the checkout is now $_ref. To go back to where it was: git reset --keep $_before" >&2
       exit 1
     fi
     # 4. Selfcheck before the restart; a failure leaves the old process serving.

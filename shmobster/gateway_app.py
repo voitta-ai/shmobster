@@ -459,6 +459,8 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         pieces = _attach_mentions(pieces, ids)
         if files:
             pieces[0] = pieces[0] + list(files)
+    # Who was in the group before the send, to compare with after it (#636 review).
+    before = _people(channel) if _group(channel) is not None else None
     for i, parts in enumerate(pieces):
         body = {"to": _target(channel), "parts": parts}
         if reply_to and (i == 0 or in_thread):
@@ -476,7 +478,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
         else:
-            _learn(channel, sent or {})
+            _learn(channel, sent or {}, before)
     return retval
 
 
@@ -1899,22 +1901,25 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     return retval
 
 
-def _people(channel):
+def _people(channel, fresh=False):
     """Who is in a listed conversation, as a digest; None when that cannot be read."""
-    info = members(channel)
+    info = members(channel, fresh=fresh)
     retval = (hashlib.sha256("\n".join(sorted(str(m.get("id")) for m in info["members"])).encode()).hexdigest()[:16]
               if info else None)
     return retval
 
 
-def _learn(channel, sent):
+def _learn(channel, sent, before=None):
     """Keep a listed conversation's gateway id across restarts, for its room
     (#636): another conversation's turn reads its history by it. The id is the
     group's, while the privacy check goes by the label, and gateway.yaml can give
     a label to another group. So the id comes from the answer to a message sent
     there, which went to the group that has the label now. An event may be older
     than that, and so may the answer to a repeated key (`duplicate`). Later, who is
-    in the group tells whether the label is still the same one's.
+    in the group tells whether the label is still the same one's. The label may
+    also move between the send and the lookup, so who is in the group is read
+    again after the send, not from the cache, and must be who was there before it
+    (`before`); otherwise nothing is learned.
 
     shortcut: two groups with the same people pass for each other after their
     labels were swapped, until this agent writes in either; take the id from the
@@ -1922,7 +1927,12 @@ def _learn(channel, sent):
     conversation_id = sent.get("conversation_id")
     if not conversation_id or sent.get("duplicate") or _group(channel) is None:
         return
-    entry = [conversation_id, _people(channel)]
+    if before is not None and (state.get(_IDS) or {}).get(channel) == [conversation_id, before]:
+        return   # already known as this; the usual post costs no second lookup
+    after = _people(channel, fresh=True)
+    if after is None or after != before:
+        return
+    entry = [conversation_id, after]
     if (state.get(_IDS) or {}).get(channel) != entry:
         state.update(_IDS, lambda ids: {**{c: e for c, e in (ids or {}).items() if e[0] != conversation_id},
                                         channel: entry})

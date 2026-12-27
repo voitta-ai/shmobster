@@ -20,7 +20,7 @@ import logging
 import threading
 import time
 
-from . import approvals, config, mcp, policy as policy_mod, redact, tools
+from . import approvals, config, grant, mcp, policy as policy_mod, redact, tools
 
 # Seconds before each pass over what is still unsaid, some 8 hours in all. The
 # later ones are for a platform that is down, or a channel whose privacy cannot
@@ -88,6 +88,11 @@ def _judge(row):
     ok, why = policy_mod.check(row["command"], policy)
     if not ok:
         retval = (False, f"this channel's policy refuses it now ({why})", False)
+        return retval
+    # One the sandbox can never run here (#522): no new card, an operator runs it.
+    blocked = grant.operator_only(row["command"])
+    if blocked:
+        retval = (False, f"an operator runs it on the host: {blocked}", False)
         return retval
     granted, why, refused, _effect, _rebuilt = tools.judge(row["command"], policy, channel, requester,
                                                            row.get("thread_ts"))

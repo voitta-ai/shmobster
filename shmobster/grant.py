@@ -3360,6 +3360,82 @@ def _refused(why):
     return retval
 
 
+# git commands the sandbox can never run in a channel (#522): each creates,
+# deletes or rewrites one of the entries sandbox.profile freezes (#500) --
+# `.git`, `.git/worktrees/<name>` and its `commondir`/`gitdir`,
+# `.git/modules/<name>`. Approving one only spends a human's time on a command
+# that fails in the kernel, so none of them parks a card. This follows the
+# profile: a subcommand goes here only when the sandbox refuses it for good.
+_OPERATOR_GIT = {
+    "init": None,
+    "clone": None,
+    "worktree": frozenset(("add", "remove", "move", "prune", "repair")),
+    "submodule": frozenset(("add",)),
+}
+# git's global options that take the next word as their value.
+_GIT_GLOBAL_VALUE = frozenset(("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                               "--exec-path", "--config-env", "--super-prefix"))
+
+
+def _git_words(node, src):
+    """The literal words of a `git` command node, program first; None when it
+    is not git or its program or a word before the subcommand is not literal."""
+    name = node.child_by_field_name("name")
+    prog = _plain_word(name.children[0], src) if name is not None and name.children else None
+    if prog is None or os.path.basename(prog[0]) != "git":
+        return None
+    words = list(node.children_by_field_name("argument"))
+    # Words after a redirect are the command's too: `git worktree 2>&1 add x`
+    # and `git worktree <<'EOF' add x` run `worktree add x`, and the parser
+    # hangs `add x` on the redirect -- as a file redirect's later destinations,
+    # as a here-document's arguments. Read in source order.
+    redirects = [c for c in node.children if c.type.endswith("_redirect")]
+    parent = node.parent
+    if parent is not None and parent.type == "redirected_statement" and parent.child_by_field_name("body") == node:
+        redirects += parent.children_by_field_name("redirect")
+    for r in redirects:
+        words += r.children_by_field_name("destination")[1:] + r.children_by_field_name("argument")
+    retval = [_literal_word(a, src) for a in sorted(words, key=lambda n: n.start_byte)]
+    return retval
+
+
+def operator_only(command):
+    """Why `command` is one an operator runs on the host (#522), or None. Every
+    `git` command in it is read, wherever it sits -- after `&&`, in a pipeline,
+    in a substitution -- so the answer does not depend on how far the grant
+    walk got. A word this cannot read is passed over: such a command is judged
+    and parked as before, and the sandbox still refuses it."""
+    try:
+        src = command.encode("utf-8")
+        root = tree_sitter.Parser(_LANG).parse(src).root_node
+    except Exception:  # noqa: BLE001 -- the grant walk refuses what does not parse
+        return None
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.children)
+        words = _git_words(node, src) if node.type == "command" else None
+        if not words:
+            continue
+        i = 0
+        while i < len(words) and words[i] is not None and words[i].startswith("-"):
+            i += 2 if words[i] in _GIT_GLOBAL_VALUE else 1
+        if any(w in ("-h", "--help") for w in words[:i]):
+            continue                      # `git --help init` shows a manual
+        sub = words[i] if i < len(words) else None
+        if sub not in _OPERATOR_GIT:
+            continue
+        if any(w in ("-h", "--help") for w in words[i + 1:]):
+            continue                      # prints help and writes nothing
+        verbs = _OPERATOR_GIT[sub]
+        verb = next((w for w in words[i + 1:] if w is None or not w.startswith("-")), None)
+        if verbs is None or verb in verbs:
+            named = f"git {sub}" if verbs is None else f"git {sub} {verb}"
+            retval = f"`{named}` writes repository entries that the sandbox keeps frozen in a channel"
+            return retval
+    return None
+
+
 def _byte_refusal(text):
     """What in `text` the three byte rules of `judge` refuse, or None."""
     bad = policy_mod.CONTROL.search(text)

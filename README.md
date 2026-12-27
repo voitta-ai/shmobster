@@ -1125,8 +1125,10 @@ every `.git` (a checkout's directory or a worktree's pointer file), a `hooks`
 directory under one, a linked worktree's admin directory with its `commondir`
 and `gitdir`, a submodule's gitdir, and the `worktrees` and `modules`
 directories that hold them. The cost is that `git init`,
-`git clone`, `git worktree add/remove/prune` and `git submodule add` fail in a
-channel, approved or not; an operator runs those.
+`git clone`, `git worktree add/remove/move/prune/repair` and `git submodule add` fail in a
+channel, approved or not; an operator runs those. So none of them parks a card
+(#522): the agent is told an operator runs it and to hand over the exact command,
+and a card approved before this is refused the same way when it would run.
 
 It is deliberately not a deny on all of `.git/`: `git add` and `git commit` are
 granted and have to write `index`, `objects` and `refs`. And it is in the

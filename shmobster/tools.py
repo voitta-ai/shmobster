@@ -348,7 +348,26 @@ def judge(command, policy, channel=None, user_id=None, thread_ts=None):
     return retval
 
 
+def operator_reply(why, command):
+    """The answer for a command the sandbox can never run here (#522)."""
+    retval = (
+        f"NOT RUN -- an operator runs this ({why}): {command}\n"
+        "The sandbox refuses it in this channel whether or not anyone approves it, "
+        "so no approval was asked for. Do not retry it, move its target, or probe "
+        "with other commands: each fails the same way. Give the person who asked "
+        "the exact command, for an operator to run on the host."
+        + (" To read a GitHub repository this channel may read, use clone_repo instead."
+           if "git clone" in why else "")
+    )
+    return retval
+
+
 def run_shell(command, policy, channel=None, user_id=None, thread_ts=None):
+    blocked = grant.operator_only(command)
+    if blocked:
+        logging.info("run_shell: operator-only in %s (%s): %s", channel, blocked, repr(redact.scrub(command)))
+        retval = operator_reply(blocked, command)
+        return retval
     granted, why, refused, effect, rebuilt = judge(command, policy, channel, user_id, thread_ts)
     if granted:
         logging.info(
@@ -536,6 +555,13 @@ def execute(command, policy, effect=None):
     # entries -- "run_shell: exit 0: <something that never ran>" -- in the
     # exact record this logging exists to be trusted as.
     safe_cmd = repr(redact.scrub(command))
+    # A card parked before #522, or one approved anyway, fails in the kernel:
+    # say so here, the way run_shell does, rather than run it.
+    blocked = grant.operator_only(command)
+    if blocked:
+        logging.info("run_shell: operator-only, not run: %s", safe_cmd)
+        retval = operator_reply(blocked, command)
+        return retval
     ok, why = policy_mod.check(command, policy)
     if not ok:
         # The reason gets the same treatment as the command, because it is

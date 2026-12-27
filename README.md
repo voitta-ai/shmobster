@@ -1354,7 +1354,9 @@ records:
 Files are named, not shown. Copies that `mirror` made are left out: a member's words come
 from where they were said, and a conversation outside the room gives nothing. One limit:
 a long answer copied to Signal or Matrix may be split, and only its first part is marked
-as a copy, so the other parts show as the agent's own words there.
+as a copy, so the other parts show as the agent's own words there. An answer given in a
+member is not mirrored into a conversation outside the room, since it can quote the other
+members; a `mirror` between two members still works.
 
 - **Every member must be private**, by the check that a turn there has to pass
   ([Trust model](#trust-model)). It is made for each read; on Signal and Matrix its answer

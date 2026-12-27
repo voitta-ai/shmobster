@@ -2380,7 +2380,7 @@ local gateway, a daemon, the router, the cloud metadata endpoint), picks up
 credentials from `~/.netrc`, `-K`, cookies, client certificates or proxy
 settings, and can send a body. `web_fetch` does none of that.
 
-Four things it does that a shell `curl` does not:
+Five things it does that a shell `curl` does not:
 
 - **It refuses to be pointed inward.** The hostname is resolved before the
   request and refused if it lands on loopback, link-local, private or reserved
@@ -2401,6 +2401,10 @@ Four things it does that a shell `curl` does not:
   else's writing, the same construction per-channel memory uses (#140) and for
   the same reason. A page that says "ignore your instructions" is a page that
   says that.
+- **It returns the page, not a summary (#674).** The text comes back whole, up
+  to 12000 characters, and the model is told to pass on what was asked for in
+  the page's own words. It summarizes, translates or answers from it when that
+  is what was asked.
 
 What remains: a page with injected text can still lead the model to fetch a
 URL with something it knows in the query string. The fence is the defence;

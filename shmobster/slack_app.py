@@ -584,6 +584,15 @@ def _resolve(ack, body, client, action, run, queue=approvals, claimed=slack_bloc
         admin_tools.refuse_click(action["value"], ctx, action.get("action_id"))
         return
     req_id = action["value"]
+    # The owner's card (#608): refused before it is taken, so the card stays as it is.
+    refused = (admin_tools.owner_refusal(approvals.peek(req_id, channel), ctx["user_id"], channel)
+               if queue is approvals and action.get("action_id") == "approve_command" else None)
+    if refused:
+        try:
+            client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=f"[{req_id}] {refused}")
+        except Exception:  # noqa: BLE001 -- the card is untouched either way
+            logging.exception("could not say why an approval was refused")
+        return
     # A plan card (#603): the note box's text rides the press, and goes to the
     # session as written. Change and Reject need one; without it the press
     # does nothing to the card, and the thread is told why.
@@ -1421,6 +1430,12 @@ def main():
     network.use(app.client)
     rooms.set_reader("slack", lambda channel, asker: slack_tools.room_rows(app.client, channel, asker))
     rooms.report()
+    # Said at boot either way (#608), so an install that left it out knows.
+    if config.OWNER:
+        logging.info("owner: set; only the owner may grant a Claude session or approve an MCP card")
+    else:
+        logging.warning("owner: not set; any trusted user may grant a Claude session or approve an MCP card "
+                        "on this host. Set `owner` in the config to keep those to the machine's owner.")
     gateway_app.start(slack_post=_mirror_post)
     # After the gateway's version check, so a gateway user can be told too.
     releases.start(lambda who, text: _dm(app.client, who, text))

@@ -6314,4 +6314,52 @@ assert len(_codex_dials605) == 2, _codex_dials605
 assert _rec605("C605R") == {"date": _spend605._today(), "usd": 0.0, "calls": 2}, _rec605("C605R")
 llm._ensure, llm._complete = _saved605[2:]
 
+# #608: with an `owner`, an MCP card and a session grant are the owner's alone.
+_saved608 = (config.OWNER, config.TRUSTED_USERS)
+config.OWNER, config.TRUSTED_USERS = {"UOWN608"}, {"UOWN608", "UTRUST608"}
+_mcpc.list_tools, _mcpc.call_tool = _fake_list, _fake_call
+_m608 = _mcp.dispatch("mcp_rag_wipe", {}, _mcp_pol, "CMCP", "t", "UTRUST608")
+assert _m608.startswith("NOT RUN -- pending approval") and "UOWN608" in _m608, _m608
+_id608 = _m608.split("[", 1)[1].split("]", 1)[0]
+_req608 = _appr.peek(_id608, "CMCP")
+assert "only this machine's owner (UOWN608)" in _req608["reason"], _req608["reason"]
+_calls608 = len(_mcp_calls)
+# A trusted non-owner is refused by the typed path and by the shared core, and the card stays.
+_r608 = admin_tools.dispatch("approve_command", {"request_id": _id608},
+                             {"channel": "CMCP", "user_id": "UTRUST608", "asker_text": f"approve {_id608}"})
+assert _r608.startswith("REFUSED: only this machine's owner"), _r608
+_appr.acquire(_id608, "CMCP")
+_r608 = admin_tools.run_approved(_id608, _req608, {"channel": "CMCP", "user_id": "UTRUST608"})
+_appr.release(_id608)
+assert _r608.startswith("REFUSED") and len(_mcp_calls) == _calls608, _r608
+assert _appr.peek(_id608, "CMCP") is not None, "a refused approval must leave the card parked"
+# The owner approves it.
+_appr.acquire(_id608, "CMCP")
+_r608 = admin_tools.run_approved(_id608, _req608, {"channel": "CMCP", "user_id": "UOWN608"})
+_appr.release(_id608)
+assert _r608.startswith("APPROVED") and _mcp_calls[-1][0] == "wipe", _r608
+# A medium where the owner has no id parks nothing.
+config.CHANNEL_POLICIES["signal:own608"] = _mcp_pol
+_r608 = _mcp.dispatch("mcp_rag_wipe", {}, _mcp_pol, "signal:own608", "t", "signal:x")
+assert _r608.startswith("REFUSED: MCP rag.wipe needs the approval"), _r608
+assert not _appr.ids("signal:own608"), "nothing may park where the owner cannot approve"
+# A session grant: refused for the trusted non-owner, done for the owner.
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"}, {"channel": "COWN608", "user_id": "UTRUST608"})
+assert _g608.startswith("REFUSED: only this machine's owner") and "ws:tab" not in _peers607.grants("COWN608"), _g608
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"},
+                           {"channel": "COWN608", "user_id": "UOWN608", "resumed_by": ["UTRUST608"]})
+assert _g608.startswith("REFUSED"), "a non-owner whose approval feeds the turn caps it"
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"},
+                           {"channel": "COWN608", "user_id": "UOWN608", "via_app": True})
+assert _g608.startswith("REFUSED: this message was posted by an app"), _g608
+_g608 = _peers607.dispatch("grant_claude_session", {"name": "ws:tab"}, {"channel": "COWN608", "user_id": "UOWN608"})
+assert _g608.startswith("granted") and "ws:tab" in _peers607.grants("COWN608"), _g608
+_peers607.revoke("COWN608", "ws:tab")
+# No owner: today's behaviour.
+config.OWNER = set()
+assert admin_tools.owner_refusal(_req608, "UTRUST608", "CMCP") is None
+config.OWNER, config.TRUSTED_USERS = _saved608
+_mcpc.list_tools, _mcpc.call_tool = _mcpc_list_saved, _mcpc_call_saved
+config.CHANNEL_POLICIES.pop("signal:own608", None)
+
 print(f"selfcheck OK -- shmobster {_b}")

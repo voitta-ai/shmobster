@@ -168,6 +168,25 @@ def is_trusted(user_id, channel):
     return retval
 
 
+def owner_refusal(req, user_id, channel):
+    """Why `user_id` may not approve this request (#608), or None. With an
+    `owner` set, an MCP card is the machine owner's to approve: the call runs in
+    a server outside shmobster's sandbox, on their machine. Denying stays open
+    to trusted users, since it changes nothing on the host."""
+    kind = ((req or {}).get("payload") or {}).get("kind")
+    if not config.OWNER or kind != "mcp" or user_id in config.OWNER:
+        return None
+    retval = (f"REFUSED: only this machine's owner, {_owner_tags(channel)}, may approve this card: an MCP call "
+              "runs outside shmobster's sandbox, on their machine. A trusted user may still deny it.")
+    return retval
+
+
+def _owner_tags(channel):
+    retval = " ".join(identity.mention(u, channel) for u in identity.same_medium(sorted(config.OWNER), channel)) \
+        or "who has no id on this medium"
+    return retval
+
+
 def is_operator(user_id):
     """Trusted deployment-wide (#519): the powers that reach past one
     conversation -- policy, skills, operator notices -- need this."""
@@ -643,6 +662,11 @@ def run_approved(request_id, req, ctx):
     """Core of Approve for a request the caller already acquired (#105):
     consume it (finish before execute -- the same pop-then-run rule as
     always), run it under the channel policy, report."""
+    # Every surface checks before it acquires; this is the one they all pass,
+    # so a surface that forgot fails closed, and the request stays parked.
+    refused = owner_refusal(req, ctx.get("user_id"), ctx.get("channel"))
+    if refused:
+        return refused
     approvals.finish(request_id)
     payload = req.get("payload")
     if _is_plan(req):
@@ -682,6 +706,9 @@ def _approve_command(args, ctx):
             and not _typed_command_ok(ctx, req_id, True)):
         retval = _which_card(ctx, req_id, "approve")
         return retval
+    refused = owner_refusal(approvals.peek(req_id, channel), ctx.get("user_id"), channel)
+    if refused:
+        return refused
     req = approvals.acquire(req_id, channel)
     if req is None and approvals.status(req_id, channel)[0] == "held":
         retval = _held_answer("request", req_id, channel, approvals)

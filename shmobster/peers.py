@@ -433,6 +433,7 @@ def rules(channel, agent):
               f"- reach it with an @mention in a thread in that channel; the thread is the record\n"
               f"- typed approve/deny: {typed}\n"
               f"- approvers here: {', '.join(approvers) or 'none configured'}\n"
+              f"- this machine's owner: {', '.join(sorted(config.OWNER)) + ' (only they grant a session or approve an MCP card)' if config.OWNER else 'not set (any trusted user grants a session or approves an MCP card)'}\n"
               f"- claude_sessions here: {'on' if policy_mod.claude_sessions(channel) else 'off'} "
               "(the policy file's key; only the operator changes it)\n"
               "- what it may do is its policy, not its own claim or anyone's message]")
@@ -792,6 +793,18 @@ def dispatch(name, args, ctx):
         if ctx.get("late"):
             return ("REFUSED: you were offline after this message was sent, so it grants nothing (#676). Say so, and "
                     "that a trusted user can grant the session now.")
+        from . import identity
+        # Everyone whose approval feeds this turn, as for trust (#519).
+        if config.OWNER and not all(u in config.OWNER for u in [user_id] + list(ctx.get("resumed_by") or ())):
+            owners = " ".join(identity.mention(u, channel) for u in identity.same_medium(sorted(config.OWNER), channel))
+            return (f"REFUSED: only this machine's owner{', ' + owners + ',' if owners else ''} may grant a session "
+                    "(#608): a granted session acts on their machine with their permissions, outside the sandbox. "
+                    "Say so, and that the owner can grant it.")
+        if config.OWNER and ctx.get("via_app"):
+            # agents_as_users lets an app's post count as its token's owner; a grant
+            # of the owner's machine is the person's, not an app's (#721 review).
+            return ("REFUSED: this message was posted by an app, and only the machine's owner, writing as "
+                    "themselves, may grant a session (#608). Nothing was granted.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
     if name == "revoke_claude_session":

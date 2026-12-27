@@ -3384,15 +3384,18 @@ def _git_words(node, src):
     prog = _plain_word(name.children[0], src) if name is not None and name.children else None
     if prog is None or os.path.basename(prog[0]) != "git":
         return None
-    retval = [_literal_word(a, src) for a in node.children_by_field_name("argument")]
-    # Words after a redirect target are the command's too: `git worktree 2>&1
-    # add x` runs `worktree add x`, and the parser hangs `add x` on the redirect.
-    redirects = [c for c in node.children if c.type == "file_redirect"]
+    words = list(node.children_by_field_name("argument"))
+    # Words after a redirect are the command's too: `git worktree 2>&1 add x`
+    # and `git worktree <<'EOF' add x` run `worktree add x`, and the parser
+    # hangs `add x` on the redirect -- as a file redirect's later destinations,
+    # as a here-document's arguments. Read in source order.
+    redirects = [c for c in node.children if c.type.endswith("_redirect")]
     parent = node.parent
     if parent is not None and parent.type == "redirected_statement" and parent.child_by_field_name("body") == node:
         redirects += parent.children_by_field_name("redirect")
     for r in redirects:
-        retval += [_literal_word(d, src) for d in r.children_by_field_name("destination")[1:]]
+        words += r.children_by_field_name("destination")[1:] + r.children_by_field_name("argument")
+    retval = [_literal_word(a, src) for a in sorted(words, key=lambda n: n.start_byte)]
     return retval
 
 

@@ -9,7 +9,7 @@ approve_command grants *permission* for one already-parked command; the channel
 policy still bounds its scope when it runs, and deny_command drops one unrun. reload_skills re-reads the skills
 catalog (#74) -- gated too, since it changes which instructions I will follow."""
 import re
-from . import approvals, config, identity, learning, mcp, policy as policy_mod, policy_notice, proposals, redact, skills, slack_blocks, tools
+from . import approvals, config, grant, identity, learning, mcp, policy as policy_mod, policy_notice, proposals, redact, skills, slack_blocks, tools
 
 TOOLS = [
     {
@@ -661,6 +661,12 @@ def run_approved(request_id, req, ctx):
         # approval is permission to run what was asked, not a loan of the
         # approver's token.
         policy = policy_mod.resolve(ctx.get("channel"), req.get("requester"))
+        if grant.operator_only(req["command"]):
+            # Parked before #522: approved, and refused before it could launch.
+            out = tools.execute(req["command"], policy)
+            retval = (f"APPROVED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))}, "
+                      f"but not run: {req['command']}\n{out}")
+            return retval
         out = tools.execute(req["command"], policy)
     retval = f"APPROVED by {identity.mention(ctx.get('user_id'), ctx.get('channel'))} and ran: {req['command']}\n{out}"
     return retval

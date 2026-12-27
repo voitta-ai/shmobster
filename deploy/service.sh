@@ -182,7 +182,7 @@ case "${1:-}" in
            "$REPO/shmobster-config.json" 2>/dev/null || true)
     case "$_cls" in /*) ;; *) _cls="" ;; esac       # unset or a ${VAR}: not checked here
     if [ -n "$_pin" ] && [ -n "$_cls" ]; then
-      _ydir=$(dirname "$_cls")
+      _ydir=$(git -C "$(dirname "$_cls")" rev-parse --show-toplevel 2>/dev/null || dirname "$_cls")
       _ytag=$(git -C "$_ydir" describe --tags --exact-match HEAD 2>/dev/null || true)
       if [ "$_ytag" != "$_pin" ]; then
         echo "voitta-yolt in $_ydir is at ${_ytag:-an untagged commit}; this release needs $_pin. Not restarting." >&2

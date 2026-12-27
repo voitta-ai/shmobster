@@ -1040,10 +1040,6 @@ def complete(messages, tools=None):
     # answered (a 4xx) is settled to 0; a timeout, a reset or a 5xx may have
     # been carried out and billed, so it keeps the reservation, as an image does.
     held = spend.before_call()
-    # A park to a vendor's stated date is asked again each interval (#553),
-    # off this thread, after this turn holds its own reservation, so a probe's
-    # cost can never take the room this call needed.
-    recheck_parks()
     spend.attempts_begin(held)
     chain_len = len(rungs)
     # Only the rungs whose cap had room (#605): with the dollars spent, the
@@ -1055,6 +1051,10 @@ def complete(messages, tools=None):
             spend.attempts_end()
             raise held.refusal()
         rungs = allowed
+    # A park to a vendor's stated date is asked again each interval (#553),
+    # off this thread, once this call holds a reservation a live rung can use,
+    # so a probe's cost can never take the room this call needed.
+    recheck_parks()
     try:
         resp, vendor = _complete(router, rungs, kwargs, chain_len)
     except BaseException as exc:

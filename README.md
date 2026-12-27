@@ -1366,11 +1366,9 @@ as a copy, so the other parts show as the agent's own words there.
   members of each room at boot.
 - **Each member keeps its own policy** (`cwd`, grants, credentials), unless it has a
   `link`. An approval card is decided only where it was posted.
-- **A Signal group or a Matrix room can be read once the agent has written there** on
-  this version: an answer, or the upgrade announcement. Until then it is left out, and so
-  it is after someone joins or leaves, until the agent's next message there. The gateway
-  does not say which group a label stands for now, so a changed membership counts as
-  another group.
+- **Signal and Matrix members need voitta-gateway 0.6.6 or newer**: its members report
+  names the conversation it describes, so the privacy check and the read go by one
+  answer. With an older gateway those members are left out, and the agent is told why.
 - **Every turn in a room costs more**: up to about 3000 tokens for each other member,
   and the time to read them, which is cut off at 10 seconds.
 

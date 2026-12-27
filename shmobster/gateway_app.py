@@ -63,7 +63,6 @@ _VERSION_RECHECK = 60       # seconds between asks while the gateway is too old 
 _READY = False
 _THREAD = "main"            # a conversation without threads, or a message outside one
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
-_IDS = "gateway_conversations"   # channel -> [conversation id, _people()], persisted for rooms (#636)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
 _ROOM_EVENTS = 100       # of a Matrix room, for a turn in another member of its room (#636)
@@ -459,8 +458,6 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         pieces = _attach_mentions(pieces, ids)
         if files:
             pieces[0] = pieces[0] + list(files)
-    # Who was in the group before the send, to compare with after it (#636 review).
-    before = _people(channel) if _group(channel) is not None else None
     for i, parts in enumerate(pieces):
         body = {"to": _target(channel), "parts": parts}
         if reply_to and (i == 0 or in_thread):
@@ -468,7 +465,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         if key:
             body["idempotency_key"] = f"{key}:{i}"
         try:
-            sent = _call("POST", "/v1/messages", body)
+            _call("POST", "/v1/messages", body)
         except urllib.error.HTTPError as exc:
             logging.warning("gateway: send to %s refused: %s %s", channel, exc.code, _error_code(exc))
             if exc.code < 500 and exc.code != 429:
@@ -477,8 +474,6 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
-        else:
-            _learn(channel, sent or {}, before)
     return retval
 
 
@@ -1901,52 +1896,32 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     return retval
 
 
-def _people(channel, fresh=False):
-    """Who is in a listed conversation, as a digest; None when that cannot be read."""
-    info = members(channel, fresh=fresh)
-    retval = (hashlib.sha256("\n".join(sorted(str(m.get("id")) for m in info["members"])).encode()).hexdigest()[:16]
-              if info else None)
-    return retval
-
-
-def _learn(channel, sent, before=None):
-    """Keep a listed conversation's gateway id across restarts, for its room
-    (#636): another conversation's turn reads its history by it. The id is the
-    group's, while the privacy check goes by the label, and gateway.yaml can give
-    a label to another group. So the id comes from the answer to a message sent
-    there, which went to the group that has the label now. An event may be older
-    than that, and so may the answer to a repeated key (`duplicate`). Later, who is
-    in the group tells whether the label is still the same one's. The label may
-    also move between the send and the lookup, so who is in the group is read
-    again after the send, not from the cache, and must be who was there before it
-    (`before`); otherwise nothing is learned.
-
-    shortcut: two groups with the same people pass for each other after their
-    labels were swapped, until this agent writes in either; take the id from the
-    members report once the gateway puts it there."""
-    conversation_id = sent.get("conversation_id")
-    if not conversation_id or sent.get("duplicate") or _group(channel) is None:
-        return
-    if before is not None and (state.get(_IDS) or {}).get(channel) == [conversation_id, before]:
-        return   # already known as this; the usual post costs no second lookup
-    after = _people(channel, fresh=True)
-    if after is None or after != before:
-        return
-    entry = [conversation_id, after]
-    if (state.get(_IDS) or {}).get(channel) != entry:
-        state.update(_IDS, lambda ids: {**{c: e for c, e in (ids or {}).items() if e[0] != conversation_id},
-                                        channel: entry})
-
-
 def _room_rows(channel, asker):
     """A listed conversation as another one's turn sees it (#636): rows for
     rooms.set_reader. What is recorded, and nothing more: on Signal the messages
     addressed to an agent and the agents' own, on Matrix the room's recent ones,
-    as a turn there is given them."""
-    cid, people = (state.get(_IDS) or {}).get(channel) or (None, None)
-    why = _closed(channel) if _READY else ["the gateway is not answering"]
-    if not why and (not people or people != _people(channel)):
-        why = ["it can be read only after I have written there"]
+    as a turn there is given them.
+
+    The privacy check and the read go by one answer: the gateway's members report
+    for the label names the conversation it describes (gateway 0.6.6), so the
+    history read is of the group that was just found closed. A label that
+    gateway.yaml gives to another group later is that other group's, at once."""
+    if not _READY:
+        retval = (None, "the gateway is not answering")
+        return retval
+    if str(channel).partition(":")[0] not in _CHECKED_MEDIA:
+        retval = (None, f"I cannot check who can join a {str(channel).partition(':')[0].title()} conversation")
+        return retval
+    info = members(channel)
+    cid = info.get("conversation_id") if info else None
+    if info is None:
+        why = [_UNREADABLE]
+    elif info.get("open"):
+        why = info.get("reasons") or ["it is open"]
+    elif not isinstance(cid, str) or not cid:
+        why = ["the gateway does not say which conversation it is (voitta-gateway 0.6.6 or newer does)"]
+    else:
+        why = None
     if why:
         retval = (None, "; ".join(why))
         return retval
@@ -1956,7 +1931,13 @@ def _room_rows(channel, asker):
     # be decrypted may cost the gateway a request, so not the most it gives.
     limit = _ROOM_EVENTS if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
     rows = []
-    for m in _messages(_call("GET", f"/v1/conversations/{cid}/history?limit={limit}", timeout=10), True):
+    try:
+        page = _call("GET", f"/v1/conversations/{urllib.parse.quote(cid, safe='')}/history?limit={limit}", timeout=10)
+    except Exception as exc:  # noqa: BLE001 -- e.g. a Matrix room the account cannot read
+        logging.warning("gateway: could not read %s for its room (%s)", channel, type(exc).__name__)
+        retval = (None, "its history could not be read")
+        return retval
+    for m in _messages(page, True):
         who, text = _speaker(m, channel, medium, files=False)
         # shortcut: only the first part of a copy that was split has the mark, so the
         # others pass for this agent's own; mark every part if that misleads it.

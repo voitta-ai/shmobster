@@ -184,8 +184,8 @@ CHANNEL_NAMES = {c["id"]: c.get("name", c["id"]) for c in _channels}
 # voitta-gateway (#336): Signal, through the gateway, as a second ingest beside
 # Slack. No `url`, no second ingest. Which groups this agent is in is the
 # gateway's to say (GET /v1/conversations); what it may do in one is a policy
-# keyed `<medium>:<label>` in channel_policies, which also holds `link` and
-# `mirror` (policy.linked, gateway_app.mirror_*).
+# keyed `<medium>:<label>` in channel_policies, which also holds `link`, `mirror`
+# and `room` (policy.linked, gateway_app.mirror_*, rooms).
 _gateway = _cfg.get("gateway") or {}
 GATEWAY_URL = _gateway.get("url", "")
 GATEWAY_TOKEN = _gateway.get("token", "")

@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, rooms, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -65,6 +65,7 @@ _THREAD = "main"            # a conversation without threads, or a message outsi
 _CURSOR = "gateway_cursor"  # the poll position, persisted on every page (state.py)
 _HISTORY = 25
 _HISTORY_ROWS = 200      # the gateway's most: how far back gaps are placed among them
+_ROOM_EVENTS = 100       # of a Matrix room, for a turn in another member of its room (#636)
 _GAPS_TIMEOUT = 3        # seconds: gaps are an annotation, not worth holding a turn worker for
 # The gateway's own bounds on `unaddressed_context` are its config; these hold
 # whatever it sends (#529): newest rows kept.
@@ -1738,10 +1739,10 @@ def _when(m):
     return retval
 
 
-def _speaker(m, channel, medium):
+def _speaker(m, channel, medium, files=True):
     """(label, text) for one history row, labelled by who wrote it."""
     sender = m.get("sender") or {}
-    text = _text(m, channel)
+    text = _text(m, channel, files=files)
     if m.get("message_id") in _TOOL_POSTS:
         who = _tool_label(_TOOL_POSTS[m["message_id"]])
     elif sender.get("kind") == "self":
@@ -1893,6 +1894,65 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
     if retval and sent_files:          # what the mark means, from the parts, not the text (#456)
         retval += "\n\n" + attachments.EARLIER_FILES
     return retval
+
+
+def _room_rows(channel, asker):
+    """A listed conversation as another one's turn sees it (#636): rows for
+    rooms.set_reader. What is recorded, and nothing more: on Signal the messages
+    addressed to an agent and the agents' own, on Matrix the room's recent ones,
+    as a turn there is given them.
+
+    The privacy check and the read go by one answer: the gateway's members report
+    for the label names the conversation it describes (gateway 0.6.6), so the
+    history read is of the group that was just found closed. A label that
+    gateway.yaml gives to another group later is that other group's, at once."""
+    if not _READY:
+        retval = (None, "the gateway is not answering")
+        return retval
+    if str(channel).partition(":")[0] not in _CHECKED_MEDIA:
+        retval = (None, f"I cannot check who can join a {str(channel).partition(':')[0].title()} conversation")
+        return retval
+    # Fresh: a report cached from before a gateway restart that moved the label
+    # would name the group the label had then.
+    info = members(channel, fresh=True)
+    cid = info.get("conversation_id") if info else None
+    if info is None:
+        why = [_UNREADABLE]
+    elif info.get("open"):
+        why = info.get("reasons") or ["it is open"]
+    elif not isinstance(cid, str) or not cid:
+        why = ["the gateway does not say which conversation it is (voitta-gateway 0.6.6 or newer does)"]
+    else:
+        why = None
+    if why:
+        retval = (None, "; ".join(why))
+        return retval
+    medium = _medium(channel)
+    # More than are shown, because the copies skipped below take up the page. So do
+    # the reactions on Matrix, where a page counts events; and each event that cannot
+    # be decrypted may cost the gateway a request, so not the most it gives.
+    limit = _ROOM_EVENTS if medium in _PLATFORM_HISTORY else _HISTORY_ROWS
+    rows = []
+    try:
+        page = _call("GET", f"/v1/conversations/{urllib.parse.quote(cid, safe='')}/history?limit={limit}", timeout=10)
+    except Exception as exc:  # noqa: BLE001 -- e.g. a Matrix room the account cannot read
+        logging.warning("gateway: could not read %s for its room (%s)", channel, type(exc).__name__)
+        retval = (None, "its history could not be read")
+        return retval
+    for m in _messages(page, True):
+        who, text = _speaker(m, channel, medium, files=False)
+        # shortcut: only the first part of a copy that was split has the mark, so the
+        # others pass for this agent's own; mark every part if that misleads it.
+        if _mine(m, medium) and _MIRRORED in text:
+            continue
+        rows.append((_when(m), who.removesuffix(" (trusted)") + (", in a thread" if m.get("thread") else ""), text,
+                     [p.get("filename") or p.get("content_type") or "a file" for p in _files(m)]))
+    retval = (rows, None)
+    return retval
+
+
+for _m in _CHECKED_MEDIA:
+    rooms.set_reader(_m, _room_rows)
 
 
 def _unaddressed(text):
@@ -2932,6 +2992,10 @@ def mirror_out(channel, who, question, answer):
     conv = config.CHANNEL_POLICIES.get(channel) or {}
     if not (conv.get("mirror") and conv.get("link") and _slack_post):
         return
+    if not rooms.may_mirror(channel, conv["link"]):
+        logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
+                        channel, conv["link"], conv["link"])
+        return
     medium = channel.partition(":")[0].title()
     try:
         # Untrusted text into Slack under the agent's own bot: escaped, so it cannot
@@ -2955,6 +3019,10 @@ def mirror_in(slack_channel, question, answer):
         return
     question = redact.scrub(re.sub(r"<@\w+>", "", question or "").strip())
     for channel in targets:
+        if not rooms.may_mirror(slack_channel, channel):
+            logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
+                            slack_channel, channel, channel)
+            continue
         if _closed(channel):              # never into an open group (CLAUDE.md)
             logging.warning("gateway: not mirroring into %s: it is not closed", channel)
             continue

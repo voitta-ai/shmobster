@@ -2403,7 +2403,8 @@ Five things it does that a shell `curl` does not:
   says that.
 - **It returns the page, not a summary (#674).** The text comes back whole, up
   to 12000 characters, and the model is told to pass on what was asked for in
-  the page's own words. It summarizes only when someone asks for a summary.
+  the page's own words. It summarizes, translates or answers from it when that
+  is what was asked.
 
 What remains: a page with injected text can still lead the model to fetch a
 URL with something it knows in the query string. The fence is the defence;

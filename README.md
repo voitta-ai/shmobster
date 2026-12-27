@@ -1252,6 +1252,30 @@ X" means their `git pull`, not this repo's. In that order:
 Same order for a reinstall on a fresh machine: yolt and skillz first, then
 this repo, then the config.
 
+`deploy/service.sh upgrade` does this repo's part in one command (#585), for an
+operator other than the maintainer:
+
+1. It refuses before touching anything while an approval card is open or a
+   turn is running, and names each one. That answer is the running process's
+   own record in the state file, not how quiet the log is. A process older
+   than v0.107.0 keeps no record of its turns, so the first upgrade from one
+   sees only its cards.
+2. It fast-forwards the checkout to the latest release tag (`--master` for
+   master), and stops on local changes.
+3. It installs the locked dependencies with the venv's pip, or with uv when the
+   venv has none.
+4. It checks that the yolt clone is on `yolt_gate.YOLT_PIN`, and runs selfcheck.
+   A failure at either step stops the upgrade with the old process still
+   serving, and prints how to go back.
+5. It checks for open cards and running turns again, waiting up to 10 minutes,
+   then restarts: `kickstart`, or a full reload when `deploy/ai.shmobster.plist`
+   differs from the loaded copy.
+6. It waits for the boot banner with the new build string, and says when the
+   release changed the sample plist.
+
+`--force` restarts while busy and says what that costs. It does not move yolt or
+skillz.
+
 The real `deploy/ai.shmobster.plist` is gitignored (paths are machine-specific);
 `deploy/ai.shmobster.plist.sample` is the committed template. The plist sets
 `KeepAlive` + `ThrottleInterval=10` (respawn backoff -- the anti-crash-loop

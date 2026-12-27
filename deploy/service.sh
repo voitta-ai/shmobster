@@ -175,14 +175,30 @@ case "${1:-}" in
       echo "the checkout is now $_ref. To go back to where it was: git reset --keep $_before" >&2
       exit 1
     fi
-    # 4. Selfcheck before the restart; a failure leaves the old process serving.
+    # 4. The yolt checkout this release pins (yolt_gate.YOLT_PIN) moves by hand:
+    # it is the operator's clone, and a boot on the wrong tag refuses to serve.
+    _pin=$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)
+    _cls=$("$PY" -c 'import json,sys; print((json.load(open(sys.argv[1])).get("exec") or {}).get("yolt_classifier") or "")' \
+           "$REPO/shmobster-config.json" 2>/dev/null || true)
+    case "$_cls" in /*) ;; *) _cls="" ;; esac       # unset or a ${VAR}: not checked here
+    if [ -n "$_pin" ] && [ -n "$_cls" ]; then
+      _ydir=$(dirname "$_cls")
+      _ytag=$(git -C "$_ydir" describe --tags --exact-match HEAD 2>/dev/null || true)
+      if [ "$_ytag" != "$_pin" ]; then
+        echo "voitta-yolt in $_ydir is at ${_ytag:-an untagged commit}; this release needs $_pin. Not restarting." >&2
+        echo "The old process is still serving; the checkout is now $_ref. Move yolt, then run $0 restart:" >&2
+        echo "  git -C $_ydir fetch --tags && git -C $_ydir checkout --detach $_pin" >&2
+        exit 1
+      fi
+    fi
+    # 5. Selfcheck before the restart; a failure leaves the old process serving.
     mkdir -p "$REPO/logs"
     if ! "$PY" selfcheck.py >/dev/null 2>"$REPO/logs/upgrade-selfcheck.err"; then
       echo "selfcheck failed (logs/upgrade-selfcheck.err): not restarting. The old process is still serving;" >&2
       echo "the checkout is now $_ref. To go back to where it was: git reset --keep $_before" >&2
       exit 1
     fi
-    # 5. Busy again? The install took a while. Wait up to 10 minutes.
+    # 6. Busy again? The install took a while. Wait up to 10 minutes.
     for _i in $(seq 1 40); do
       _busy=$(busy) && break
       [ "$_force" -eq 1 ] && break
@@ -198,7 +214,7 @@ case "${1:-}" in
       echo "--force: restarting anyway. The running turns above are killed; the open cards are re-issued" >&2
       echo "after the restart if they are younger than approval_reissue_max_age_sec, else they expire." >&2
     fi
-    # 6. Restart, and wait for the new build's boot banner.
+    # 7. Restart, and wait for the new build's boot banner.
     _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
     _log=$(log_path)
     _off=0

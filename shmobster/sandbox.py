@@ -420,6 +420,22 @@ def profile(pol):
         + " ".join(f"(remote unix-socket (subpath {_quote(p)}))" for p in _socks)
         + ")"
     )
+    # A writable root is granted as `(subpath ROOT)`, which matches ROOT itself,
+    # so a command could rename or delete the root directory and recreate its
+    # path as a symlink: the NEXT command's profile realpath's that path and
+    # bakes the symlink's target in as the allowed subpath, reaching outside the
+    # channel tree, past the deny on /Users and /Volumes. After every write
+    # allow, so it wins: deny unlink of each writable root literal. The root's
+    # own directory entry cannot be removed or renamed, so it cannot be swapped,
+    # while every write to its contents stays allowed (the subpath allow), and
+    # `mkdir <cwd>.worktrees` (a create, not an unlink) and `git worktree
+    # add`/`remove` (they touch children) are unaffected. A read-only root needs
+    # no rule: it is not writable, so it cannot be unlinked to begin with.
+    lines.append(
+        "(deny file-write-unlink "
+        + " ".join(f"(literal {_quote(p)})" for p in writes)
+        + ")"
+    )
     if per_user:
         lines.append('(deny mach-lookup (global-name "com.apple.SecurityServer") '
                      '(global-name "com.apple.securityd.xpc"))')

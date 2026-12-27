@@ -424,6 +424,16 @@ if not isinstance(RELEASE_REPO, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", REL
     raise SystemExit("config: release_repo must be <owner>/<name>")
 if not isinstance(ADMIN, str):
     raise SystemExit("config: admin must be one user id, a string")
+# The person whose machine this is (#608): their ids, one per medium they use.
+# Granting a Claude session and approving an MCP card act on this host outside
+# shmobster's sandbox, so with an owner set only they may. File-only, like
+# trusted_users: nothing a channel can say changes it.
+_owner = _cfg.get("owner", "")
+OWNER = ({_owner} if _owner else set()) if isinstance(_owner, str) else set(_owner) if isinstance(_owner, list) else None
+if OWNER is None or not all(isinstance(u, str) and u for u in OWNER):
+    raise SystemExit("config: owner must be a user id, or a list of one person's ids, written as in trusted_users")
+if OWNER - TRUSTED_USERS:
+    raise SystemExit("config: every owner id must also be in trusted_users")
 
 
 def trusted_in(channel):

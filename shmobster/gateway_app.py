@@ -2135,6 +2135,10 @@ def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid
         _resolve_bare(approved, channel, user, surface, said_in, mid)
         return
     req_id = approvals.canonical(req_id)
+    refused = admin_tools.owner_refusal(approvals.peek(req_id, channel), user, channel) if approved else None
+    if refused:
+        send(channel, f"[{req_id}] {refused}", reply_to=mid if said_in != _THREAD else None, thread=said_in)
+        return
     req = approvals.acquire(req_id, channel, by=user)
     if req is None:
         if approvals.status(req_id, channel)[0] != "held":   # held: another surface reports it

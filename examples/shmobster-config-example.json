@@ -82,6 +82,7 @@
   "watchdog_timeout_sec": 120,
   "release_check": true,
   "trusted_users": [],
+  "owner": "",
   "channel_trusted_users": {},
   "gateway": {
     "url": "",

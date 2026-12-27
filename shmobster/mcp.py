@@ -39,7 +39,7 @@ import hashlib
 import logging
 import re
 
-from . import approvals, config, mcp_client, policy as policy_mod
+from . import approvals, config, identity, mcp_client, policy as policy_mod
 
 _PREFIX = "mcp"
 # OpenAI tool names are ^[A-Za-z0-9_-]{1,64}$. Build mcp_<server>_<tool> and keep
@@ -184,6 +184,15 @@ def dispatch(name, args, policy, channel=None, thread_ts=None, user_id=None):
 
 
 _PARKS = "MCP {label}: a mutating tool parks for approval"
+_OWNERS = "; only this machine's owner ({ids}) can approve it"     # #608, with `owner` set
+
+
+def _parks(label, channel=None):
+    """The card's reason. With an owner set it names them, by id: the card
+    escapes mentions, and the reason is kept on disk with the request (#589)."""
+    ids = ", ".join(identity.same_medium(sorted(config.OWNER), channel)) or ", ".join(sorted(config.OWNER))
+    retval = _PARKS.format(label=label) + (_OWNERS.format(ids=ids) if config.OWNER else "")
+    return retval
 
 
 def _url_sha(url):
@@ -204,7 +213,14 @@ def _park(entry, merged, label, channel, thread_ts, user_id):
                "url_sha": _url_sha(entry["url"]), "arguments": merged}
     # One string for the card and the model (#528): they used to differ, and
     # the model can only quote the card's words if it is given them.
-    why = _PARKS.format(label=label)
+    why = _parks(label, channel)
+    owners = identity.same_medium(sorted(config.OWNER), channel)
+    if config.OWNER and not owners:
+        # A card nobody here can approve would hold the thread's resume for good.
+        retval = (f"REFUSED: MCP {label} needs the approval of this machine's owner (#608), who has no id on this "
+                  "medium, so a card here could never be approved. Nothing was parked. Say so, and that they can "
+                  "ask for it where the owner is.")
+        return retval
     req_id = approvals.add(command, channel, why,
                            requester=user_id, thread_ts=thread_ts, payload=payload)
     retval = (
@@ -215,6 +231,8 @@ def _park(entry, merged, label, channel, thread_ts, user_id):
         "to do and that it is now waiting on an approval.\n"
         "2. `for the approver:` the server and tool, what it will change, and "
         f"what to send: `approve {req_id}` or `deny {req_id}` (or the card's button). "
+        + (f"Only this machine's owner may approve it: {' '.join(identity.mention(u, channel) for u in owners)}; "
+           "tag them. " if config.OWNER else "") +
         "Never name your own tools to people.\n"
         "Do not retry. End your turn now; once it is approved and runs, you are "
         "continued automatically with its output."
@@ -241,7 +259,7 @@ def recheck(payload, policy):
              for k, v in (spec.get("defaults") or {}).items()):
         retval = (False, f"the policy forces other arguments on MCP {label} now")
     elif spec.get("mode", "read") == "mutate":
-        retval = (True, _PARKS.format(label=label))
+        retval = (True, _parks(label))
     else:
         retval = (True, f"MCP {label}: the policy would now run it without asking")
     return retval

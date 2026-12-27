@@ -710,6 +710,12 @@ def capabilities(policy, channel=None):
         "on, to each session a trusted user has granted; the session runs outside the sandbox"
         if policy_mod.claude_sessions(channel) else
         "off; only the operator can turn it on, in the policy file, and no approval in a channel can"))
+    # #608: who may hand out this host, from the config file.
+    lines.append("- this machine's owner (config `owner`): " + (
+        ", ".join(identity.mention(u, channel) for u in sorted(config.OWNER))
+        + "; only they may grant a Claude session or approve an MCP card, and a trusted user may still deny one"
+        if config.OWNER else
+        "not set; any trusted user may grant a Claude session or approve an MCP card"))
     if policy.get("unattended"):
         # Say it here rather than leaving it to be discovered: a channel where
         # nothing parks looks identical to a channel nobody has asked anything

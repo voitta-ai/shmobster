@@ -421,7 +421,8 @@ One JSON config, no `.env`. Copy the example and fill it in:
   two things are theirs alone, because both act on their machine outside
   shmobster's sandbox: granting a Claude session (`grant_claude_session`), and
   approving an MCP card. Anyone else trusted is refused with a line naming the
-  owner, and the card stays open; a trusted user may still deny it, and may
+  owner, and so is a grant asked for in a message an app posted with the
+  owner's token (`agents_as_users`). The card stays open; a trusted user may still deny it, and may
   still message a session that is already granted. An MCP call in a
   conversation on a medium where the owner has no id is refused rather than
   parked, since nobody there could approve it. Config file only. Without

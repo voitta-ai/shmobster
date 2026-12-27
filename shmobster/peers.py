@@ -773,13 +773,6 @@ def decide(req, verdict, note, ctx):
     return retval
 
 
-def _names_session(text, name):
-    """Whether `text` names session `name` as a word of its own, quotes and
-    trailing punctuation aside."""
-    retval = re.search(r"(?<!\S)[`\"'(]*" + re.escape(name) + r"[`\"'.,;:!?)]*(?!\S)", text) is not None
-    return retval
-
-
 def dispatch(name, args, ctx):
     """ctx: channel, thread_ts, user_id, resumed_by, agent_name, via_app, late,
     policy (the channel's, resolved for this turn), turn (this turn's token)."""
@@ -807,13 +800,11 @@ def dispatch(name, args, ctx):
             return (f"REFUSED: only this machine's owner{', ' + owners + ',' if owners else ''} may grant a session "
                     "(#608): a granted session acts on their machine with their permissions, outside the sandbox. "
                     "Say so, and that the owner can grant it.")
-        # The owner's own words, not the model's choice (#608 review, as #620 for
-        # cards). A turn resumed after an approval has none: its text is the
-        # continuation, the tool's output included (#721 review).
-        said = "" if ctx.get("resumed_by") else (ctx.get("asker_text") or "")
-        if config.OWNER and not _names_session(said, target):
-            return (f"REFUSED: a grant of session '{target}' counts only when the owner's own message names it, "
-                    f"for example 'grant {target}'. Nothing was granted; ask them to say which session.")
+        if config.OWNER and ctx.get("via_app"):
+            # agents_as_users lets an app's post count as its token's owner; a grant
+            # of the owner's machine is the person's, not an app's (#721 review).
+            return ("REFUSED: this message was posted by an app, and only the machine's owner, writing as "
+                    "themselves, may grant a session (#608). Nothing was granted.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
     if name == "revoke_claude_session":

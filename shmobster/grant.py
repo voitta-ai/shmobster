@@ -3385,6 +3385,14 @@ def _git_words(node, src):
     if prog is None or os.path.basename(prog[0]) != "git":
         return None
     retval = [_literal_word(a, src) for a in node.children_by_field_name("argument")]
+    # Words after a redirect target are the command's too: `git worktree 2>&1
+    # add x` runs `worktree add x`, and the parser hangs `add x` on the redirect.
+    redirects = [c for c in node.children if c.type == "file_redirect"]
+    parent = node.parent
+    if parent is not None and parent.type == "redirected_statement" and parent.child_by_field_name("body") == node:
+        redirects += parent.children_by_field_name("redirect")
+    for r in redirects:
+        retval += [_literal_word(d, src) for d in r.children_by_field_name("destination")[1:]]
     return retval
 
 
@@ -3409,6 +3417,8 @@ def operator_only(command):
         i = 0
         while i < len(words) and words[i] is not None and words[i].startswith("-"):
             i += 2 if words[i] in _GIT_GLOBAL_VALUE else 1
+        if any(w in ("-h", "--help") for w in words[:i]):
+            continue                      # `git --help init` shows a manual
         sub = words[i] if i < len(words) else None
         if sub not in _OPERATOR_GIT:
             continue

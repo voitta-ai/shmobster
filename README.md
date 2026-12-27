@@ -700,8 +700,8 @@ machine's channel layout is versioned separately from the token/key config:
     the agent can read; and the path is denied in the channel's sandbox
     profile (#116), which is what catches a symlink or a path the shell
     resolves at runtime. Omit for no exclusions.
-  - `allow_read` / `allow_write` -- paths under `/Users` or `/Volumes` this
-    channel's commands may reach beyond the tree and the built-in toolchain
+  - `allow_read` / `allow_write` -- paths under `/Users`, `/Volumes` or `/dev`
+    this channel's commands may reach beyond the tree and the built-in toolchain
     allowlist (see **Sandbox**), e.g. a data directory next to the project.
     Not for credentials: a file a channel can read, a read-only `cat` posts
     into Slack without a card. Git needs no `~/.ssh` (it runs over https),
@@ -1763,16 +1763,27 @@ command:
 What the profile says:
 
 - **Writes** only to the channel `cwd`, its sibling `<cwd>.worktrees/` (a branch
-  worktree lives next to the repo, not under it), the temp dir, `/dev`, and
-  three caches the toolchain fails without (`~/.npm`, `~/.cache`,
+  worktree lives next to the repo, not under it), the temp dir, a few devices,
+  and three caches the toolchain fails without (`~/.npm`, `~/.cache`,
   `~/Library/Caches`).
-- **Reads** denied under `/Users` and `/Volumes` -- every home, `/Users/Shared`,
-  every mounted drive -- except the tree, those caches, what git and gh read
-  on every call (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/gh`,
-  `~/.nvm`, `~/.local`), and the policy's own `allow_read`. `ls ~` is
-  "Operation not permitted". The system roots (`/usr`, `/opt/homebrew`,
-  `/Library`, `/System`) stay readable: the toolchain lives there and is the
-  same for every channel.
+- **Reads** denied under `/Users`, `/Volumes` and `/dev` -- every home,
+  `/Users/Shared`, every mounted drive, every other device -- except the tree,
+  those caches, those few devices, what git and gh read on every call
+  (`~/.gitconfig`, `~/.gitignore_global`, `~/.config/gh`, `~/.nvm`,
+  `~/.local`), and the policy's own `allow_read`. `ls ~` is "Operation not
+  permitted". The system roots (`/usr`, `/opt/homebrew`, `/Library`,
+  `/System`) stay readable: the toolchain lives there and is the same for
+  every channel.
+- **Devices**: `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, the
+  command's own descriptors (`/dev/stdin`, `/dev/fd/3`) and a terminal that the
+  command makes itself (`script`, `expect`). Not the terminals of the user that
+  the agent runs as, whatever the policy allows: a command could write a prompt
+  into one, and read what is typed there. When the agent runs in the foreground,
+  that includes its own terminal, `/dev/tty`. Any other device, such as a
+  serial port, is opened with `allow_write: ["/dev/cu.usbserial-10"]` in the
+  channel's policy; an approval alone does not open it. `hdiutil attach` and
+  `hdiutil create -size` need all of `/dev` there. That also lets the channel
+  read every disk image you attach, past the `/Volumes` rule and without a card.
 - The policy's `exclude` paths are denied last, so they win over everything
   above.
 
@@ -1824,8 +1835,8 @@ a redirect to a file), or **network** (`curl`, `gh`, `aws`, `vercel`,
 and the sandbox holds it to that class:
 
 - A read runs with no network and no write in the channel's `cwd`, its
-  `.worktrees/` or its `allow_write`. The temp dir and `/dev` stay writable,
-  for heredocs and `2>/dev/null`.
+  `.worktrees/` or its `allow_write`. The temp dir and `/dev/null` stay
+  writable, for heredocs and `2>/dev/null`.
 - A local write runs with no network.
 - Network, a command a card approved, and a command with any segment granted
   without a class run as before: an unattended channel's `git`, `git

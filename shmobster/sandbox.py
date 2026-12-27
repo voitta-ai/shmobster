@@ -12,11 +12,12 @@ per channel from its policy:
 
 - writes: the channel cwd, its sibling `<cwd>.worktrees/` (the worktree
   convention puts a branch worktree next to the repo, not under it), the temp
-  dir, `/dev`, a few caches under $HOME the toolchain insists on, and the
-  policy's own `allow_write`;
-- reads: denied under /Users and /Volumes -- every home, /Users/Shared,
-  every mounted drive -- except the tree, the writable caches, the config
-  files git/gh need, and the policy's own `allow_read`. The system roots
+  dir, a few devices (`/dev/null` and the like), a few caches under $HOME the
+  toolchain insists on, and the policy's own `allow_write`;
+- reads: denied under /Users, /Volumes and /dev -- every home, /Users/Shared,
+  every mounted drive, every other device -- except the tree, the writable
+  caches, the config files git/gh need, those few devices, and the policy's
+  own `allow_read`. The system roots
   (/usr, /opt/homebrew, /Library, /System, /private/etc) stay readable: the
   toolchain lives there and is the same for every channel;
 - the policy's `exclude` paths are denied last, so they win.
@@ -70,16 +71,17 @@ _HOME_WRITE = (
 
 _SYSTEM_WRITE = (
     "/private/tmp",
-    "/dev",
 )
 
 # Read-denied wholesale; the allows below carve the channel's own paths back
 # out. Not $HOME alone: /Users/Shared and every other home are just as far
 # outside the tree, and a mounted drive is where the data someone did not
-# mean to expose tends to live.
+# mean to expose tends to live. And /dev: an attached disk image is a raw device
+# there that the user can read, with everything /Volumes hides.
 _DENY_READ = (
     "/Users",
     "/Volumes",
+    "/dev",
 )
 
 # gh keeps its token in the keychain, and then hosts.yml holds only the
@@ -183,6 +185,39 @@ def self_roots():
     return retval
 
 
+def _has_terminal():
+    """True when this process has a controlling terminal: it runs in the
+    foreground, and `/dev/tty` is the terminal of whoever started it."""
+    try:
+        os.close(os.open("/dev/tty", os.O_RDONLY | os.O_NOCTTY))
+        retval = True
+    except OSError:
+        retval = False
+    return retval
+
+
+def _devices():
+    """The profile's lines on /dev, after the channel's own allows.
+
+    First the devices Apple's base profile (system.sb) opens to every sandboxed
+    process, and the names in /dev, which ttyname(3) reads. Then the terminals:
+    they belong to the operator's user, so a command could write into one, or
+    read what is typed there. They stay denied when an `allow_read` or
+    `allow_write` covers all of /dev. A command may still make a terminal of its
+    own (`script`, `expect`): opening ptmx gives a process an extension for the
+    new one, and `/dev/tty` is that one, unless this process has a terminal
+    itself."""
+    retval = [
+        '(allow file-read* (regex #"^/dev(/(stdin|stdout|stderr|random|urandom|autofs_nowait))?$"))',
+        '(allow file-read* file-write* (regex #"^/dev/(null|zero|dtracehelper|fd(/.*)?)$"))',
+        '(deny file-read* file-write* (regex #"^/dev/(tty[^.]|pty|console)"))',
+        '(allow file-read* file-write* (literal "/dev/ptmx")'
+        ' (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+        f'({"deny" if _has_terminal() else "allow"} file-read* file-write* (literal "/dev/tty"))',
+    ]
+    return retval
+
+
 def roots(pol):
     """(write_paths, read_paths, deny_roots) for a channel policy, all
     realpaths. read_paths excludes what is already in write_paths."""
@@ -244,6 +279,7 @@ def profile(pol):
         + " ".join(f"(subpath {_quote(p)})" for p in writes + reads)
         + ")"
     )
+    lines += _devices()
     # After the write allow, so it wins: this deployment's own config and
     # policy files are neither readable nor writable from a channel, whatever
     # its cwd (#147). Before the `exclude` deny rather than after it only so
@@ -404,8 +440,10 @@ def wrap(command, pol, network=True, writes=True):
     a caller that runs nothing that should reach anywhere (gitstate's probes,
     a command granted as local, #651). `writes=False` also denies writes in the
     channel's own roots, for a command granted as a read; the temp directory
-    and /dev stay writable, since bash backs a heredoc with a temp file and a
-    read may send its errors to /dev/null.
+    and /dev/null stay writable, since bash backs a heredoc with a temp file and
+    a read may send its errors to /dev/null. The caller gives the command no
+    stdin: an open descriptor is past the profile, and in a foreground run it is
+    the operator's terminal.
 
     `(deny network*)` covers Unix sockets as well: measured on Darwin 25, an
     ssh-agent and the DNS resolver are both refused, so a host name does not

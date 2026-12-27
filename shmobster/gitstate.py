@@ -83,6 +83,7 @@ def _run(argv, env=None):
     try:
         proc = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=_GIT_TIMEOUT_SECONDS,

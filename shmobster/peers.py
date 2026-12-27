@@ -807,8 +807,11 @@ def dispatch(name, args, ctx):
             return (f"REFUSED: only this machine's owner{', ' + owners + ',' if owners else ''} may grant a session "
                     "(#608): a granted session acts on their machine with their permissions, outside the sandbox. "
                     "Say so, and that the owner can grant it.")
-        if config.OWNER and not _names_session(ctx.get("asker_text") or "", target):
-            # The owner's own words, not the model's choice (#608 review, as #620 for cards).
+        # The owner's own words, not the model's choice (#608 review, as #620 for
+        # cards). A turn resumed after an approval has none: its text is the
+        # continuation, the tool's output included (#721 review).
+        said = "" if ctx.get("resumed_by") else (ctx.get("asker_text") or "")
+        if config.OWNER and not _names_session(said, target):
             return (f"REFUSED: a grant of session '{target}' counts only when the owner's own message names it, "
                     f"for example 'grant {target}'. Nothing was granted; ask them to say which session.")
         grant(channel, target)

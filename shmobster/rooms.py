@@ -139,6 +139,16 @@ def prompt_block(channel):
     return retval
 
 
+def may_mirror(source, target):
+    """Whether an answer given in `source` may be copied into `target` (#636
+    review). A turn in a room can quote the other members, so its answer stays
+    among them: a `mirror` into a conversation outside that room would carry
+    their words to people who are in none of them."""
+    name = policy.room(source)
+    retval = not name or bool(_barred(source)) or policy.room(target) == name
+    return retval
+
+
 def report():
     """Say at boot which conversations show what is said in them to each other:
     nobody in them can see it, and a key that does nothing is as quiet."""

@@ -1912,7 +1912,9 @@ def _room_rows(channel, asker):
     if str(channel).partition(":")[0] not in _CHECKED_MEDIA:
         retval = (None, f"I cannot check who can join a {str(channel).partition(':')[0].title()} conversation")
         return retval
-    info = members(channel)
+    # Fresh: a report cached from before a gateway restart that moved the label
+    # would name the group the label had then.
+    info = members(channel, fresh=True)
     cid = info.get("conversation_id") if info else None
     if info is None:
         why = [_UNREADABLE]
@@ -2990,6 +2992,10 @@ def mirror_out(channel, who, question, answer):
     conv = config.CHANNEL_POLICIES.get(channel) or {}
     if not (conv.get("mirror") and conv.get("link") and _slack_post):
         return
+    if not rooms.may_mirror(channel, conv["link"]):
+        logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
+                        channel, conv["link"], conv["link"])
+        return
     medium = channel.partition(":")[0].title()
     try:
         # Untrusted text into Slack under the agent's own bot: escaped, so it cannot
@@ -3013,6 +3019,10 @@ def mirror_in(slack_channel, question, answer):
         return
     question = redact.scrub(re.sub(r"<@\w+>", "", question or "").strip())
     for channel in targets:
+        if not rooms.may_mirror(slack_channel, channel):
+            logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
+                            slack_channel, channel, channel)
+            continue
         if _closed(channel):              # never into an open group (CLAUDE.md)
             logging.warning("gateway: not mirroring into %s: it is not closed", channel)
             continue

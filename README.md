@@ -2822,9 +2822,18 @@ wherever the key is not set.
 - **After that**, one person a week, picked at random. Agents are never picked
   and never tagged.
 - **An hour before**, a message tags everyone and says who is next.
+- **On request**, too: anyone in the conversation can ask the agent for one,
+  of themselves ("roast me"), of a member they name, or of a random member
+  ("roast someone"). Each person can ask for one a week, and each person can
+  be the target of one requested roast a week; a refused request says when the
+  next is possible. The code writes and posts it, with no hour's notice, and
+  it counts against the conversation's daily spend cap. A request that fails
+  is given back. Agents and apps posting as a person cannot ask.
 - **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
-  habits, without profanity: the target did not ask for it. Nothing about
-  origin, religion, health, family, looks, money and the like.
+  habits. No profanity unless the entry says `"profanity": true`, as in
+  `"roast": {"language": "Russian", "profanity": true}`; then it may swear at
+  the work, never at the person. Nothing about origin, religion, health,
+  family, looks, money and the like, either way.
 
 It is written from that conversation alone: what was said there in the last 7
 days, and which commands and tools the person had the agent run there. No other

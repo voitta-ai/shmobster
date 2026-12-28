@@ -194,6 +194,40 @@ def room_rows(client, channel, asker):
     return retval
 
 
+def people(client, channel):
+    """The people in a channel, for roast.register: no bot, no deactivated account.
+    Needs users:read. Any failed lookup raises, because a bot taken for a person
+    would be tagged, and being tagged starts its turn."""
+    if slack_privacy.closed(client, channel) is not None:
+        return None
+    ids = [uid for page in client.conversations_members(channel=channel, limit=_PAGE) for uid in page["members"]]
+    found = {uid: client.users_info(user=uid)["user"] for uid in ids if uid != config.BOT_USER_ID}
+    retval = [uid for uid, u in found.items() if not (u.get("is_bot") or u.get("deleted") or uid == "USLACKBOT")]
+    return retval
+
+
+def said(client, channel, since):
+    """What was said in a channel after `since`, threads included, for roast.register.
+
+    shortcut: misses new replies in a thread that was started before `since`, and
+    what lies past the first 10 pages; page further when a busy channel needs it."""
+    if slack_privacy.closed(client, channel) is not None:
+        return None
+    pages = client.conversations_history(channel=channel, oldest=f"{since:.6f}", limit=_PAGE)
+    found = {m["ts"]: m for _, page in zip(range(10), pages) for m in page["messages"]}
+    for parent in [ts for ts, m in found.items() if m.get("reply_count")]:
+        pages = client.conversations_replies(channel=channel, ts=parent, limit=_PAGE)
+        for _, page in zip(range(_ROOM_PAGES), pages):
+            found.update((m["ts"], m) for m in page["messages"])
+    retval = []
+    for ts, m in sorted(found.items()):
+        if m.get("subtype") in ("channel_join", "channel_leave") or _mirrored(m):
+            continue
+        agent = m.get("bot_id") or identity.posted_by_app(m)
+        retval.append((float(ts), None if agent else m.get("user"), m.get("text") or ""))
+    return retval
+
+
 def react(client, channel, ts, add=None, remove=None):
     """Best-effort reaction bookkeeping. Needs reactions:write; without it this
     is a no-op and nothing else changes, which is why no caller checks it.

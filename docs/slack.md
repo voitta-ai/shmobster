@@ -135,10 +135,13 @@ Then give the DM channel (`D...`) a policy, or accept `default_policy`.
 
 One the manifest deliberately leaves out:
 
-- **`users:read`** -- only needed if you leave `agent.label` empty and want the
-  label auto-derived from the app's display name (#8). Without it that lookup
-  fails and the label falls back to the bot handle, usually the same string.
-  Set `agent.label` and you never need this scope.
+- **`users:read`** -- needed for two things. [The weekly roast](../README.md#the-weekly-roast)
+  uses it to tell people from bots; without it, a Slack channel with a `roast`
+  gets none, and the log says `missing_scope`. And if you leave `agent.label`
+  empty, the label is auto-derived from the app's display name (#8); without
+  the scope that lookup fails and the label falls back to the bot handle,
+  usually the same string. With no roast and `agent.label` set, you do not
+  need it.
 
 An app created before `channels:read` / `groups:read` were in the manifest
 must add them and **reinstall**: api.slack.com/apps -> the app -> **OAuth &

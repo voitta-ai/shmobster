@@ -54,6 +54,7 @@ SWITCHES = {
     "unattended": "unattended mode",
     "show_usage": "showing usage",
     "images": "drawing images",
+    "roast": "the weekly roast",
 }
 # Named without values, a group per line.
 GROUPS = {
@@ -63,8 +64,8 @@ GROUPS = {
     "skills": ("skills", "always_skills", "voice", "skill_check"),
 }
 # Read from the channel's own entry only, never default_policy, as the gate
-# reads them (policy.claude_sessions, policy.agents_as_users).
-_OWN_ONLY = ("claude_sessions", "agents_as_users")
+# reads them (policy.claude_sessions, policy.agents_as_users, roast.language).
+_OWN_ONLY = ("claude_sessions", "agents_as_users", "roast")
 # The operator's note, posted verbatim when its text changes. Not a setting.
 NOTE_KEY = "notice"
 
@@ -114,7 +115,7 @@ def snapshot(channel):
         else:
             retval[key] = "#" + _digest(value)
     for key in _OWN_ONLY:
-        retval[key] = own.get(key) is True
+        retval[key] = bool(own.get(key)) if key == "roast" else own.get(key) is True
     # Digests, not ids: the state holds no user id (#583 review). Additions are
     # named from the live list in changes(); removals can only be counted.
     retval["_trusted"] = sorted(_digest(u) for u in config.trusted_in(channel))

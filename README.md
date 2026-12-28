@@ -896,7 +896,24 @@ machine's channel layout is versioned separately from the token/key config:
     The mark is host-wide, kept in the state file, and kills nothing: no
     message or broadcast from any channel goes to that session, and a message
     aimed at it is refused with a line saying it is retired, never dropped
-    silently. The listing shows it. The listing marks a session whose name was generated
+    silently. The listing shows it. Retiring needs a handoff: the agent first
+    asks the session to write one and reply with its path, and the retire is
+    refused unless that file exists and is not empty (#602). A trusted user can
+    also ask for a new session from a handoff ("new session for <topic> from
+    <handoff>", `start_claude_session`). That parks a card only the machine's
+    `owner` can approve, and with no `owner` set nothing can start one. The
+    handoff must be a non-empty file under one of the config's
+    `claude_sessions.handoff_roots`; with none set, nothing can be started. The
+    session runs in the handoff's directory (its parent, for a file in
+    `.claude/`) and is told to read the handoff and continue. It is started by
+    `claude_sessions.launcher`, an argv with `{name}`, `{cwd}`, `{prompt}` and
+    their shell-quoted forms `{name_q}`, `{cwd_q}`, `{prompt_q}`. The default
+    opens a cmux workspace:
+    `["/Applications/cmux.app/Contents/Resources/bin/cmux", "new-workspace",
+    "--name", "{name}", "--cwd", "{cwd}", "--command", "claude -n {name_q}
+    {prompt_q}"]`. The launcher gets only PATH, HOME, USER, LOGNAME, LANG and
+    TMPDIR from shmobster's environment, never its secrets. The new session is
+    not granted to the channel; grant it once it is listed. The listing marks a session whose name was generated
     rather than given by a person as possibly started by another Claude
     session (#588): if it is a worker, message the session that started it,
     since a worker's task changes through its parent. The session registry

@@ -436,6 +436,25 @@ if OWNER is None or not all(isinstance(u, str) and u for u in OWNER):
 # required, and leaving them out of trusted_users does not stop startup.
 TRUSTED_USERS |= OWNER
 
+# Starting a Claude Code session from a handoff (#602): host-level, so it lives
+# here and not in a channel policy. `launcher` is the argv to run, with {name},
+# {cwd}, {prompt} and their shell-quoted forms {name_q}, {cwd_q}, {prompt_q};
+# `handoff_roots` are the directories a handoff file must be under. With no
+# roots, no session can be started.
+_cs = _cfg.get("claude_sessions") or {}
+if not isinstance(_cs, dict):
+    raise SystemExit("config: claude_sessions must be an object")
+SESSION_LAUNCHER = _cs.get("launcher") or [
+    "/Applications/cmux.app/Contents/Resources/bin/cmux", "new-workspace", "--name", "{name}",
+    "--cwd", "{cwd}", "--command", "claude -n {name_q} {prompt_q}"]
+SESSION_HANDOFF_ROOTS = _cs.get("handoff_roots") or []
+if not (isinstance(SESSION_LAUNCHER, list) and SESSION_LAUNCHER
+        and all(isinstance(a, str) for a in SESSION_LAUNCHER)):
+    raise SystemExit("config: claude_sessions.launcher must be a non-empty list of strings")
+if not (isinstance(SESSION_HANDOFF_ROOTS, list) and all(isinstance(r, str) and os.path.isabs(r)
+                                                         for r in SESSION_HANDOFF_ROOTS)):
+    raise SystemExit("config: claude_sessions.handoff_roots must be a list of absolute paths")
+
 
 def trusted_in(channel):
     """Everyone trusted in `channel`: the deployment-wide list plus that

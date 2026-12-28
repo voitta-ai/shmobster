@@ -83,6 +83,7 @@
   "release_check": true,
   "trusted_users": [],
   "owner": "",
+  "claude_sessions": {"handoff_roots": []},
   "channel_trusted_users": {},
   "gateway": {
     "url": "",

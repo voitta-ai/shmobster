@@ -72,21 +72,41 @@ need_src() {
 
 PY="$REPO/.venv/bin/python"
 
-# The state file the service uses: SHMOBSTER_STATE from its plist or from
-# launchd, else the default, relative to the service's directory (the repo).
+# A variable as the service sees it: its plist's EnvironmentVariables, else
+# what launchd holds (launchctl setenv). Empty when neither has it.
+svc_env() {
+  local _v=""
+  [ -f "$DST" ] && _v=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$DST" 2>/dev/null || true)
+  [ -n "$_v" ] || _v=$(launchctl getenv "$1" 2>/dev/null || true)
+  echo "$_v"
+}
+
+# A path the service resolves against its directory (the repo).
+in_repo() {
+  case "$1" in /*) echo "$1" ;; "") echo "" ;; *) echo "$REPO/$1" ;; esac
+}
+
+# The files the service uses: SHMOBSTER_STATE / SHMOBSTER_CONFIG, else defaults.
 state_path() {
-  local _p=""
-  [ -f "$DST" ] && _p=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:SHMOBSTER_STATE" "$DST" 2>/dev/null || true)
-  [ -n "$_p" ] || _p=$(launchctl getenv SHMOBSTER_STATE 2>/dev/null || true)
-  [ -n "$_p" ] || _p="shmobster-state.json"
-  case "$_p" in /*) echo "$_p" ;; *) echo "$REPO/$_p" ;; esac
+  local _p; _p=$(svc_env SHMOBSTER_STATE); in_repo "${_p:-shmobster-state.json}"
+}
+config_path() {
+  local _p; _p=$(svc_env SHMOBSTER_CONFIG); in_repo "${_p:-shmobster-config.json}"
+}
+
+# One key of the service's config, by dotted path; empty when absent.
+config_get() {
+  "$PY" -c 'import json,sys
+v = json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."):
+    v = v.get(k) if isinstance(v, dict) else None
+print(v if isinstance(v, str) else "")' "$(config_path)" "$1" 2>/dev/null || true
 }
 
 # Where the service logs: the config's logging.path, else launchd's stderr file.
 log_path() {
   local _p=""
-  _p=$("$PY" -c 'import json,sys; print((json.load(open(sys.argv[1])).get("logging") or {}).get("path") or "")' \
-       "$REPO/shmobster-config.json" 2>/dev/null || true)
+  _p=$(config_get logging.path)
   [ -n "$_p" ] || _p=$(/usr/libexec/PlistBuddy -c "Print :StandardErrorPath" "$DST" 2>/dev/null || true)
   case "$_p" in /*) echo "$_p" ;; "") echo "" ;; *) echo "$REPO/$_p" ;; esac
 }
@@ -151,15 +171,27 @@ case "${1:-}" in
       [ -n "$_ref" ] || { echo "no release tag found on origin"; exit 1; }
     fi
     _before=$(git rev-parse HEAD)
-    if [ "$(git rev-parse "$_ref^{commit}")" = "$_before" ] || git merge-base --is-ancestor "$_ref" HEAD; then
-      echo "already at $_ref or newer ($(git describe --tags --always)); nothing to do"
-      exit 0
-    fi
+    _log=$(log_path)
     _plist_changed=0
-    git diff --quiet "$_before" "$_ref" -- deploy/ai.shmobster.plist.sample || _plist_changed=1
-    git merge -q --ff-only "$_ref" || {
-      echo "not upgrading: $_ref is not a fast-forward of this checkout. Nothing was changed."; exit 1; }
-    echo "checkout: $(git rev-parse --short "$_before") -> $(git rev-parse --short HEAD) ($_ref)"
+    if [ "$(git rev-parse "$_ref^{commit}")" = "$_before" ] || git merge-base --is-ancestor "$_ref" HEAD; then
+      # At the target already: done only if the service runs this build. A
+      # run that stopped after the fast-forward (a failed install) is finished.
+      _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
+      _running=""
+      [ -n "$_log" ] && [ -f "$_log" ] && _running=$(grep -o -- '-- shmobster [^ ]*' "$_log" | tail -1 | cut -d' ' -f3)
+      if [ "$_running" = "$_build" ]; then
+        echo "already at $_ref or newer, and the service runs it ($_build); nothing to do"
+        exit 0
+      fi
+      echo "the checkout is at $_ref already, but the service runs ${_running:-a build I cannot read}: finishing the upgrade"
+    else
+      git diff --quiet "$_before" "$_ref" -- deploy/ai.shmobster.plist.sample || _plist_changed=1
+      # Never over an ignored file the release starts tracking.
+      git merge -q --ff-only --no-overwrite-ignore "$_ref" || {
+        echo "not upgrading: $_ref is not a clean fast-forward of this checkout (git said why above). Nothing was changed."
+        exit 1; }
+      echo "checkout: $(git rev-parse --short "$_before") -> $(git rev-parse --short HEAD) ($_ref)"
+    fi
     # 3. The locked dependencies, with what this venv has.
     _installed=1
     if "$PY" -m pip --version >/dev/null 2>&1; then
@@ -178,10 +210,17 @@ case "${1:-}" in
     # 4. The yolt checkout this release pins (yolt_gate.YOLT_PIN) moves by hand:
     # it is the operator's clone, and a boot on the wrong tag refuses to serve.
     _pin=$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)
-    _cls=$("$PY" -c 'import json,sys; print((json.load(open(sys.argv[1])).get("exec") or {}).get("yolt_classifier") or "")' \
-           "$REPO/shmobster-config.json" 2>/dev/null || true)
-    case "$_cls" in /*) ;; *) _cls="" ;; esac       # unset or a ${VAR}: not checked here
-    if [ -n "$_pin" ] && [ -n "$_cls" ]; then
+    _cls=$(config_get exec.yolt_classifier)
+    case "$_cls" in
+      '${'*'}') _cls=$(svc_env "$(echo "$_cls" | sed 's/^\${\(.*\)}$/\1/')") ;;   # as the service expands it
+    esac
+    if [ -n "$_pin" ] && { [ -z "$_cls" ] || [ ! -e "$_cls" ]; }; then
+      echo "cannot find the yolt classifier the service loads (exec.yolt_classifier in $(config_path)), so" >&2
+      echo "its pin ($_pin) cannot be checked. Not restarting. The old process is still serving; the checkout is now $_ref." >&2
+      exit 1
+    fi
+    if [ -n "$_pin" ]; then
+      _cls=$(in_repo "$_cls")
       _ydir=$(git -C "$(dirname "$_cls")" rev-parse --show-toplevel 2>/dev/null || dirname "$_cls")
       _ytag=$(git -C "$_ydir" describe --tags --exact-match HEAD 2>/dev/null || true)
       if [ "$_ytag" != "$_pin" ]; then
@@ -198,7 +237,14 @@ case "${1:-}" in
       echo "the checkout is now $_ref. To go back to where it was: git reset --keep $_before" >&2
       exit 1
     fi
-    # 6. Busy again? The install took a while. Wait up to 10 minutes.
+    # 6. Busy again? The install took a while. Wait up to 10 minutes. Everything
+    # the restart needs is worked out first, so that the last check is the step
+    # just before it.
+    _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
+    _off=0
+    [ -n "$_log" ] && [ -f "$_log" ] && _off=$(wc -c < "$_log" | tr -d ' ')
+    _reload=0
+    [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST" && _reload=1
     for _i in $(seq 1 40); do
       _busy=$(busy) && break
       [ "$_force" -eq 1 ] && break
@@ -215,11 +261,7 @@ case "${1:-}" in
       echo "after the restart if they are younger than approval_reissue_max_age_sec, else they expire." >&2
     fi
     # 7. Restart, and wait for the new build's boot banner.
-    _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
-    _log=$(log_path)
-    _off=0
-    [ -n "$_log" ] && [ -f "$_log" ] && _off=$(wc -c < "$_log" | tr -d ' ')
-    if [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST"; then
+    if [ "$_reload" -eq 1 ]; then
       # kickstart reuses the loaded definition (#56): an edited plist needs a reload.
       echo "deploy/ai.shmobster.plist differs from the loaded one: reloading it (as $0 update does)"
       cp "$SRC" "$DST"

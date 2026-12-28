@@ -153,6 +153,7 @@ license:     MIT
   - [Skills (#74)](#skills-74)
   - [Per-channel memory (#140)](#per-channel-memory-140)
   - [Channel voice (#482)](#channel-voice-482)
+  - [The weekly roast](#the-weekly-roast)
   - [Learning (#129)](#learning-129)
 - [How to improve it](#how-to-improve-it)
   - [The map](#the-map)
@@ -964,6 +965,10 @@ machine's channel layout is versioned separately from the token/key config:
     Claude Code's own (`/tmp/cc-socks*`), so a shell command can neither skip
     a grant nor forge a reply. In flight conversations do not survive a
     restart: a reply that arrives after one is dropped and logged.
+
+  - `roast` -- `{"language": "Russian"}` turns on [the weekly roast](#the-weekly-roast)
+    in this conversation, in that language (English when left out). Only the
+    conversation's own entry counts, never `default_policy`.
 
   - `agents_as_users` -- `true` makes a message an app posts with a person's
     own Slack token (a Claude session through the claude.ai connector) count
@@ -2759,6 +2764,37 @@ directory, or name the same skill from each policy. A gateway conversation
 policy. An unknown name is skipped with a warning in the log, and the channel
 keeps the default voice.
 
+### The weekly roast
+
+`"roast": {"language": "Russian"}` in a conversation's own policy entry gives
+that conversation a comedy roast of one of its members every week. It works in
+Slack channels and in the gateway's Signal and Matrix groups, and it is off
+wherever the key is not set.
+
+- **The first time**, everyone in the conversation gets one.
+- **After that**, one person a week, picked at random. Agents are never picked
+  and never tagged.
+- **An hour before**, a message tags everyone and says who is next.
+- **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
+  habits, without profanity: the target did not ask for it. Nothing about
+  origin, religion, health, family, looks, money and the like.
+
+It is written from that conversation alone: what was said there in the last 7
+days, and which commands and tools the person had the agent run there. No other
+conversation is read, and no Claude session on the host. On Signal only messages
+addressed to an agent are recorded, so there it knows less. Credentials, links,
+addresses, amounts, phone numbers and @names are masked before the model sees
+the material, and the model is told to leave out client names. That is a screen,
+not a guarantee.
+
+Each roast is one model call and counts against the conversation's
+[daily cap](#a-daily-spending-cap-496). When the cap is spent, it waits, for two days at
+most. A restart never repeats one; one that fails while it is being posted is
+lost. Slack needs the `users:read` scope ([docs/slack.md](docs/slack.md#slack-scopes)),
+and Signal and Matrix need voitta-gateway 0.6.6. The schedule is in the state
+file under `roast`, with digests in place of member ids: delete a conversation's
+entry there, while shmobster is stopped, to start it over.
+
 ### Learning (#129)
 
 The agent can notice that a turn was worth writing down; a trusted user
@@ -2830,6 +2866,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `learning.py`, `proposals.py`, `trajectory.py` | flag -> card -> PR, and the per-turn record behind it |
 | `config.py`, `spine.py`, `identity.py`, `state.py` | config and `${VAR}`, the `.md` spine, who spoke (#60), what survives a restart |
 | `announce.py`, `releases.py`, `policy_notice.py`, `watchdog.py` | upgrade announcements (#77), telling the operator about a newer release (#584), settings notices (#583), and exiting when the socket wedges (#66) |
+| `roast.py` | the weekly roast: who is next, what it is written from, once each |
 | `selfcheck.py` (repo root) | the entire test surface, offline |
 
 ### Where a change goes
@@ -3000,7 +3037,7 @@ What a notice may say is an allowlist, by exact key:
 
 - **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
   `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
-  `unattended`, `show_usage` and `images` ("image settings changed" for a
+  `unattended`, `show_usage`, `roast` and `images` ("image settings changed" for a
   change inside the `images` block); trusted users added, as mentions
   in their own transport and a count elsewhere, and removed, as a count, never
   an id; and the waterfall by model name, or only "changed" when a name is a

@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, rooms, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, roast, rooms, sandbox, spine, state
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -1953,6 +1953,43 @@ def _room_rows(channel, asker):
 
 for _m in _CHECKED_MEDIA:
     rooms.set_reader(_m, _room_rows)
+
+
+def _people(channel):
+    """The people in a listed conversation, for roast.register."""
+    info = members(channel, fresh=True) if _READY else None
+    if info is None or _closed(channel):
+        return None
+    retval = [f"{_medium(channel)}:{m['id']}" for m in info["members"]
+              if m.get("id") and not m.get("self") and not m.get("agent")]
+    return retval
+
+
+def _said(channel, since):
+    """What was said in a listed conversation after `since`, for roast.register:
+    what is recorded, so on Signal only what was addressed to an agent. The read is
+    of the conversation that the members report names, as in _room_rows."""
+    info = members(channel, fresh=True) if _READY else None
+    if info is None or _closed(channel):
+        return None
+    cid = info.get("conversation_id")
+    if not isinstance(cid, str) or not cid:
+        logging.warning("gateway: cannot read %s: voitta-gateway 0.6.6 or newer is needed", channel)
+        return None
+    medium = _medium(channel)
+    agents = {m.get("id") for m in info["members"] if m.get("self") or m.get("agent")}
+    page = _call("GET", f"/v1/conversations/{urllib.parse.quote(cid, safe='')}/history?limit={_HISTORY_ROWS}")
+    retval = []
+    for m in _messages(page, True):
+        sender = m.get("sender") or {}
+        agent = sender.get("kind") == "self" or sender.get("agent") or sender.get("id") in agents
+        if (_when(m) or 0) >= since:
+            retval.append((_when(m), None if agent else f"{medium}:{sender.get('id')}", _text(m, channel, files=False)))
+    return retval
+
+
+for _m in _CHECKED_MEDIA:
+    roast.register(_m, _people, _said)
 
 
 def _unaddressed(text):

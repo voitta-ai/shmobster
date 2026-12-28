@@ -13,7 +13,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, rooms, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, roast, rooms, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1439,6 +1439,10 @@ def main():
     gateway_app.start(slack_post=_mirror_post)
     # After the gateway's version check, so a gateway user can be told too.
     releases.start(lambda who, text: _dm(app.client, who, text))
+    # The weekly roast, where a conversation's policy has one.
+    roast.register("slack", lambda channel: slack_tools.people(app.client, channel),
+                   lambda channel, since: slack_tools.said(app.client, channel, since))
+    roast.start(_notice_post)
     # Replies from Claude sessions (#542), only when some channel may send.
     _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
     if _as_users:

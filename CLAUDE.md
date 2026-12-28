@@ -108,6 +108,15 @@ does:
   be slow: `rooms` turns both into a line that says the member was left out. Skipping it
   does not break anything visibly: a `room` in such a conversation's entry does nothing,
   apart from a line at boot.
+- **The weekly roast** -- once at startup, call `roast.register(medium, members, said)`
+  for the mode's conversations, and see that the `post` given to `roast.start` reaches
+  them. `members(channel)` lists the ids of the people in one, as `trusted_users` spells
+  them, and no agent: a tagged agent starts a turn. `said(channel, since)` gives
+  `(epoch seconds, member id or None for an agent, text)` rows, oldest first. Both make
+  the mode's own closed-conversation check and return None when it fails; raise rather
+  than guess. Skipping it does not break anything visibly: a `roast` in such a
+  conversation's entry does nothing. Do not keep a schedule or a record yourself --
+  `roast` strikes each one off before it is posted, so that a restart cannot repeat it.
 - **Identity** -- resolve the agent label and self id before serving, so history
   can be labelled by real speaker (#60).
 - **Version reporting** -- the build string comes from `shmobster.build()`; do
@@ -196,8 +205,8 @@ Matrix), `gateway_app.send` withholds a post while the group is not closed, an a
 way is withdrawn for good (one re-issued after a restart only once the group is
 known to be open; until then it is tried again through the same check, #589), and
 nothing resumes a task because of it; on Slack, the turn, the resume after an approval, the cards and lines after a restart
-(#589), the upgrade announcement, the mirror from the gateway and the agent's own
-post tool each check first. The new-release
+(#589), the upgrade announcement, the mirror from the gateway, the weekly roast and the
+agent's own post tool each check first. The new-release
 message (#584) makes no check because it cannot reach a channel: `slack_app._dm`
 takes only user ids, and `gateway_app.dm` only a person's address. The fix for a
 refused conversation is in the platform: make the Slack channel private and

@@ -432,8 +432,9 @@ _owner = _cfg.get("owner", "")
 OWNER = ({_owner} if _owner else set()) if isinstance(_owner, str) else set(_owner) if isinstance(_owner, list) else None
 if OWNER is None or not all(isinstance(u, str) and u for u in OWNER):
     raise SystemExit("config: owner must be a user id, or a list of one person's ids, written as in trusted_users")
-if OWNER - TRUSTED_USERS:
-    raise SystemExit("config: every owner id must also be in trusted_users")
+# The owner is always trusted deployment-wide: listing them twice is not
+# required, and leaving them out of trusted_users does not stop startup.
+TRUSTED_USERS |= OWNER
 
 
 def trusted_in(channel):

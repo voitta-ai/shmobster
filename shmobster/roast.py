@@ -383,16 +383,18 @@ def request(channel, asker, target, via_app=False, now=None):
                 raise ValueError("the conversation is not served now")
             text = write(channel, member, rows, now - _WEEK)
         except Exception as exc:  # noqa: BLE001 -- the request is given back, and the room told
-            state.update(_REQ_KEY, release, {})
-            logging.warning("roast: requested one in %s failed: %s", channel, type(exc).__name__)
+            _, back = state.update(_REQ_KEY, release, {})
+            logging.warning("roast: requested one in %s failed: %s (given back: %s)", channel, type(exc).__name__, back)
             _POST[0](channel, "The roast you asked for could not be written"
                      + (" (today's spend cap is reached)" if isinstance(exc, spend.CapReached) else "")
-                     + "; the request was given back, so ask again later.")
+                     + ("; the request was given back, so ask again later." if back else
+                        "; the request could not be given back, so it counts as used this week."))
             return
         if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
-            # Rejected by the surface: nothing reached the room, so the week is given back (#740 review).
-            state.update(_REQ_KEY, release, {})
-            logging.warning("roast: requested one in %s was not posted; the request was given back", channel)
+            # Kept, not given back: a long post goes out in parts, and a failure
+            # may come after some reached the room (#740 review). A lost roast
+            # costs a week; a second one would pile on.
+            logging.warning("roast: requested one in %s may not have been posted; the request stays used", channel)
     threading.Thread(target=run, name="roast-request", daemon=True).start()
     logging.info("roast: requested in %s", channel)
     retval = (f"accepted: a roast of {identity.mention(member, channel)} is being written and will be posted "

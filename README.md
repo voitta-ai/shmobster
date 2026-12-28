@@ -2827,8 +2827,9 @@ wherever the key is not set.
   ("roast someone"). Each person can ask for one a week, and each person can
   be the target of one requested roast a week; a refused request says when the
   next is possible. The code writes and posts it, with no hour's notice, and
-  it counts against the conversation's daily spend cap. A request that fails
-  is given back. Agents and apps posting as a person cannot ask.
+  it counts against the conversation's daily spend cap. A roast that could not
+  be written is given back; one whose post failed is not, since part of it may
+  have gone out. Agents and apps posting as a person cannot ask.
 - **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
   habits. No profanity unless the entry says `"profanity": true`, as in
   `"roast": {"language": "Russian", "profanity": true}`; then it may swear at

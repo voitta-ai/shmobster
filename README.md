@@ -886,7 +886,17 @@ machine's channel layout is versioned separately from the token/key config:
     (`grant_claude_session`, `revoke_claude_session`). Grants are kept in the
     state file, so they survive a restart, and are keyed by session name: keep
     names stable (for example `<workspace>:<tab>`), and know that a session can
-    rename itself. The listing marks a session whose name was generated
+    rename itself. A trusted user can send one message to every session the
+    channel has a grant for (`broadcast_claude_sessions`, for "tell all
+    sessions: ..."). The reply is a delivery report naming each one: sent,
+    failed with the reason, or skipped because it is retired or not running.
+    Each message carries the asker line and the rules block, as a single one
+    does (#604). A trusted user can mark a session retired
+    (`retire_claude_session`) and clear the mark (`unretire_claude_session`).
+    The mark is host-wide, kept in the state file, and kills nothing: no
+    message or broadcast from any channel goes to that session, and a message
+    aimed at it is refused with a line saying it is retired, never dropped
+    silently. The listing shows it. The listing marks a session whose name was generated
     rather than given by a person as possibly started by another Claude
     session (#588): if it is a worker, message the session that started it,
     since a worker's task changes through its parent. The session registry

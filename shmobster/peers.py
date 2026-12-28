@@ -254,6 +254,25 @@ def _resolve(name):
     return (found[0]["socket"], None)
 
 
+_RETIRED_KEY = "retired_sessions"
+
+
+def retired():
+    """Names of the sessions a trusted user retired (#604): host-wide, since a
+    session is retired, not a grant. Nothing sends to one until it is unretired."""
+    retval = sorted(state.get(_RETIRED_KEY) or [])
+    return retval
+
+
+def _set_retired(name, on):
+    def _f(cur):
+        cur = set(cur or [])
+        (cur.add if on else cur.discard)(name)
+        return sorted(cur)
+    state.update(_RETIRED_KEY, _f, default=[])
+    logging.info("peers: session %r %s", name, "retired" if on else "unretired")
+
+
 def grants(channel):
     retval = sorted(state.get(_STATE_KEY, {}).get(channel) or [])
     return retval
@@ -287,9 +306,11 @@ def revoke(channel, name):
 def listing(channel):
     """The trusted-user view: every live session, with this channel's grant."""
     granted = set(grants(channel))
+    gone_by_hand = set(retired())
     live = sessions()
     lines = [f"- {s['name']} ({s['status']}, {s['cwd']}): "
              + ("granted" if s["name"] in granted else "not granted")
+             + ("; RETIRED: nothing is sent to it" if s["name"] in gone_by_hand else "")
              + "; " + _health_text(health(s["record"]), s["auto_named"])
              + (" -- possibly started by another Claude session (its name was generated, not given "
                 "by a person). If it is a worker, message the session that started it instead: "
@@ -297,7 +318,7 @@ def listing(channel):
                 "its parent" if s["auto_named"] else "")
              for s in live]
     gone = sorted(granted - {s["name"] for s in live})
-    lines += [f"- {n}: granted, not running" for n in gone]
+    lines += [f"- {n}: granted, not running" + ("; retired" if n in gone_by_hand else "") for n in gone]
     retval = "\n".join(lines) if lines else "no Claude sessions are running on this host"
     return retval
 
@@ -370,6 +391,10 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     if name not in grants(channel):
         return (f"REFUSED: this channel has no grant for session '{name}'. A trusted user can "
                 "grant it with grant_claude_session.")
+    if name in retired():
+        # Said in the thread, never dropped silently (#604).
+        return (f"REFUSED: session '{name}' is retired, so nothing is sent to it. Tell the thread so; a "
+                "trusted user can unretire it (unretire_claude_session) if it should get this.")
     sock, why = _resolve(name)
     if sock is None:
         return f"REFUSED: {why}"
@@ -593,6 +618,21 @@ TOOLS = [
                    "`text` is then ignored.")}),
           ["name", "text"]),
 ]
+TOOLS += [
+    _tool("broadcast_claude_sessions",
+          "Trusted users only. Send one message to every Claude Code session this channel has a "
+          "grant for (for 'tell all sessions: ...'). Returns a delivery report: each session sent, "
+          "failed with the reason, or skipped (retired, or not running). Post the report as it is. "
+          "Replies arrive later in this thread as new turns; end this turn after sending.",
+          {"text": {"type": "string", "description": "The message."}}, ["text"]),
+    _tool("retire_claude_session",
+          "Trusted users only. Mark the named Claude Code session retired: no message or broadcast "
+          "from any channel goes to it until it is unretired. Kills nothing.",
+          _NAME, ["name"]),
+    _tool("unretire_claude_session",
+          "Trusted users only. Clear the retired mark on the named Claude Code session.",
+          _NAME, ["name"]),
+]
 TOOLS.append(_tool(
     "request_plan_approval",
     "When a Claude session this channel messages has replied with a plan and asks for approval, "
@@ -601,7 +641,8 @@ TOOLS.append(_tool(
     "The decision and the person's note go to the session directly. End this turn after calling it.",
     _NAME, ["name"]))
 NAMES = {t["function"]["name"] for t in TOOLS}
-_TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_session"}
+_TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_session",
+                 "broadcast_claude_sessions", "retire_claude_session", "unretire_claude_session"}
 
 
 # Limits past which a message to a session is held for a trusted user's
@@ -618,6 +659,31 @@ _WARNED = {}
 def _limit(policy, key, default):
     v = (policy or {}).get(key, default)
     retval = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+    return retval
+
+
+def _broadcast(text, ctx):
+    """`tell all sessions: ...` (#604): the message to each granted session,
+    and a report naming every one's outcome."""
+    channel = ctx.get("channel")
+    if not text.strip():
+        return "REFUSED: no message to broadcast"
+    live = {s["name"] for s in sessions()}
+    gone_by_hand = set(retired())
+    lines = []
+    for name in grants(channel):
+        if name in gone_by_hand:
+            lines.append(f"- {name}: skipped, retired")
+        elif name not in live:
+            lines.append(f"- {name}: skipped, not running")
+        else:
+            out = _message(name, {"text": text}, ctx)
+            if out.startswith("sent"):
+                lines.append(f"- {name}: sent")
+            else:
+                lines.append(f"- {name}: " + ("held" if out.startswith("HELD") else "failed") + f": {out}")
+    retval = ("Broadcast delivery report:\n" + "\n".join(lines)) if lines else \
+        "Broadcast: this channel has no granted sessions, so nothing was sent."
     return retval
 
 
@@ -781,9 +847,11 @@ def dispatch(name, args, ctx):
     if name in _TRUSTED_ONLY:
         who = [user_id] + list(ctx.get("resumed_by") or ())
         if not all(u and config.is_trusted(u, channel) for u in who):
-            return "REFUSED: only a trusted user can list, grant or revoke Claude sessions."
+            return "REFUSED: only a trusted user can list, grant, revoke, retire or broadcast to Claude sessions."
     if name == "list_claude_sessions":
         return listing(channel)
+    if name == "broadcast_claude_sessions":
+        return _broadcast(args.get("text") or "", ctx)
     target = (args.get("name") or "").strip()
     if not target:
         return "REFUSED: name a session"
@@ -810,6 +878,18 @@ def dispatch(name, args, ctx):
     if name == "revoke_claude_session":
         revoke(channel, target)
         return f"revoked: this channel may no longer message session '{target}'"
+    if name in ("retire_claude_session", "unretire_claude_session"):
+        on = name == "retire_claude_session"
+        _set_retired(target, on)
+        return (f"retired: session '{target}' gets no message or broadcast until it is unretired"
+                if on else f"unretired: session '{target}' can be messaged again where it is granted")
+    return _message(target, args, ctx)
+
+
+def _message(target, args, ctx):
+    """One message to one session, with the asker line and the rules block."""
+    from . import build, config
+    channel, user_id = ctx.get("channel"), ctx.get("user_id")
     # The session acts with the operator's own permissions, and anyone in the
     # channel can have the agent write to it. So every message says who in the
     # channel asked and whether they are trusted there, in a first line this

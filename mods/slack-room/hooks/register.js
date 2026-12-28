@@ -44,6 +44,8 @@ let channel;
 let owner;
 let people = new Set();
 let agents = new Set();
+// Those of `people` for whom apps may ask for work.
+let appPeople = new Set();
 // What to call each of them, by ID. Read from Slack when the session connects. Decisions use only the IDs.
 let names = new Map();
 // Names that several of them have. Never a mention, not even of somebody whose name is the first part of one.
@@ -84,7 +86,8 @@ const slack = async ($, method, params, isPost = false) => {
   const response = await $.http.fetch(isPost ? API + method : `${API}${method}?${body}`,
     isPost ? { method: 'POST', headers, body } : { headers });
   if (response.status === 429) {
-    pausedUntil = (await $.clock.now()) + (Number(response.headers['retry-after']) || 30) * 1000;
+    // Slack counts each method by itself, and a mark is not worth a pause in reading.
+    if (!method.startsWith('reactions.')) pausedUntil = (await $.clock.now()) + (Number(response.headers['retry-after']) || 30) * 1000;
     throw new Error('Slack asked this mod to slow down');
   }
   if (!response.ok) throw new Error(`Slack answered HTTP ${response.status}`);
@@ -161,7 +164,7 @@ const tell = async ($, thread, text) => {
   }
 };
 
-// `onFirst` gets the first message's time, which is the thread's id if there was no thread, as soon as Slack has taken it.
+// Resolves to whether the whole answer was posted. `onFirst` gets the first message's time, which is the thread's id if there was no thread, as soon as Slack has taken it.
 const postText = async ($, thread, answer, onFirst) => {
   const parts = [];
   for (let rest = answer; rest && parts.length < MAX_CHUNKS;) {
@@ -178,15 +181,15 @@ const postText = async ($, thread, answer, onFirst) => {
     first ??= ts;
   }
   if (isCut) await post($, thread ?? first, '_The rest of this is in the session on the machine._');
+  return !isCut;
 };
 
 // Whether the whole reply reached Slack.
 const postReply = async ($, thread, answer) => {
-  let retval = true;
+  let retval = false;
   try {
-    await postText($, thread, answer);
+    retval = await postText($, thread, answer);
   } catch (error) {
-    retval = false;
     $.ui.log(`a reply did not reach Slack: ${reasonOf(error)}`);
   }
   return retval;
@@ -212,7 +215,8 @@ const modeOf = async ($) => {
 };
 
 // Who may do what. A connection is taken over only while this is what it was when the person at this machine connected.
-const rulesOf = () => JSON.stringify([channel, owner, [...people].sort(), [...agents].sort()]);
+// `appPeople` is left out while empty, so that an update to the version that brought it does not end a connection.
+const rulesOf = () => JSON.stringify([channel, owner, [...people].sort(), [...agents].sort(), ...(appPeople.size ? [[...appPeople].sort()] : [])]);
 
 const settle = (id, verdict) => {
   const ask = pending.get(id);
@@ -339,14 +343,14 @@ const enqueue = ($, item) => {
 // Who wrote a message: 'owner', 'person', 'app', 'agent', or undefined for one that counts for nothing.
 // An app can post with a person's token, as Claude's Slack connector does, so Claude itself could write as its owner.
 // Only a message typed in a Slack client has a client_msg_id and neither an app_id nor a bot_id. What an app posts in the
-// owner's name counts for nothing. In another person's name it can ask for work, as an agent can.
+// owner's name counts for nothing. In another person's name it can ask for work, as an agent can, if the owner chose that.
 const writerOf = (message) => {
   let retval;
   const isFromApp = Boolean(message.bot_id || message.app_id);
   if (message.user === link.botId) retval = undefined;
   else if (message.bot_id && agents.has(message.user)) retval = 'agent';
   else if (people.has(message.user)) {
-    if (isFromApp) retval = message.user === owner ? undefined : 'app';
+    if (isFromApp) retval = appPeople.has(message.user) ? 'app' : undefined;
     else if (message.client_msg_id) retval = message.user === owner ? 'owner' : 'person';
   }
   return retval;
@@ -432,7 +436,8 @@ const take = async ($, message, isInThread, linkId) => {
   }
   const files = message.files?.length ? `\n\n[${message.files.length} attached file(s) were not passed on]` : '';
   enqueue($, { kind, user: message.user, text: text + files, thread, ts: message.ts, linkId });
-  await mark($, message.ts, 'eyes');
+  // Not waited for, so that a slow answer does not hold up the reading.
+  void mark($, message.ts, 'eyes');
 };
 
 // Serves the tool with which Claude posts from a turn that did not come from Slack. It throws what Claude should read.
@@ -632,7 +637,8 @@ const connect = async ($) => {
     $.ui.invalidate('ui.render');
     await dropTurn($);
     retval = `Connected to Slack channel ${info.name ? `#${info.name}` : channel}. Permission mode: ${mode}.\n`
-      + `Can instruct Claude here: ${nameOf(owner)} (owner); people: ${[...people].filter((one) => one !== owner).map(nameOf).join(', ') || 'none'}; agents: ${[...agents].map(nameOf).join(', ') || 'none'}.\n`
+      + `Can instruct Claude here: ${nameOf(owner)} (owner); people: ${[...people].filter((one) => one !== owner).map(nameOf).join(', ') || 'none'}; agents: ${[...agents].map(nameOf).join(', ') || 'none'}; `
+      + `apps that post in the name of: ${[...appPeople].map(nameOf).join(', ') || 'nobody'}.\n`
       + `Can approve tool requests from Slack: only ${nameOf(owner)}. Type /slack-disconnect to stop.${nameProblem}`;
   } catch (error) {
     retval = `Not connected. ${reasonOf(error)}`;
@@ -644,6 +650,7 @@ export const register = (on, options) => {
   ({ bot_token: token, channel, owner } = options);
   people = new Set([owner, ...idsOf(options.people)].filter(Boolean));
   agents = new Set(idsOf(options.agents));
+  appPeople = new Set(idsOf(options.app_people).filter((id) => people.has(id) && id !== owner));
 
   on('engine.create', async ($, e, next) => {
     const beneath = await next(e);

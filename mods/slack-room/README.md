@@ -14,7 +14,7 @@ shmobster agent is in the same channel, the two can mention each other.
 |---|---|---|
 | The owner of the machine | yes | yes |
 | `people` | yes | no |
-| an app that posts in the name of one of `people` | yes, by mention only | no |
+| an app that posts in the name of someone in `app_people` | yes, by mention only | no |
 | `agents` | yes, by mention only | no |
 | anyone else | no, and they get no answer | no |
 
@@ -23,10 +23,10 @@ to approve. Whoever can talk to an agent in `agents` can influence the machine t
 let use the machine.
 
 - **Only typed messages count as a person's.** Another app can post in a person's name, as Claude's own Slack connector
-  does. In the owner's name, the mod ignores such messages, because Claude could otherwise approve its own requests. In
-  the name of someone in `people`, they can ask for work, so whatever posts for that person can too: list only people
-  whose apps you would let use the machine. At most 10 of them are run in an hour. The mod cannot tell when a program
-  types in a Slack window, so do not let Claude control one that is signed in as you.
+  does, and Claude could then approve its own requests. The mod ignores such messages. For someone in `people`, you can
+  change that: list them in `app_people` too. Whatever posts in their name can then ask for work, perhaps an AI agent,
+  and at most 10 such messages are run in an hour. The owner cannot be listed. The mod cannot tell when a
+  program types in a Slack window, so do not let Claude control one that is signed in as you.
 - **Approvals name the request:** `yes ab3d` or `no ab3d`, in the same thread. You can also answer on the machine, and
   the first answer counts. No answer never means yes.
 - **Bypass permissions is refused.** A switch to it ends the connection and the turn that Slack started.
@@ -38,8 +38,9 @@ let use the machine.
 - **You connect each conversation yourself**, and a line above the prompt shows it. One on a machine is connected at a
   time. It stays connected until something under [What ends the connection](#what-ends-the-connection) happens.
 - **A message shows what became of it:** :eyes: when the session has taken it, then :white_check_mark: when the whole reply
-  is in the thread. With neither, and no reply, nothing has taken it: the machine is offline, or the message was not for the session. If
-  :eyes: stays, Claude is still working on it, or it ended without a complete reply. This needs the `reactions:write` scope.
+  is in the thread. With neither, and no reply, nothing has taken it: the machine is offline, or the message was not for
+  the session. If :eyes: stays, Claude is still working on it, or it ended without a complete reply. This needs the
+  `reactions:write` scope.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
 - **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
   dropped.
@@ -98,7 +99,8 @@ To remove it, uninstall the plugin, and delete the app at <https://api.slack.com
 
 - `/slack-disconnect`, `/clear`, or going to another conversation.
 - `/slack-connect` in another session on the same machine.
-- A changed channel, owner, `people` or `agents`, or the token of another bot. Type `/slack-connect` to accept the change.
+- A changed channel, owner, `people`, `app_people` or `agents`, or the token of another bot. Type
+  `/slack-connect` to accept the change.
 - Turning the plugin off, or uninstalling it. To install it again is to start again: type `/slack-connect`.
 - A switch to Bypass permissions. Only you can make it; the mod never changes the mode.
 

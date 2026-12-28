@@ -23,7 +23,13 @@
     "people": {
       "type": "string",
       "title": "Other people who can instruct Claude here",
-      "description": "Slack user IDs, separated by commas. Apps that post in their name, such as Claude, can ask for work too. None of them can approve tool requests. Leave empty for the owner only.",
+      "description": "Slack user IDs, separated by commas. They cannot approve tool requests. Leave empty for the owner only.",
+      "default": ""
+    },
+    "app_people": {
+      "type": "string",
+      "title": "People whose apps can instruct Claude here",
+      "description": "Slack user IDs from the list of other people, separated by commas. Messages that an app such as Claude posts in their name can then ask for work too, and may be written by an AI agent. They cannot approve tool requests. Leave empty to ignore such messages.",
       "default": ""
     },
     "agents": {

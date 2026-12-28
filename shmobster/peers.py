@@ -746,6 +746,11 @@ def _broadcast(text, ctx):
 
 START_KIND = "session_start"
 _SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")
+# Names whose start was approved recently: a session takes a while to
+# register, and a second card for the same name must not launch it twice
+# (#736 review). In memory; a restart clears it, as it clears the cards.
+_STARTING = {}
+_STARTING_FOR = 600
 
 
 def _handoff_problem(path):
@@ -764,9 +769,19 @@ def _handoff_problem(path):
     return None
 
 
-def _start_plan(name, topic, handoff):
+def _digest_file(path):
+    try:
+        with open(path, "rb") as f:
+            retval = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        retval = None
+    return retval
+
+
+def _start_plan(name, topic, handoff, card=None):
     """(plan, None) for starting session `name` from `handoff`, else (None, why).
-    Run at parking and again at approval: the file and the names can change."""
+    Run at parking and again at approval, with the card's payload as `card`:
+    the file and the names can change in between."""
     from . import config
     if not config.OWNER:
         return (None, "starting a session needs the machine's owner to approve it, and this deployment "
@@ -787,12 +802,22 @@ def _start_plan(name, topic, handoff):
         return (None, f"{handoff} is not under a configured handoff root")
     if any(s["name"] == name for s in sessions()):
         return (None, f"a live session is already named '{name}'")
+    sha = _digest_file(real)
+    if sha is None:
+        return (None, f"{handoff} could not be read")
+    if card is not None and (real != card.get("handoff") or sha != card.get("handoff_sha")):
+        # What the owner approved is the file the card showed, as it was then
+        # (#736 review): a path now resolving elsewhere, or changed content,
+        # needs a new card.
+        return (None, "the handoff changed since the card was made (its content, or where its path leads); "
+                      "ask for a new card")
     cwd = os.path.dirname(real)
     if os.path.basename(cwd) == ".claude":
         cwd = os.path.dirname(cwd)
     prompt = (f"Read the handoff at {real} and continue the work it describes. Topic: {topic}. "
               "Before acting, say in one line what you take the next step to be.")
-    retval = ({"name": name, "topic": topic, "handoff": real, "cwd": cwd, "prompt": prompt}, None)
+    retval = ({"name": name, "topic": topic, "handoff": real, "handoff_sha": sha, "cwd": cwd,
+               "prompt": prompt}, None)
     return retval
 
 
@@ -808,7 +833,8 @@ def _start_card(name, args, ctx):
         f"(topic: {plan['topic']})", ctx.get("channel"),
         "a new Claude Code session on this host, acting with the owner's permissions",
         requester=ctx.get("user_id"), thread_ts=ctx.get("thread_ts"),
-        payload={"kind": START_KIND, "name": plan["name"], "topic": plan["topic"], "handoff": plan["handoff"]})
+        payload={"kind": START_KIND, "name": plan["name"], "topic": plan["topic"], "handoff": plan["handoff"],
+                 "handoff_sha": plan["handoff_sha"]})
     retval = (f"Start card [{key}] parked for session '{plan['name']}'. Only the machine's owner can approve "
               "it. End this turn now.")
     return retval
@@ -819,9 +845,17 @@ def start(payload):
     import shlex
     import subprocess
     from . import config
-    plan, why = _start_plan(payload.get("name"), payload.get("topic"), payload.get("handoff"))
+    plan, why = _start_plan(payload.get("name"), payload.get("topic"), payload.get("handoff"), card=payload)
     if plan is None:
         return f"NOT started: {why}."
+    now = time.time()
+    with _LOCK:
+        for k in [k for k, at in _STARTING.items() if now - at >= _STARTING_FOR]:
+            del _STARTING[k]
+        if plan["name"] in _STARTING:
+            return (f"NOT started: a session named '{plan['name']}' was started in the last "
+                    f"{_STARTING_FOR // 60} minutes and may not have registered yet.")
+        _STARTING[plan["name"]] = now
     vals = {k: plan[k] for k in ("name", "cwd", "prompt")}
     vals.update({k + "_q": shlex.quote(v) for k, v in list(vals.items())})
     try:
@@ -836,8 +870,13 @@ def start(payload):
                               start_new_session=True)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logging.warning("peers: could not start session %r: %s", plan["name"], exc.__class__.__name__)
+        if isinstance(exc, OSError):
+            with _LOCK:
+                _STARTING.pop(plan["name"], None)
         return f"NOT started: the launcher failed ({exc.__class__.__name__})."
     if done.returncode != 0:
+        with _LOCK:
+            _STARTING.pop(plan["name"], None)
         tail = redact.scrub((done.stderr or done.stdout or "").strip()[-300:])
         return f"NOT started: the launcher exited {done.returncode}. {tail}"
     logging.info("peers: started session %r in %s", plan["name"], plan["cwd"])

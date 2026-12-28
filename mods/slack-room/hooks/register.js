@@ -196,12 +196,16 @@ const postReply = async ($, thread, answer) => {
 };
 
 // Marks a message for the people in Slack. Nothing depends on it, and an app without the reactions:write scope cannot do it.
+// Resolves to whether it was done.
 const mark = async ($, ts, name, isRemoved = false) => {
+  let retval = true;
   try {
     await slack($, isRemoved ? 'reactions.remove' : 'reactions.add', { channel, timestamp: ts, name }, true);
   } catch (error) {
+    retval = false;
     $.ui.log(`${reasonOf(error)}`, { to: 'debug' });
   }
+  return retval;
 };
 
 const modeOf = async ($) => {
@@ -373,6 +377,8 @@ const take = async ($, message, isInThread, linkId) => {
 
   const [, word, id] = /^(yes|no)\s+([a-z0-9]{4})[.!]?$/i.exec(text) ?? [];
   if (word) {
+    // No answer to an app, which could otherwise make the mod post without a mention or a limit.
+    if (kind === 'app') return;
     const ask = pending.get(id.toLowerCase());
     if (kind !== 'owner') {
       await tell($, thread, '_Only the owner of this machine can answer that._');
@@ -779,10 +785,7 @@ export const register = (on, options) => {
       pending.clear();
       if (e.reason === 'answer' && e.answer) {
         // `ts` is missing if an older version of the mod took the message.
-        if (await postReply($, thread, e.answer) && ts) {
-          await mark($, ts, 'white_check_mark');
-          await mark($, ts, 'eyes', true);
-        }
+        if (await postReply($, thread, e.answer) && ts && await mark($, ts, 'white_check_mark')) await mark($, ts, 'eyes', true);
       } else await tell($, thread, `_The turn ended without a reply (${e.reason})._`);
     }
     return result;

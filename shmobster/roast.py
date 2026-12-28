@@ -62,7 +62,7 @@ You write a comedy roast of one person, for the private group chat of the people
 
 - Language: {language}. Write all of it in that language, as a native speaker who is funny would.
 - At most 7 paragraphs of 2 to 3 sentences each. Shorter is better. One bit per paragraph, its punchline in bold. No title and no list.
-- Speak to them directly, as "you". Do not write their name, any other name or any @mention: their name is put above your text.
+- Speak to them directly, as "you": the informal singular where the language has one ("ты"), from the first line to the last. Do not write their name, any other name or any @mention: their name is put above your text.
 - You do not know their gender. Never guess it: in a language that marks it (a Russian past tense, say), build the sentence so that nothing does.
 - Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. No profanity and no insults to the person. No disclaimer and no apology.
 - Aim only at their work and habits as the material shows them: what they asked for, how, at what hour, how many times, what they dropped halfway. Quote short bits of their own words. Exaggerate what is true; invent nothing.

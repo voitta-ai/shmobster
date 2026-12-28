@@ -193,7 +193,9 @@ case "${1:-}" in
     if [ "$_to" = master ]; then
       _ref=origin/master
     else
-      _ref=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -1)
+      # Not `git tag | head -1`: head closes the pipe, git dies of SIGPIPE, and
+      # pipefail with set -e ends the script here without a word (exit 141).
+      _ref=$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')
       [ -n "$_ref" ] || { echo "no release tag found on origin"; exit 1; }
     fi
     _before=$(git rev-parse HEAD)

@@ -16,6 +16,7 @@
     channel = @('Slack channel ID (C...)', '^C[A-Z0-9]+$')
     owner   = @('Slack user ID of the person who uses this machine (U...)', '^[UW][A-Z0-9]+$')
     people  = @('Other people who can ask for work: user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
+    app_people = @('Those of them whose apps, such as Claude, can ask for work in their name: user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
     agents  = @('Agents that can ask for work: bot user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
   }
   foreach ($key in $questions.Keys) {

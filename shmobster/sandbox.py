@@ -30,8 +30,9 @@ granted (gitcfg.py). Relative entries in `exclude`, `allow_read` and
 `allow_write` resolve against the channel cwd, the way policy._norm_path does.
 
 Seatbelt matches on the resolved vnode path, which is what makes symlinks
-unable to escape and why every path here goes through realpath first (`/tmp`
-is `/private/tmp` to the kernel). Verified on Darwin 25: a write outside the
+unable to escape and why every path here is resolved first (`/tmp` is
+`/private/tmp` to the kernel) -- except through a link that a channel's command
+could have made (_Resolver). Verified on Darwin 25: a write outside the
 allowed subpath and a write through a symlink that resolves outside it both
 fail with "Operation not permitted".
 
@@ -42,7 +43,9 @@ each enforced on every command.
 
 Not contained: the network. `git push`, `gh`, `aws`, `curl -X POST` are
 external effects, and they stay behind the approval card."""
+import logging
 import os
+import pathlib
 import shutil
 import sys
 import tempfile
@@ -139,6 +142,12 @@ def _ancestors(path, stop):
     return retval
 
 
+def _parents(path):
+    """Every directory above `path`, up to `/`."""
+    retval = [str(p) for p in pathlib.PurePath(path).parents]
+    return retval
+
+
 def _git_root(path):
     """The nearest directory at or above `path` holding a `.git`, or None."""
     cur = os.path.realpath(path)
@@ -218,16 +227,115 @@ def _devices():
     return retval
 
 
+def _file_id(path):
+    """(device, inode) of what `path` names, or None."""
+    try:
+        st = os.stat(path)
+        retval = (st.st_dev, st.st_ino)
+    except OSError:
+        retval = None
+    return retval
+
+
+class _Resolver:
+    """Resolves the roots of one policy, without following a link that one of
+    the channel's own commands could have made.
+
+    A profile is built afresh for every command, from paths that an earlier
+    command may have changed. A plain realpath would follow a link left inside
+    a writable root and grant its target, wherever that is. So a link whose
+    directory lies in a writable root is not followed: the entry resolves to
+    the link itself, whatever comes after it (a `..` there would lead somewhere
+    else than through the link). That name is in the writable root already, and
+    the kernel matches the resolved path of an access, so granting it adds
+    nothing and does not reach the link's target. A link anywhere else
+    (`/tmp`, a cache the operator keeps on another disk) is the operator's, and
+    is followed."""
+
+    def __init__(self, pol):
+        raw_cwd = policy.cwd_for(pol)
+        # Plain realpaths, so an entry inside another root may already be
+        # redirected here. That only adds a directory whose links are not
+        # followed. The root it lies in cannot be redirected (see the end of
+        # profile()), so that one is always in the list.
+        cwd = _real(raw_cwd)
+        self._writable = [cwd, cwd + ".worktrees", _real(tempfile.gettempdir())]
+        self._writable += [_real(p) for p in _SYSTEM_WRITE + _HOME_WRITE]
+        self._writable += [_real(p, cwd) for p in (pol.get("allow_write") or [])]
+        self._ids = {i for i in map(_file_id, self._writable) if i is not None}
+        self.cwd = os.getcwd()  # what a relative cwd is taken against
+        self.cwd = self.resolve(raw_cwd)
+
+    def _in_writable(self, directory):
+        # By identity as well as by name: on a case-insensitive volume the
+        # policy may spell the same directory in two ways.
+        retval = (any(_under(directory, w) for w in self._writable)
+                  or any(_file_id(d) in self._ids for d in [directory] + _parents(directory)))
+        return retval
+
+    def resolve(self, path):
+        """The path to grant for a policy path. A relative one is taken against
+        the channel cwd."""
+        p = os.path.expanduser(os.path.expandvars(path))
+        if not os.path.isabs(p):
+            p = os.path.join(self.cwd, p)
+        todo = p.split(os.sep)
+        cur = os.sep
+        followed = 0
+        while todo:
+            name = todo.pop(0)
+            if name in ("", "."):
+                continue
+            if name == "..":
+                cur = os.path.dirname(cur)
+                continue
+            here = os.path.join(cur, name)
+            try:
+                target = os.readlink(here)
+            except OSError:  # not a link, or absent
+                cur = here
+                continue
+            followed += 1
+            if followed > 40 or self._in_writable(cur):
+                _warn_link(path, here)
+                cur = here
+                break
+            if os.path.isabs(target):
+                cur = os.sep
+            todo = target.split(os.sep) + todo
+        retval = cur
+        return retval
+
+
+_warned_links = set()
+
+
+def _warn_link(entry, link):
+    # Once per process: the profile is built for every command.
+    if (entry, link) not in _warned_links:
+        _warned_links.add((entry, link))
+        logging.warning(
+            "sandbox: %r goes through the symlink %s, which a channel command could have "
+            "made, so it is not followed and its target is not granted. If the link is "
+            "yours, name its target in the policy instead", entry, link)
+
+
+def _tree_roots(pol, resolver):
+    """The channel's own writable roots: its tree, the worktrees sibling and
+    `allow_write`."""
+    retval = [resolver.cwd, resolver.cwd + ".worktrees"]
+    retval += [resolver.resolve(p) for p in (pol.get("allow_write") or [])]
+    return retval
+
+
 def roots(pol):
     """(write_paths, read_paths, deny_roots) for a channel policy, all
-    realpaths. read_paths excludes what is already in write_paths."""
-    cwd = _real(policy.cwd_for(pol))
-    writes = [cwd, cwd + ".worktrees", _real(tempfile.gettempdir())]
-    writes += [_real(p) for p in _SYSTEM_WRITE]
-    writes += [_real(p) for p in _HOME_WRITE]
-    writes += [_real(p, cwd) for p in (pol.get("allow_write") or [])]
-    reads = [_real(p) for p in _HOME_READ]
-    reads += [_real(p, cwd) for p in (pol.get("allow_read") or [])]
+    resolved (see _Resolver). read_paths excludes what is already in
+    write_paths."""
+    resolver = _Resolver(pol)
+    writes = _tree_roots(pol, resolver)
+    writes += [resolver.resolve(p) for p in (tempfile.gettempdir(),) + _SYSTEM_WRITE + _HOME_WRITE]
+    reads = [resolver.resolve(p) for p in _HOME_READ + tuple(pol.get("allow_read") or ())]
     writes = list(dict.fromkeys(writes))
     reads = [p for p in dict.fromkeys(reads) if p not in writes]
     deny = [_real(p) for p in _DENY_READ]
@@ -238,7 +346,7 @@ def roots(pol):
 def profile(pol):
     """The seatbelt profile for one channel policy. Later rules win."""
     writes, reads, deny = roots(pol)
-    cwd = _real(policy.cwd_for(pol))
+    cwd = _Resolver(pol).cwd
     excludes = [_real(p, cwd) for p in (pol.get("exclude") or [])]
     # Credentials per user (#338) are only per user if nothing on the host
     # answers for the operator instead. Without GH_TOKEN, gh -- and git, whose
@@ -421,21 +529,32 @@ def profile(pol):
         + ")"
     )
     # A writable root is granted as `(subpath ROOT)`, which matches ROOT itself,
-    # so a command could rename or delete the root directory and recreate its
-    # path as a symlink: the NEXT command's profile realpath's that path and
-    # bakes the symlink's target in as the allowed subpath, reaching outside the
-    # channel tree, past the deny on /Users and /Volumes. After every write
-    # allow, so it wins: deny unlink of each writable root literal. The root's
-    # own directory entry cannot be removed or renamed, so it cannot be swapped,
-    # while every write to its contents stays allowed (the subpath allow), and
-    # `mkdir <cwd>.worktrees` (a create, not an unlink) and `git worktree
-    # add`/`remove` (they touch children) are unaffected. A read-only root needs
-    # no rule: it is not writable, so it cannot be unlinked to begin with.
+    # so a command could move the root aside, or find it absent, and make its
+    # path a symlink, which the NEXT command's profile would resolve. Two rules,
+    # after every write allow, so they win. The name of a root cannot be removed
+    # or renamed, and cannot be created as a symlink.
+    #
+    # A root that lies in another root needs neither: _Resolver follows no link
+    # in there, so it never grants more than the root around it, and a rule on
+    # its name would only get in the way (`npm ci` removes `node_modules`, with
+    # an `allow_write` entry inside it). The cwd and its worktrees sibling have
+    # the rules all the same, with the directories between them and the root
+    # around them: code outside this module resolves those two by itself.
+    #
+    # Everything else stays allowed: writes inside a root, `mkdir` of a root
+    # that is absent, `git worktree add`/`remove` (they touch children).
+    # Measured on Darwin 25: with a root absent, `ln -s`, and `mv`, `cp -R`,
+    # `cp -c` and a hard link of an existing symlink onto its name, fail with
+    # "Operation not permitted"; `mkdir`, a new file and a renamed directory
+    # do not.
+    _fixed = [p for p in writes if not any(p != w and _under(p, w) for w in writes)]
+    _fixed += [cwd, cwd + ".worktrees"]
+    _fixed += [a for a in _parents(cwd) if any(_under(a, w) for w in writes)]
+    _fixed = dict.fromkeys(_fixed)
+    _names = " ".join(f"(literal {_quote(p)})" for p in _fixed)
+    lines.append(f"(deny file-write-unlink {_names})")
     lines.append(
-        "(deny file-write-unlink "
-        + " ".join(f"(literal {_quote(p)})" for p in writes)
-        + ")"
-    )
+        f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {_names})))")
     if per_user:
         lines.append('(deny mach-lookup (global-name "com.apple.SecurityServer") '
                      '(global-name "com.apple.securityd.xpc"))')
@@ -473,8 +592,7 @@ def wrap(command, pol, network=True, writes=True):
     prof = profile(pol) + ("" if network else "(deny network*)\n")
     if not writes:
         # Last, so it also wins over the live checkout's `.git` carve-back.
-        cwd = _real(policy.cwd_for(pol))
-        own = [cwd, cwd + ".worktrees"] + [_real(p, cwd) for p in (pol.get("allow_write") or [])]
+        own = _tree_roots(pol, _Resolver(pol))
         prof += "(deny file-write* " + " ".join(f"(subpath {_quote(p)})" for p in dict.fromkeys(own)) + ")\n"
     retval = [exe, "-p", prof, "/bin/sh", "-c", command]
     return retval

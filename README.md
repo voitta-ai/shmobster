@@ -1910,14 +1910,24 @@ could. Verified on Darwin 25: write outside the tree, write through an escaping
 symlink, read of `$HOME`, `/Users/Shared` and `/Volumes` -- all `Operation not
 permitted`; `git`, `gh`, `node` run normally.
 
-A command also cannot rename or delete a write root *itself* -- the `cwd`, its
-worktrees sibling, the temp dir, the caches, an `allow_write` path -- only the
-files and directories inside it. Otherwise a command could move a root aside and
-recreate its path as a symlink, and the next command's profile, which resolves
-each root afresh, would grant the symlink's target. Verified on Darwin 25: `mv`,
-`rmdir`, `rm` and a `renameatx_np` swap of a root all fail `Operation not
-permitted`, while writing, creating and deleting inside it, and `git worktree
-add`/`remove`, are unaffected.
+A command also cannot replace a write root *itself* -- the `cwd`, its worktrees
+sibling, the temp dir, the caches, an `allow_write` path -- only the files and
+directories inside it. Otherwise a command could put a symlink at a root's path,
+and the next command's profile, which resolves each root afresh, would grant the
+symlink's target. Two things prevent it:
+
+- The name of a write root cannot be renamed, deleted or created as a symlink,
+  whether or not the root exists yet. `mkdir` of an absent root works, as do
+  writing, creating and deleting inside a root, and `git worktree add`/`remove`.
+  An `allow_write` path inside another write root can be renamed and deleted
+  like anything else there: the next rule covers it. The `cwd`, its worktrees
+  sibling and the directories above them stay fixed even there.
+- A symlink that lies *inside* a writable root is never followed when a `cwd`,
+  `allow_read` or `allow_write` path is resolved, because a command could have
+  made it. The link's target is then not granted, and the log says so once. If
+  such a link is yours, name its target in the policy instead. A symlink
+  anywhere else, such as a `~/.cache` that you keep on another disk, is
+  followed as before.
 
 Allowances are **per channel**, in the policy (`allow_read` / `allow_write`),
 never global. The rule behind the built-in list: **a secret never enters a

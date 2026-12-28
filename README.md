@@ -1258,7 +1258,7 @@ operator other than the maintainer:
 1. It refuses before touching anything while an approval card is open or a
    turn is running, and names each one. That answer is the running process's
    own record in the state file, not how quiet the log is. A process older
-   than v0.107.0 keeps no record of its turns, so the first upgrade from one
+   than v0.108.0 keeps no record of its turns, so the first upgrade from one
    sees only its cards.
 2. It fast-forwards the checkout to the latest release tag (`--master` for
    master), and stops on local changes.

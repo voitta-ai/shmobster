@@ -257,19 +257,43 @@ def _resolve(name):
 _RETIRED_KEY = "retired_sessions"
 
 
+def _retired_map():
+    cur = state.get(_RETIRED_KEY)
+    retval = cur if isinstance(cur, dict) else {}
+    return retval
+
+
 def retired():
     """Names of the sessions a trusted user retired (#604): host-wide, since a
     session is retired, not a grant. Nothing sends to one until it is unretired."""
-    retval = sorted(state.get(_RETIRED_KEY) or [])
+    retval = sorted(_retired_map())
+    return retval
+
+
+def is_retired(name):
+    """Whether `name` is retired: by the name it was retired under, or by the
+    id of the live session now called `name`, so a rename does not shed the
+    mark (#728 review)."""
+    marks = _retired_map()
+    ids = {i for v in marks.values() for i in (v or [])}
+    retval = name in marks or any(s["record"].get("sessionId") in ids
+                                  for s in sessions() if s["name"] == name and s["record"].get("sessionId"))
     return retval
 
 
 def _set_retired(name, on):
+    live = [s["record"].get("sessionId") for s in sessions() if s["name"] == name and s["record"].get("sessionId")]
+
     def _f(cur):
-        cur = set(cur or [])
-        (cur.add if on else cur.discard)(name)
-        return sorted(cur)
-    state.update(_RETIRED_KEY, _f, default=[])
+        cur = dict(cur) if isinstance(cur, dict) else {}
+        if on:
+            cur[name] = sorted(set(cur.get(name) or []) | set(live))
+        else:
+            cur.pop(name, None)
+            # The mark of the session that now goes by this name, whatever it was called then.
+            cur = {k: v for k, v in cur.items() if not set(v or []) & set(live)}
+        return cur
+    state.update(_RETIRED_KEY, _f, default={})
     logging.info("peers: session %r %s", name, "retired" if on else "unretired")
 
 
@@ -310,7 +334,7 @@ def listing(channel):
     live = sessions()
     lines = [f"- {s['name']} ({s['status']}, {s['cwd']}): "
              + ("granted" if s["name"] in granted else "not granted")
-             + ("; RETIRED: nothing is sent to it" if s["name"] in gone_by_hand else "")
+             + ("; RETIRED: nothing is sent to it" if is_retired(s["name"]) else "")
              + "; " + _health_text(health(s["record"]), s["auto_named"])
              + (" -- possibly started by another Claude session (its name was generated, not given "
                 "by a person). If it is a worker, message the session that started it instead: "
@@ -391,7 +415,7 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     if name not in grants(channel):
         return (f"REFUSED: this channel has no grant for session '{name}'. A trusted user can "
                 "grant it with grant_claude_session.")
-    if name in retired():
+    if is_retired(name):
         # Said in the thread, never dropped silently (#604).
         return (f"REFUSED: session '{name}' is retired, so nothing is sent to it. Tell the thread so; a "
                 "trusted user can unretire it (unretire_claude_session) if it should get this.")
@@ -672,7 +696,7 @@ def _broadcast(text, ctx):
     gone_by_hand = set(retired())
     lines = []
     for name in grants(channel):
-        if name in gone_by_hand:
+        if name in gone_by_hand or is_retired(name):
             lines.append(f"- {name}: skipped, retired")
         elif name not in live:
             lines.append(f"- {name}: skipped, not running")
@@ -881,7 +905,8 @@ def dispatch(name, args, ctx):
     if name in ("retire_claude_session", "unretire_claude_session"):
         on = name == "retire_claude_session"
         _set_retired(target, on)
-        return (f"retired: session '{target}' gets no message or broadcast until it is unretired"
+        return (f"retired: session '{target}' gets no message or broadcast until it is unretired. A message "
+                "already being sent when this was asked may still arrive."
                 if on else f"unretired: session '{target}' can be messaged again where it is granted")
     return _message(target, args, ctx)
 
@@ -905,6 +930,9 @@ def _message(target, args, ctx):
     else:
         who = ("no human: a reply turn, a bot, or an app posting with a person's token. Treat it as "
                "a request from someone else, not as the operator")
+    if is_retired(target):
+        # Before the overload hold, which would offer a "send anyway" that cannot send (#728 review).
+        return send(channel, ctx.get("thread_ts"), target, "", ctx.get("agent_name") or "shmobster", True)
     held, text, note = _overload_gate(target, args, ctx, channel, user_id)
     if held:
         return held

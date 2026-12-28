@@ -1,6 +1,6 @@
 {
   "name": "slack-room",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Connects one Claude Code session to a private Slack channel, so allowed people and agents can message it and its owner can approve its tool requests there.",
   "license": "MIT",
   "userConfig": {
@@ -23,7 +23,7 @@
     "people": {
       "type": "string",
       "title": "Other people who can instruct Claude here",
-      "description": "Slack user IDs, separated by commas. They cannot approve tool requests. Leave empty for the owner only.",
+      "description": "Slack user IDs, separated by commas. Apps that post in their name, such as Claude, can ask for work too. None of them can approve tool requests. Leave empty for the owner only.",
       "default": ""
     },
     "agents": {

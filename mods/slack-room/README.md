@@ -14,6 +14,7 @@ shmobster agent is in the same channel, the two can mention each other.
 |---|---|---|
 | The owner of the machine | yes | yes |
 | `people` | yes | no |
+| an app that posts in the name of one of `people` | yes, by mention only | no |
 | `agents` | yes, by mention only | no |
 | anyone else | no, and they get no answer | no |
 
@@ -22,7 +23,9 @@ to approve. Whoever can talk to an agent in `agents` can influence the machine t
 let use the machine.
 
 - **Only typed messages count as a person's.** Another app can post in a person's name, as Claude's own Slack connector
-  does, and Claude could then approve its own requests. The mod ignores such messages. It cannot tell when a program
+  does. In the owner's name, the mod ignores such messages, because Claude could otherwise approve its own requests. In
+  the name of someone in `people`, they can ask for work, so whatever posts for that person can too: list only people
+  whose apps you would let use the machine. At most 10 of them are run in an hour. The mod cannot tell when a program
   types in a Slack window, so do not let Claude control one that is signed in as you.
 - **Approvals name the request:** `yes ab3d` or `no ab3d`, in the same thread. You can also answer on the machine, and
   the first answer counts. No answer never means yes.
@@ -34,6 +37,9 @@ let use the machine.
   Manual mode Claude Code asks you first; in Auto mode it does not have to.
 - **You connect each conversation yourself**, and a line above the prompt shows it. One on a machine is connected at a
   time. It stays connected until something under [What ends the connection](#what-ends-the-connection) happens.
+- **A message shows what became of it:** :eyes: when the session has taken it, then :white_check_mark: when the whole reply
+  is in the thread. With neither, and no reply, nothing has taken it: the machine is offline, or the message was not for the session. If
+  :eyes: stays, Claude is still working on it, or it ended without a complete reply. This needs the `reactions:write` scope.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
 - **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
   dropped.
@@ -70,6 +76,9 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
    revoke it in the Slack app's settings.
 5. **Type `/slack-connect`.** It says who can do what, by their Slack names. An app without the `users:read` scope still
    works, but shows IDs. `/slack-disconnect` stops it.
+
+   For an app made before version 0.4.0, add the `reactions:write` scope under *OAuth & Permissions* and install the app to
+   the workspace again. Without it everything else works, but messages are not marked.
 
 6. **Turn on automatic updates, if you want them.** They are off by default. With them on, new code from this repository
    is installed on the machine without anyone there reviewing it.

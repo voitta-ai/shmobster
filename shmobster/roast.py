@@ -28,11 +28,12 @@ import time
 
 from . import config, cost, identity, llm, redact, spend, state, trajectory
 
-_KEY = "roast"            # state: {channel: {"next", "due", "who": [digests of ids]}}
+_KEY = "roast"            # state: {channel: {"next", "due", "until", "who": [digests of ids]}}
 _DAY = 24 * 3600
 _WEEK = 7 * _DAY
 _LEAD = 3600              # from the message that tags everyone to the roast
 _EXPIRED = 2 * _DAY       # a roast this late (the host was off, the cap was spent) is dropped
+_AGAIN = 4 * 3600         # after a failed model call, which may have been billed (spend.py)
 _LOOK = 300               # wall time in short sleeps, for the reason releases._LOOK gives
 _THEIRS = 12000           # characters of the person's own messages
 _AROUND = 5000            # and of what the others said
@@ -54,7 +55,7 @@ _PRIVATE = [(re.compile(pattern, re.I), mark) for pattern, mark in (
      r"(?=\S*[\d!@#$%^&*])\S+", r"\1[secret]"),
     (r"[$\u20ac\u00a3\u20bd]\s?\d[\d,.]*\s?(?:[kmb]\b)?", "[amount]"),
     (r"\+?(?:\d[ ().-]{0,2}){8,}\d", "[number]"),
-    (r"<[@#!][^>]*>|(?<!\w)@[\w.-]+", "[someone]"),
+    (r"<[@#!][^>]*>|(?<!\w)@[\w.-]+", "[someone else]"),
 )]
 
 _BRIEF = """\
@@ -62,8 +63,8 @@ You write a comedy roast of one person, for the private group chat of the people
 
 - Language: {language}. Write all of it in that language, as a native speaker who is funny would.
 - At most 7 paragraphs of 2 to 3 sentences each. Shorter is better. One bit per paragraph, its punchline in bold. No title and no list.
-- Speak to them directly, as "you": the informal singular where the language has one ("ты"), from the first line to the last. Do not write their name, any other name or any @mention: their name is put above your text.
-- You do not know their gender. Never guess it: in a language that marks it (a Russian past tense, say), build the sentence so that nothing does.
+- Speak to them directly, as "you", in one form of address from the first line to the last. Do not write their name, any other name or any @mention: their name is put above your text.
+- You do not know their gender. Never guess it: in a language that marks it (a Russian past tense or adjective after "ты", say), build every sentence so that nothing does, or address them formally throughout.
 - Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. No profanity and no insults to the person. No disclaimer and no apology.
 - Aim only at their work and habits as the material shows them: what they asked for, how, at what hour, how many times, what they dropped halfway. Quote short bits of their own words. Exaggerate what is true; invent nothing.
 - Nothing about ethnicity, nationality, accent, religion, politics, gender, sexuality, health, family, age, looks, money or legal matters, even if the material mentions it.
@@ -113,13 +114,20 @@ def _digest(member):
     return retval
 
 
-def _save(channel, rec):
+def _swap(channel, old, new):
+    """Replace this conversation's record, and say whether this call did it. Only
+    when it is still `old`: two processes that overlap in a restart must not both
+    tag everyone, or both post the same roast."""
+    done = []
     def put(kept):
-        retval = dict(kept or {})
-        retval[channel] = rec
-        return retval
+        kept = dict(kept or {})
+        if kept.get(channel) == old:
+            kept[channel] = new
+            done.append(True)
+        return kept
     _, ok = state.update(_KEY, put, {})
-    return ok
+    retval = ok and bool(done)
+    return retval
 
 
 def _mask(text):
@@ -166,11 +174,16 @@ def _operations(channel, member, since):
 
 def material(channel, member, rows, since):
     """What the model is given about `member`, masked."""
+    target = re.compile(re.escape(identity.mention(member, channel)).replace(">", r"(?:\|[^>]*)?>"))
+
     def line(when, text):
+        text = target.sub("[the person you roast]", text)
         return f"{datetime.datetime.fromtimestamp(when):%a %H:%M} {_mask(text)}"
     theirs = [line(when, text) for when, who, text in rows if who == member and text]
+    # Without this agent's own upgrade announcements: in a quiet week they are all there is.
     others = [line(when, f"{'an agent' if who is None else 'someone'}: {text}")
-              for when, who, text in rows if who != member and text]
+              for when, who, text in rows
+              if who != member and text and not (who is None and "**shmobster v" in text)]
     parts = [f"The last 7 days. They wrote {len(theirs)} messages here; the others wrote {len(others)}."]
     if _medium(channel) == "signal":
         parts.append("Only messages addressed to an agent are recorded here, so they may have said more.")
@@ -203,10 +216,11 @@ def write(channel, member, rows, since):
     return retval
 
 
-def _announce(channel, members, chosen, everyone, post, now):
+def _announce(channel, old, members, chosen, everyone, post, now):
     """Set the date first, then tag everyone."""
-    rec = {"next": now + _WEEK, "due": now + _LEAD, "who": [_digest(m) for m in chosen]}
-    if not _save(channel, rec):
+    rec = {"next": now + _WEEK, "due": now + _LEAD, "until": now + _LEAD + _EXPIRED,
+           "who": [_digest(m) for m in chosen]}
+    if not _swap(channel, old, rec):
         return
     one, all_ = _NOTICES.get(language(channel).lower(), (_NOTICE_ONE, _NOTICE_ALL))
     names = {m: identity.mention(m, channel) for m in members}
@@ -224,26 +238,30 @@ def _deliver(channel, members, rec, post, now):
     rows = said(channel, since)
     if rows is None:
         return
-    left = list(rec["who"])
-    for member in [m for m in members if _digest(m) in left]:
-        text = write(channel, member, rows, since)
-        left.remove(_digest(member))
-        if not _save(channel, {**rec, "who": left}):
+    for member in [m for m in members if _digest(m) in rec["who"]]:
+        try:
+            text = write(channel, member, rows, since)
+        except Exception:
+            _swap(channel, rec, {**rec, "due": now + _AGAIN})
+            raise
+        left = {**rec, "who": [d for d in rec["who"] if d != _digest(member)]}
+        if not _swap(channel, rec, left):
             return
+        rec = left
         if not post(channel, f"{identity.mention(member, channel)}\n\n{text}"):
             logging.warning("roast: one in %s did not go out, and is not tried again", channel)
-    if left:                  # they left the conversation meanwhile
-        _save(channel, {**rec, "who": []})
+    if rec["who"]:            # they left the conversation meanwhile
+        _swap(channel, rec, {**rec, "who": []})
 
 
 def check(channel, post, now=None):
     """One look at one conversation: tag everyone, deliver what is due, or nothing."""
     now = now or time.time()
     rec = (state.get(_KEY) or {}).get(channel)
-    if rec and rec["who"] and now > rec["due"] + _EXPIRED:
+    if rec and rec["who"] and now > rec["until"]:
         logging.warning("roast: dropped %d in %s, over two days late", len(rec["who"]), channel)
-        rec = {**rec, "who": []}
-        if not _save(channel, rec):
+        old, rec = rec, {**rec, "who": []}
+        if not _swap(channel, old, rec):
             return
     if rec and now < (rec["due"] if rec["who"] else rec["next"]):
         return
@@ -252,11 +270,11 @@ def check(channel, post, now=None):
     if not people:
         logging.info("roast: nobody to roast in %s now, or it is not served", channel)
     elif rec is None:
-        _announce(channel, people, people, True, post, now)
+        _announce(channel, None, people, people, True, post, now)
     elif rec["who"]:
         _deliver(channel, people, rec, post, now)
     else:
-        _announce(channel, people, [random.choice(people)], False, post, now)
+        _announce(channel, rec, people, [random.choice(people)], False, post, now)
 
 
 def _loop(post):

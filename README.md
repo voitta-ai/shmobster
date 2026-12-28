@@ -1268,8 +1268,9 @@ operator other than the maintainer:
    A failure at either step stops the upgrade with the old process still
    serving, and prints how to go back.
 5. It checks for open cards and running turns again, waiting up to 10 minutes,
-   then restarts: `kickstart`, or a full reload when `deploy/ai.shmobster.plist`
-   differs from the loaded copy.
+   then restarts with `kickstart`. When `deploy/ai.shmobster.plist` differs
+   from the loaded copy, it stops instead, with the new code installed: the
+   reload is `update`, run by hand once the service is idle.
 6. It waits for the boot banner with the new build string, and says when the
    release changed the sample plist.
 

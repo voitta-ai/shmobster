@@ -72,12 +72,17 @@ need_src() {
 
 PY="$REPO/.venv/bin/python"
 
-# A variable as the service sees it: its plist's EnvironmentVariables, else
-# what launchd holds (launchctl setenv). Empty when neither has it.
+# A variable as the running service has it: from the loaded job's own
+# environment (launchctl print), which a later setenv or plist edit does not
+# change. When the service is not loaded: its plist, else launchd's setenv.
 svc_env() {
   local _v=""
-  [ -f "$DST" ] && _v=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$DST" 2>/dev/null || true)
-  [ -n "$_v" ] || _v=$(launchctl getenv "$1" 2>/dev/null || true)
+  if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+    _v=$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | sed -n "s/^[[:space:]]*$1 => //p" | head -1 || true)
+  else
+    [ -f "$DST" ] && _v=$(/usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:$1" "$DST" 2>/dev/null || true)
+    [ -n "$_v" ] || _v=$(launchctl getenv "$1" 2>/dev/null || true)
+  fi
   echo "$_v"
 }
 
@@ -178,7 +183,7 @@ case "${1:-}" in
       # run that stopped after the fast-forward (a failed install) is finished.
       _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
       _running=""
-      [ -n "$_log" ] && [ -f "$_log" ] && _running=$(grep -o -- '-- shmobster [^ ]*' "$_log" | tail -1 | cut -d' ' -f3)
+      [ -n "$_log" ] && [ -f "$_log" ] && _running=$(grep -o -- '-- shmobster [^ ]*' "$_log" 2>/dev/null | tail -1 | cut -d' ' -f3 || true)
       if [ "$_running" = "$_build" ]; then
         echo "already at $_ref or newer, and the service runs it ($_build); nothing to do"
         exit 0
@@ -243,8 +248,13 @@ case "${1:-}" in
     _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
     _off=0
     [ -n "$_log" ] && [ -f "$_log" ] && _off=$(wc -c < "$_log" | tr -d ' ')
-    _reload=0
-    [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST" && _reload=1
+    # An edited plist needs a reload, which kickstart does not do (#56), and its
+    # environment is not the one checked above: that is `update`, by hand.
+    if [ -f "$SRC" ] && ! cmp -s "$SRC" "$DST"; then
+      echo "deploy/ai.shmobster.plist differs from the loaded one. Not restarting: the new code is installed," >&2
+      echo "and the old process is still serving. Check the plist, then run $0 update once the service is idle." >&2
+      exit 1
+    fi
     for _i in $(seq 1 40); do
       _busy=$(busy) && break
       [ "$_force" -eq 1 ] && break
@@ -261,16 +271,7 @@ case "${1:-}" in
       echo "after the restart if they are younger than approval_reissue_max_age_sec, else they expire." >&2
     fi
     # 7. Restart, and wait for the new build's boot banner.
-    if [ "$_reload" -eq 1 ]; then
-      # kickstart reuses the loaded definition (#56): an edited plist needs a reload.
-      echo "deploy/ai.shmobster.plist differs from the loaded one: reloading it (as $0 update does)"
-      cp "$SRC" "$DST"
-      launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-      wait_gone
-      bootstrap_retry
-    else
-      launchctl kickstart -k "$DOMAIN/$LABEL"
-    fi
+    launchctl kickstart -k "$DOMAIN/$LABEL"
     if [ -z "$_log" ]; then
       echo "restarted; no log path found, so check the boot banner yourself for shmobster $_build"
     else

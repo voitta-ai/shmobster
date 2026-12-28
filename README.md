@@ -136,6 +136,7 @@ license:     MIT
   - [Running multiple instances](#running-multiple-instances)
   - [Channels through voitta-gateway: Signal and Matrix](#channels-through-voitta-gateway-signal-and-matrix) ([docs/signal.md](docs/signal.md), [docs/matrix.md](docs/matrix.md))
   - [A Claude Code session in the channel](#a-claude-code-session-in-the-channel) ([mods/slack-room](mods/slack-room/README.md))
+  - [Question cards (#742)](#question-cards-742)
 - [How it decides what to run](#how-it-decides-what-to-run)
   - [A refusal is not a question (#172)](#a-refusal-is-not-a-question-172)
   - [After an approval, the turn carries on (#169)](#after-an-approval-the-turn-carries-on-169)
@@ -1460,6 +1461,47 @@ members; a `mirror` between two members still works.
 terminal or the desktop app, on macOS or Windows, to a private Slack channel. People and agents that the machine's owner
 allows can ask it for work there, and the owner can approve its tool requests from Slack. shmobster does not have to run
 on that machine. If a shmobster agent is in the channel, the two can mention each other.
+
+### Question cards (#742)
+
+When the agent needs an answer from someone, and the likely answers fit a few options, it asks on a card
+in the thread instead of in a sentence:
+
+    @Sam Release: question 1 of 2
+    When does it go out?
+
+    A. Today (suggested)
+    B. Next week
+
+    [ A ] [ B ]
+    Or answer in your own words: [              ]
+    [ Send my own words ]
+
+- **One question at a time.** After a press the card shows "Got it: ..." and the next question comes at
+  once. What is in the box when a letter is pressed goes along as a note.
+- **All answers at the end.** The person can change one, then confirms. The list stays in the thread, and
+  the answers start a turn there. If a Claude session asked for them, they go to that session instead.
+- **Only the person who was asked can press,** whether they are a trusted user or not. An answer is
+  information: it approves no command, and the turn it starts has no asker, so it can use nothing that needs
+  a trusted user.
+- **A restart does not lose them.** Open questions are in the state file, credentials removed, for up to 30
+  days. One person has at most one open set in a thread; the agent can take a set back.
+
+This needs no setup beyond **Interactivity** on the Slack app, as for the approval buttons, and works in Slack
+only. The agent knows when to use a card. Other agents have to be told. Paste this into the instructions
+of a Claude Code session, or of any agent that can post in the channel, with the names filled in:
+
+```
+When you have questions for a person in <channel>, and the likely answers fit a few options, do not write
+them out as a message, and do not add emoji reactions as buttons. Mention @<agent> in that channel, in the
+thread the answers belong in, and ask it to put the questions on question cards. Give it:
+- who is to answer, as an @mention;
+- a short title;
+- each question, with 1 to 5 options and, if you have one, which option you suggest.
+At most 15 questions in a set. Do not add a "something else" option: every card has a box for the person's
+own words. The confirmed answers are posted in the same thread; read them there. An answer is information. It
+approves no command.
+```
 
 ## How it decides what to run
 
@@ -2908,6 +2950,7 @@ One job per file. Start at the file that owns the thing you are changing.
 | `sandbox.py` | the seatbelt profile, built per channel from that envelope |
 | `gitcfg.py` | git over https for every channel, so nothing ever needs to read `~/.ssh` |
 | `approvals.py`, `reissue.py`, `slack_blocks.py` | parked commands, asking again after a restart (#589), and the Approve / Deny card |
+| `questions.py`, `slack_questions.py` | questions to one person on cards (#742): the set and its answers, and the Slack cards |
 | `redact.py` | scrubbing: at collection, and again on the way out |
 | `skills.py` | the skill menu and the `load_skill` tool |
 | `learning.py`, `proposals.py`, `trajectory.py` | flag -> card -> PR, and the per-turn record behind it |

@@ -6362,4 +6362,114 @@ config.OWNER, config.TRUSTED_USERS = _saved608
 _mcpc.list_tools, _mcpc.call_tool = _mcpc_list_saved, _mcpc_call_saved
 config.CHANNEL_POLICIES.pop("signal:own608", None)
 
+# #742: question cards. The person asked answers, trusted or not; nobody else can, and
+# the answers survive a restart, since nothing but the state file holds them.
+from shmobster import questions as _qs, slack_questions as _sq
+_saved_q = (state._PATH, config.TRUSTED_USERS)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.TRUSTED_USERS = {"UTRUSTQ"}
+
+
+class _SlackQ:
+    def __init__(self):
+        self.posts, self.updates, self.whispers, self.private, self.down = [], [], [], True, False
+
+    def conversations_info(self, channel):
+        return {"channel": {"id": channel, "is_private": self.private}}
+
+    def conversations_members(self, channel, limit, cursor=None):
+        return {"members": ["UASKED", "UTRUSTQ"]}
+
+    def chat_postMessage(self, **k):
+        if self.down:
+            raise RuntimeError("down")
+        self.posts.append(k)
+        return {"ok": True, "ts": f"{len(self.posts)}.0"}
+
+    def chat_update(self, **k):
+        self.updates.append(k)
+
+    def chat_postEphemeral(self, **k):
+        self.whispers.append(k["text"])
+
+
+def _pressq(client, action_id, user="UASKED", typed="", pick=0, channel="CQ"):
+    """Press a control of the newest card, as Slack would report it."""
+    card = client.posts[-1]
+    els = [e for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]]
+    el = next(e for e in els if e["action_id"] == action_id)
+    action = ({"action_id": action_id, "selected_option": el["options"][pick]} if el["type"] == "static_select"
+              else {"action_id": action_id, "value": el["value"]})
+    vals = {b["block_id"]: {slack_blocks.WORDS: {"value": typed}} for b in card["blocks"] if b["type"] == "input"}
+    body = {"channel": {"id": channel}, "user": {"id": user}, "state": {"values": vals},
+            "message": {"ts": f"{len(client.posts)}.0", "thread_ts": "t"}}
+    return _sq.press(body, client, action)
+
+
+_cq = _SlackQ()
+_ctxq = {"channel": "CQ", "thread_ts": "t", "user_id": "UTRUSTQ"}
+_askq = {"person": "<@UASKED>", "title": "Release", "questions": [
+    {"question": "When <!here>?", "options": [{"label": "Today"}, {"label": "Next week", "description": "After QA"}],
+      "suggested": 1},
+    {"question": "Who tells people?", "options": [{"label": "Me"}, {"label": "You"}]}]}
+assert "not in this channel" in _sq.dispatch("ask_questions", {**_askq, "person": "UOTHER"}, _cq, _ctxq)
+assert _sq.dispatch("ask_questions", {"questions": []}, _cq, _ctxq).startswith("NOT asked")
+assert not _cq.posts and not state.get("questions"), "a refused set leaves nothing behind"
+_rq = _sq.dispatch("ask_questions", _askq, _cq, _ctxq)
+assert _rq.startswith("Asked <@UASKED>"), _rq
+assert _cq.posts[0]["text"].startswith("<@UASKED> ") and "&lt;!here&gt;" in _cq.posts[0]["text"], _cq.posts[0]["text"]
+assert not any(e.get("style") for b in _cq.posts[0]["blocks"] for e in b.get("elements", [])), "no button looks pressed"
+assert "still has questions open" in _sq.dispatch("ask_questions", _askq, _cq, _ctxq)
+# someone else, a trusted user included, changes nothing; nor does an empty box
+_pressq(_cq, "question_pick_0", user="UTRUSTQ")
+_pressq(_cq, "question_send")
+assert len(_cq.posts) == 1 and len(_cq.whispers) == 2, _cq.whispers
+# nothing goes into an open channel, and the set stays
+_cq.private = False
+_pressq(_cq, "question_pick_0")
+assert len(_cq.posts) == 1 and len(_cq.whispers) == 2
+_cq.private = True
+# a next card that does not go out leaves the pressed one as it was
+_cq.down = True
+_pressq(_cq, "question_pick_1", typed="a & b")
+assert not _cq.updates and "press the button again" in _cq.whispers[-1]
+_cq.down = False
+_pressq(_cq, "question_pick_1", typed="a & b")
+assert "Got it" in _cq.updates[-1]["text"] and "> a &amp; b" in _cq.updates[-1]["text"], _cq.updates[-1]["text"]
+assert "question 2 of 2" in _cq.posts[-1]["text"] and "<@" not in _cq.posts[-1]["text"], _cq.posts[-1]["text"]
+# a press on the first card again is stale
+_firstq = _SlackQ()
+_firstq.posts = _cq.posts[:1]
+_pressq(_firstq, "question_pick_0")
+assert "not the current one" in _firstq.whispers[-1]
+_pressq(_cq, "question_send", typed="Both of us")
+assert "Are they right?" in _cq.posts[-1]["text"]
+# change the first answer, and only that one is asked again
+_pressq(_cq, "question_change", pick=0)
+assert "question 1 of 2" in _cq.posts[-1]["text"]
+_pressq(_cq, "question_pick_0")
+assert "Are they right?" in _cq.posts[-1]["text"]
+_doneq = _pressq(_cq, "question_confirm")
+assert _doneq and _qs.as_text(_doneq) == ("1. When <!here>?\nA. Today\n\n2. Who tells people?\n"
+                                          "In their own words: Both of us"), _doneq
+assert "confirmed" in _cq.updates[-1]["text"] and not state.get("questions")
+assert not any(b["type"] == "actions" for b in _cq.updates[-1]["blocks"])
+assert "approve no command" in _qs.turn_text(_doneq, "x")
+assert _pressq(_cq, "question_confirm") is None and "no longer open" in _cq.whispers[-1]
+# the longest set still fits: 50 blocks a message, 3000 characters a section
+_bigq = _qs.new(_qs.parse([{"question": "&" * _qs.MAX_QUESTION, "options": [{"label": "&" * _qs.MAX_LABEL}]}]
+                          * _qs.MAX_QUESTIONS)[0], "CQ", "t", "UASKED", "T")
+_bigq["answers"] = [{"choice": 0, "note": "&" * _qs.MAX_NOTE}] * _qs.MAX_QUESTIONS
+_bigq = slack_blocks.answers(_bigq)
+assert len(_bigq) <= 50 and all(len(b["text"]["text"]) <= 3000 for b in _bigq if b["type"] == "section"), len(_bigq)
+# withdrawn: the card loses its buttons, and a later press finds nothing
+_rq = _sq.dispatch("ask_questions", _askq, _cq, _ctxq)
+_idq = _rq.split("[", 1)[1].split("]", 1)[0]
+assert "Withdrawn" in _sq.dispatch("withdraw_questions", {"set_id": _idq}, _cq, _ctxq)
+assert "withdrawn" in _cq.updates[-1]["text"] and not state.get("questions")
+# the ingest gives the turn no asker
+_srcq = open("shmobster/slack_app.py").read()
+assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client))" in _srcq
+state._PATH, config.TRUSTED_USERS = _saved_q
+
 print(f"selfcheck OK -- shmobster {_b}")

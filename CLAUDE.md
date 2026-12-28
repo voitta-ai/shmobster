@@ -93,6 +93,10 @@ does:
   the way you render `approvals.claim_unsurfaced`: a card or a line naming the id,
   and a way for a trusted user to answer by id (`propose_skill` / `decline_skill`).
   The trajectory record is written by `handler`, so nothing to do there.
+- **Question cards (#742)** -- Slack only so far: `handler` offers `ask_questions`
+  where the surface has a Slack client, so a mode without cards owes nothing. One
+  that grows them renders `questions` sets its own way, lets only the set's
+  `person` answer, and gives the turn that the answers start no asker.
 - **Settings notices (#583)** -- at startup, call
   `policy_notice.register(post, channels)` and then `policy_notice.check()`,
   where `post(channel, text)` delivers to one channel and returns True only once

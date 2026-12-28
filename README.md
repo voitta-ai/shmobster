@@ -1269,7 +1269,17 @@ Same order for a reinstall on a fresh machine: yolt and skillz first, then
 this repo, then the config.
 
 `deploy/service.sh upgrade` does this repo's part in one command (#585), for an
-operator other than the maintainer:
+operator other than the maintainer. The script in v0.108.0 to v0.110.0 can stop
+without a message (exit 141), and an older checkout does not have the command.
+From any of those, move the checkout to the release first, and the release's own
+script finishes the job:
+
+    git fetch --tags origin
+    git merge --ff-only --no-overwrite-ignore vX.Y.Z    # a release after v0.110.0
+    deploy/service.sh upgrade
+
+For v0.110.0 itself, use the commands in
+[its notes](docs/release-notes/v0.110.0.md). What the command does:
 
 1. It refuses before touching anything while an approval card is open or a
    turn is running, and names each one. That answer is the running process's
@@ -2949,7 +2959,9 @@ release is generated from merged PR titles. Curated notes are the norm for
 anything an operator has to act on -- see
 [v0.1.0](docs/release-notes/v0.1.0.md). Give each one an **Upgrading** section
 naming new config keys and dependencies, since every operator holds their own
-`shmobster-config.json` and a `git pull` will not fix it for them. The
+`shmobster-config.json` and a `git pull` will not fix it for them. Open the
+section with the commands to run, for an install on an older version too, and
+with what a good run prints; rehearse them from an older version. The
 [new-release message](#new-release-message-584) quotes that section, so the
 heading has to be `## Upgrading` or `## What an upgrade requires`.
 

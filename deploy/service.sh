@@ -116,6 +116,12 @@ log_path() {
   case "$_p" in /*) echo "$_p" ;; "") echo "" ;; *) echo "$REPO/$_p" ;; esac
 }
 
+# One top-level field of the loaded job (launchctl print), e.g. pid; empty
+# when the job is not loaded or has none.
+job_field() {
+  launchctl print "$DOMAIN/$LABEL" 2>/dev/null | sed -n "s/^	$1 = //p" | head -1 || true
+}
+
 # Open cards and running turns, from the process's own record (#585). Prints
 # them; exit 1 when there is any, 2 when the record cannot be read.
 busy() {
@@ -154,6 +160,19 @@ case "${1:-}" in
     done
     [ -x "$PY" ] || { echo "no $PY: install first (README, Quick start)"; exit 1; }
     cd "$REPO"
+    # The loaded job must be this checkout's: run from another clone or a
+    # worktree, the checks would read that copy while kickstart hits the live job.
+    _wd=$(job_field "working directory")
+    if [ -z "$_wd" ]; then
+      echo "not upgrading: $LABEL is not loaded, so there is no service to upgrade here. Nothing was changed." >&2
+      echo "Start it with $0 install (or update)." >&2
+      exit 1
+    fi
+    if [ "$(cd "$_wd" 2>/dev/null && pwd -P)" != "$(pwd -P)" ]; then
+      echo "not upgrading: the loaded $LABEL runs from another directory, not this checkout ($REPO)." >&2
+      echo "Run the upgrade from the service's own checkout. Nothing was changed." >&2
+      exit 1
+    fi
     # 1. Nothing is touched while the service is busy.
     if ! _busy=$(busy); then
       echo "$_busy"
@@ -168,7 +187,9 @@ case "${1:-}" in
       echo "not upgrading: this checkout has local changes (git status). Nothing was changed."
       exit 1
     fi
-    git fetch -q --tags origin
+    git fetch -q --tags origin || {
+      echo "not upgrading: could not fetch from origin. Nothing was changed (still at $(git rev-parse --short HEAD))." >&2
+      exit 1; }
     if [ "$_to" = master ]; then
       _ref=origin/master
     else
@@ -184,7 +205,7 @@ case "${1:-}" in
       _build=$("$PY" -c 'import shmobster; print(shmobster.build())')
       _running=""
       [ -n "$_log" ] && [ -f "$_log" ] && _running=$(grep -o -- '-- shmobster [^ ]*' "$_log" 2>/dev/null | tail -1 | cut -d' ' -f3 || true)
-      if [ "$_running" = "$_build" ]; then
+      if [ "$_running" = "$_build" ] && [ -n "$(job_field pid)" ]; then
         echo "already at $_ref or newer, and the service runs it ($_build); nothing to do"
         exit 0
       fi
@@ -271,7 +292,10 @@ case "${1:-}" in
       echo "after the restart if they are younger than approval_reissue_max_age_sec, else they expire." >&2
     fi
     # 7. Restart, and wait for the new build's boot banner.
-    launchctl kickstart -k "$DOMAIN/$LABEL"
+    launchctl kickstart -k "$DOMAIN/$LABEL" || {
+      echo "kickstart failed (launchctl's words above). The checkout is at $_ref with the new code installed;" >&2
+      echo "check $0 status, then run $0 restart." >&2
+      exit 1; }
     if [ -z "$_log" ]; then
       echo "restarted; no log path found, so check the boot banner yourself for shmobster $_build"
     else

@@ -258,41 +258,59 @@ _RETIRED_KEY = "retired_sessions"
 
 
 def _retired_map():
+    """{"ids": {session id: name when retired}, "names": [names retired while no
+    live session had them]}. An id marks that one session, whatever it is
+    called later; a name mark applies to whatever session takes the name."""
     cur = state.get(_RETIRED_KEY)
-    retval = cur if isinstance(cur, dict) else {}
+    cur = cur if isinstance(cur, dict) else {}
+    ids = cur.get("ids") if isinstance(cur.get("ids"), dict) else {}
+    names = cur.get("names") if isinstance(cur.get("names"), list) else []
+    retval = {"ids": ids, "names": names}
+    return retval
+
+
+def _live_ids(name):
+    retval = {s["record"].get("sessionId") for s in sessions()
+              if s["name"] == name and s["record"].get("sessionId")}
     return retval
 
 
 def retired():
     """Names of the sessions a trusted user retired (#604): host-wide, since a
     session is retired, not a grant. Nothing sends to one until it is unretired."""
-    retval = sorted(_retired_map())
+    m = _retired_map()
+    retval = sorted(set(m["ids"].values()) | set(m["names"]))
     return retval
 
 
 def is_retired(name):
-    """Whether `name` is retired: by the name it was retired under, or by the
-    id of the live session now called `name`, so a rename does not shed the
-    mark (#728 review)."""
-    marks = _retired_map()
-    ids = {i for v in marks.values() for i in (v or [])}
-    retval = name in marks or any(s["record"].get("sessionId") in ids
-                                  for s in sessions() if s["name"] == name and s["record"].get("sessionId"))
+    """Whether the session called `name` is retired: the live session's own id
+    was retired, under whatever name (#728 review), or the name was retired
+    while no live session had it."""
+    m = _retired_map()
+    retval = bool(_live_ids(name) & set(m["ids"])) or name in m["names"]
     return retval
 
 
 def _set_retired(name, on):
-    live = [s["record"].get("sessionId") for s in sessions() if s["name"] == name and s["record"].get("sessionId")]
+    live = _live_ids(name)
 
     def _f(cur):
         cur = dict(cur) if isinstance(cur, dict) else {}
+        ids = dict(cur.get("ids")) if isinstance(cur.get("ids"), dict) else {}
+        names = set(cur.get("names")) if isinstance(cur.get("names"), list) else set()
         if on:
-            cur[name] = sorted(set(cur.get(name) or []) | set(live))
+            if live:
+                ids.update({i: name for i in live})
+            else:
+                names.add(name)
         else:
-            cur.pop(name, None)
-            # The mark of the session that now goes by this name, whatever it was called then.
-            cur = {k: v for k, v in cur.items() if not set(v or []) & set(live)}
-        return cur
+            # Only this session's mark: another session retired under the same
+            # name keeps its own (#728 review).
+            for i in live:
+                ids.pop(i, None)
+            names.discard(name)
+        return {"ids": ids, "names": sorted(names)}
     state.update(_RETIRED_KEY, _f, default={})
     logging.info("peers: session %r %s", name, "retired" if on else "unretired")
 
@@ -693,10 +711,9 @@ def _broadcast(text, ctx):
     if not text.strip():
         return "REFUSED: no message to broadcast"
     live = {s["name"] for s in sessions()}
-    gone_by_hand = set(retired())
     lines = []
     for name in grants(channel):
-        if name in gone_by_hand or is_retired(name):
+        if is_retired(name):
             lines.append(f"- {name}: skipped, retired")
         elif name not in live:
             lines.append(f"- {name}: skipped, not running")

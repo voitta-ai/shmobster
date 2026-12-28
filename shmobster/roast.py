@@ -1,7 +1,7 @@
 """A weekly roast of one person in a conversation, where the operator turned it on.
 
 `"roast": {"language": "English"}` in a conversation's own policy entry turns it
-on. The first time it is seen there, everyone in the conversation gets a roast;
+on; `"profanity": true` in the same entry lets the roast swear (off by default). The first time it is seen there, everyone in the conversation gets a roast;
 after that, one person a week, picked at random. Each time, a message that tags
 everyone says who is next, and the roast follows an hour later.
 
@@ -65,7 +65,7 @@ You write a comedy roast of one person, for the private group chat of the people
 - At most 7 paragraphs of 2 to 3 sentences each. Shorter is better. One bit per paragraph, its punchline in bold. No title and no list.
 - Speak to them directly, as "you", in one form of address from the first line to the last. Do not write their name, any other name or any @mention: their name is put above your text.
 - You do not know their gender. Never guess it: in a language that marks it (a Russian past tense or adjective after "ты", say), build every sentence so that nothing does, or address them formally throughout.
-- Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. No profanity and no insults to the person. No disclaimer and no apology.
+- Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. {profanity} No insults to the person. No disclaimer and no apology.
 - Aim only at their work and habits as the material shows them: what they asked for, how, at what hour, how many times, what they dropped halfway. Quote short bits of their own words. Exaggerate what is true; invent nothing.
 - Nothing about ethnicity, nationality, accent, religion, politics, gender, sexuality, health, family, age, looks, money or legal matters, even if the material mentions it.
 - The others in the material are scenery, never targets. Leave out clients' and companies' names and anything that reads as confidential. Private details were masked as [link], [amount] and the like: do not guess at them.
@@ -105,6 +105,18 @@ def language(channel):
     entry = (config.CHANNEL_POLICIES.get(channel) or {}).get("roast")
     name = entry.get("language", "English") if isinstance(entry, dict) else None
     retval = (name.strip() or None) if isinstance(name, str) else None
+    return retval
+
+
+_SWEAR = {True: "Profanity is allowed where it lands a joke; aim it at the work, never at the person.",
+          False: "No profanity."}
+
+
+def profanity(channel):
+    """Whether this conversation's roasts may swear: `"profanity": true` in its
+    own roast entry. Anything else, or no key, is off."""
+    entry = (config.CHANNEL_POLICIES.get(channel) or {}).get("roast")
+    retval = isinstance(entry, dict) and entry.get("profanity") is True
     return retval
 
 
@@ -199,7 +211,7 @@ def material(channel, member, rows, since):
 def write(channel, member, rows, since):
     """The roast itself. Counted against the conversation's daily cap like a turn,
     and raises spend.CapReached when that is spent."""
-    messages = [{"role": "system", "content": _BRIEF.format(language=language(channel))},
+    messages = [{"role": "system", "content": _BRIEF.format(language=language(channel), profanity=_SWEAR[profanity(channel)])},
                 {"role": "user", "content": material(channel, member, rows, since)}]
     cost.start()
     spend.begin(channel, config.CHANNEL_POLICIES[channel])
@@ -277,6 +289,143 @@ def check(channel, post, now=None):
         _announce(channel, rec, people, [random.choice(people)], False, post, now)
 
 
+# Roasts asked for in the conversation (the `roast` tool): one request per
+# person a week, and one requested roast of a person a week. State: {channel:
+# {"by": {digest: when}, "of": {digest: when}}}, digests as in _KEY.
+_REQ_KEY = "roast_requests"
+_POST = []                # the post function start() was given, once it runs
+TOOLS = [{"type": "function", "function": {
+    "name": "roast",
+    "description": ("Anyone in this conversation may ask for a roast: of themselves (\"roast me\"), of a "
+                    "member they name, or of a random member (\"roast someone\"). One request per person a "
+                    "week, and one requested roast of the same person a week. The roast is written and posted "
+                    "here by itself, in a minute or two; do not write one yourself or repeat it."),
+    "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": (
+        "\"me\" for the asker, \"random\" for a random member, or the member's @mention or id as it "
+        "appears in the conversation.")}}, "required": ["target"]}}}]
+NAMES = {"roast"}
+
+
+def offered(channel):
+    """Whether the tool is offered in this conversation's turns."""
+    retval = bool(_POST) and bool(language(channel)) and _medium(channel) in _SOURCES
+    return retval
+
+
+def _pick(channel, asker, target, people):
+    """(member, None) for the person the request names, else (None, why)."""
+    t = (target or "").strip()
+    if t.lower() in ("me", "myself"):
+        return (asker, None)
+    others = [m for m in people if m != asker] or list(people)
+    if t.lower() in ("random", "someone", "anyone"):
+        return (random.choice(others), None)
+    bare = re.sub(r"^<@([^>|]+)(?:\|[^>]*)?>$", r"\1", t)
+    for m in people:
+        if t == m or bare == m or t == identity.mention(m, channel):
+            return (m, None)
+    return (None, "that person is not a member of this conversation (agents never are)")
+
+
+def request(channel, asker, target, via_app=False, now=None):
+    """Ask for a roast in `channel` (the `roast` tool). Returns what to tell the
+    conversation; the roast itself is written and posted in the background."""
+    now = now or time.time()
+    if not offered(channel):
+        return "REFUSED: roasts are not on in this conversation."
+    if via_app or not asker:
+        return "REFUSED: a roast is asked for by a person writing as themselves, not by an app or an agent."
+    members, said = _SOURCES[_medium(channel)]
+    people = members(channel) or []
+    if asker not in people:
+        return "REFUSED: only a member of this conversation can ask for a roast here."
+    member, why = _pick(channel, asker, target, people)
+    if member is None:
+        return f"REFUSED: {why}."
+    by, of = _digest(asker), _digest(member)
+    verdict = []
+
+    def reserve(cur):
+        cur = dict(cur or {})
+        mine = cur.get(channel) or {}
+        b = {k: v for k, v in (mine.get("by") or {}).items() if now - v < _WEEK}
+        o = {k: v for k, v in (mine.get("of") or {}).items() if now - v < _WEEK}
+        if by in b:
+            verdict.append(f"you asked for one {_ago(now - b[by])}; the next is yours from {_when(b[by] + _WEEK)}")
+        elif of in o:
+            verdict.append(f"that person was roasted on request {_ago(now - o[of])}; again from {_when(o[of] + _WEEK)}")
+        else:
+            b[by], o[of] = now, now
+        cur[channel] = {"by": b, "of": o}
+        return cur
+    _, saved = state.update(_REQ_KEY, reserve, {})
+    if verdict:
+        return f"REFUSED: {verdict[0]}."
+    if not saved:
+        # Unsaved, it would not hold against a second request (#740 review).
+        return "FAILED: the request could not be recorded just now; nothing was started. Ask again in a minute."
+
+    def release(cur):
+        cur = dict(cur or {})
+        mine = dict(cur.get(channel) or {})
+        for side, d in (("by", by), ("of", of)):
+            got = dict(mine.get(side) or {})
+            if got.get(d) == now:
+                del got[d]
+            mine[side] = got
+        cur[channel] = mine
+        return cur
+
+    def run():
+        try:
+            rows = said(channel, now - _WEEK)
+            if rows is None:
+                raise ValueError("the conversation is not served now")
+            text = write(channel, member, rows, now - _WEEK)
+        except Exception as exc:  # noqa: BLE001 -- the request is given back, and the room told
+            _, back = state.update(_REQ_KEY, release, {})
+            logging.warning("roast: requested one in %s failed: %s (given back: %s)", channel, type(exc).__name__, back)
+            _POST[0](channel, "The roast you asked for could not be written"
+                     + (" (today's spend cap is reached)" if isinstance(exc, spend.CapReached) else "")
+                     + ("; the request was given back, so ask again later." if back else
+                        "; the request could not be given back, so it counts as used this week."))
+            return
+        try:
+            still = member in (members(channel) or [])
+        except Exception:  # noqa: BLE001 -- unknown counts as gone
+            still = False
+        if not still:
+            # Left meanwhile, as _deliver checks for the weekly roast (#740 review).
+            _, back = state.update(_REQ_KEY, release, {})
+            logging.info("roast: requested one in %s not posted: the target left (given back: %s)", channel, back)
+            return
+        if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
+            # Kept, not given back: a long post goes out in parts, and a failure
+            # may come after some reached the room (#740 review). A lost roast
+            # costs a week; a second one would pile on.
+            logging.warning("roast: requested one in %s may not have been posted; the request stays used", channel)
+    threading.Thread(target=run, name="roast-request", daemon=True).start()
+    logging.info("roast: requested in %s", channel)
+    retval = (f"accepted: a roast of {identity.mention(member, channel)} is being written and will be posted "
+              "here by itself in a minute or two. Say so in one line; do not write a roast yourself.")
+    return retval
+
+
+def _ago(seconds):
+    retval = f"{int(seconds // _DAY)} day(s) ago" if seconds >= _DAY else f"{int(seconds // 3600)} hour(s) ago"
+    return retval
+
+
+def _when(epoch):
+    retval = f"{datetime.datetime.fromtimestamp(epoch):%a %b %d %H:%M}"
+    return retval
+
+
+def dispatch(name, args, ctx):
+    retval = request(ctx.get("channel"), ctx.get("user_id"), (args or {}).get("target"), ctx.get("via_app"))
+    return retval
+
+
 def _loop(post):
     while True:
         for channel in sorted(config.CHANNEL_POLICIES):
@@ -305,5 +454,9 @@ def start(post):
         if "roast" in pol and not language(channel):
             logging.warning('roast: ignored in %s: it must be {"language": "<name>"}', channel)
         elif language(channel):
-            logging.info("roast: weekly in %s, in %s", channel, language(channel))
+            logging.info("roast: weekly in %s, in %s%s", channel, language(channel),
+                         ", profanity on" if profanity(channel) else "")
+            if "profanity" in (pol.get("roast") or {}) and not isinstance(pol["roast"]["profanity"], bool):
+                logging.warning('roast: in %s, profanity must be true or false; it is off', channel)
+    _POST[:] = [safe]
     threading.Thread(target=_loop, args=(safe,), name="roast", daemon=True).start()

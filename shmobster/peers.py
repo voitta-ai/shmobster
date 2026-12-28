@@ -673,8 +673,19 @@ TOOLS += [
           {"text": {"type": "string", "description": "The message."}}, ["text"]),
     _tool("retire_claude_session",
           "Trusted users only. Mark the named Claude Code session retired: no message or broadcast "
-          "from any channel goes to it until it is unretired. Kills nothing.",
-          _NAME, ["name"]),
+          "from any channel goes to it until it is unretired. Kills nothing. First ask the session "
+          "(message_claude_session) to write a handoff file and reply with its absolute path; call "
+          "this with that path once it has. Refused unless the file exists and is not empty.",
+          dict(_NAME, handoff={"type": "string", "description": "Absolute path of the handoff file the session wrote."}),
+          ["name", "handoff"]),
+    _tool("start_claude_session",
+          "Trusted users only. Ask to start a new Claude Code session on this host, seeded with a "
+          "handoff file (\"new session for <topic> from <handoff>\"). Parks an approval card that only "
+          "the machine's owner can approve; the session starts when they do, in the directory of the "
+          "handoff (its parent, for a file in .claude/). End this turn after calling it.",
+          dict(_NAME, topic={"type": "string", "description": "What the new session is for, one line."},
+               handoff={"type": "string", "description": "Absolute path of the handoff file."}),
+          ["name", "topic", "handoff"]),
     _tool("unretire_claude_session",
           "Trusted users only. Clear the retired mark on the named Claude Code session.",
           _NAME, ["name"]),
@@ -688,7 +699,8 @@ TOOLS.append(_tool(
     _NAME, ["name"]))
 NAMES = {t["function"]["name"] for t in TOOLS}
 _TRUSTED_ONLY = {"list_claude_sessions", "grant_claude_session", "revoke_claude_session",
-                 "broadcast_claude_sessions", "retire_claude_session", "unretire_claude_session"}
+                 "broadcast_claude_sessions", "retire_claude_session", "unretire_claude_session",
+                 "start_claude_session"}
 
 
 # Limits past which a message to a session is held for a trusted user's
@@ -729,6 +741,147 @@ def _broadcast(text, ctx):
                 lines.append(f"- {name}: " + ("held" if out.startswith("HELD") else "failed") + f": {out}")
     retval = ("Broadcast delivery report:\n" + "\n".join(lines)) if lines else \
         "Broadcast: this channel has no granted sessions, so nothing was sent."
+    return retval
+
+
+START_KIND = "session_start"
+_SESSION_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$")
+# Names whose start was approved recently: a session takes a while to
+# register, and a second card for the same name must not launch it twice
+# (#736 review). In memory; a restart clears it, as it clears the cards.
+_STARTING = {}
+_STARTING_FOR = 600
+
+
+def _handoff_problem(path):
+    """Why `path` is not a usable handoff file, or None (#602)."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return "the handoff path is not an absolute path"
+    try:
+        st = os.stat(path)
+    except OSError:
+        return f"no file at {path}"
+    import stat as stat_mod
+    if not stat_mod.S_ISREG(st.st_mode):
+        return f"{path} is not a regular file"
+    if st.st_size == 0:
+        return f"{path} is empty"
+    return None
+
+
+def _digest_file(path):
+    try:
+        with open(path, "rb") as f:
+            retval = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        retval = None
+    return retval
+
+
+def _start_plan(name, topic, handoff, card=None):
+    """(plan, None) for starting session `name` from `handoff`, else (None, why).
+    Run at parking and again at approval, with the card's payload as `card`:
+    the file and the names can change in between."""
+    from . import config
+    if not config.OWNER:
+        return (None, "starting a session needs the machine's owner to approve it, and this deployment "
+                      "has no `owner` set")
+    if not config.SESSION_HANDOFF_ROOTS:
+        return (None, "no `claude_sessions.handoff_roots` are configured, so no handoff can be used")
+    if not _SESSION_NAME.match(name or ""):
+        return (None, "a session name is letters, digits and : . _ - (at most 64), starting with a letter or digit")
+    topic = " ".join((topic or "").split())[:200]
+    if not topic:
+        return (None, "say what the session is for (topic)")
+    why = _handoff_problem(handoff)
+    if why:
+        return (None, why)
+    real = os.path.realpath(handoff)
+    roots = [os.path.realpath(r) for r in config.SESSION_HANDOFF_ROOTS]
+    if not any(os.path.commonpath([real, r]) == r for r in roots):
+        return (None, f"{handoff} is not under a configured handoff root")
+    if any(s["name"] == name for s in sessions()):
+        return (None, f"a live session is already named '{name}'")
+    sha = _digest_file(real)
+    if sha is None:
+        return (None, f"{handoff} could not be read")
+    if card is not None and (real != card.get("handoff") or sha != card.get("handoff_sha")):
+        # What the owner approved is the file the card showed, as it was then
+        # (#736 review): a path now resolving elsewhere, or changed content,
+        # needs a new card.
+        return (None, "the handoff changed since the card was made (its content, or where its path leads); "
+                      "ask for a new card")
+    cwd = os.path.dirname(real)
+    if os.path.basename(cwd) == ".claude":
+        cwd = os.path.dirname(cwd)
+    prompt = (f"Read the handoff at {real} and continue the work it describes. Topic: {topic}. "
+              "Before acting, say in one line what you take the next step to be.")
+    retval = ({"name": name, "topic": topic, "handoff": real, "handoff_sha": sha, "cwd": cwd,
+               "prompt": prompt}, None)
+    return retval
+
+
+def _start_card(name, args, ctx):
+    """Park a card to start a session from a handoff (#602). Only the owner
+    approves it (admin_tools.owner_refusal); nothing starts before that."""
+    plan, why = _start_plan(name, args.get("topic"), args.get("handoff"))
+    if plan is None:
+        return f"REFUSED: no session was started: {why}."
+    from . import approvals
+    key = approvals.add(
+        f"Start Claude session '{plan['name']}' in {plan['cwd']} from handoff {plan['handoff']} "
+        f"(topic: {plan['topic']})", ctx.get("channel"),
+        "a new Claude Code session on this host, acting with the owner's permissions",
+        requester=ctx.get("user_id"), thread_ts=ctx.get("thread_ts"),
+        payload={"kind": START_KIND, "name": plan["name"], "topic": plan["topic"], "handoff": plan["handoff"],
+                 "handoff_sha": plan["handoff_sha"]})
+    retval = (f"Start card [{key}] parked for session '{plan['name']}'. Only the machine's owner can approve "
+              "it. End this turn now.")
+    return retval
+
+
+def launch_session(payload):
+    """Start the session an approved card describes (#602). Returns the receipt."""
+    import shlex
+    import subprocess
+    from . import config
+    plan, why = _start_plan(payload.get("name"), payload.get("topic"), payload.get("handoff"), card=payload)
+    if plan is None:
+        return f"NOT started: {why}."
+    now = time.time()
+    with _LOCK:
+        for k in [k for k, at in _STARTING.items() if now - at >= _STARTING_FOR]:
+            del _STARTING[k]
+        if plan["name"] in _STARTING:
+            return (f"NOT started: a session named '{plan['name']}' was started in the last "
+                    f"{_STARTING_FOR // 60} minutes and may not have registered yet.")
+        _STARTING[plan["name"]] = now
+    vals = {k: plan[k] for k in ("name", "cwd", "prompt")}
+    vals.update({k + "_q": shlex.quote(v) for k, v in list(vals.items())})
+    try:
+        argv = [a.format(**vals) for a in config.SESSION_LAUNCHER]
+    except (KeyError, IndexError, ValueError) as exc:
+        return f"NOT started: the launcher in config is malformed ({exc.__class__.__name__})."
+    # Only what a launcher needs to find the user's tools: never this process's
+    # environment, which holds the deployment's secrets.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LOGNAME", "LANG", "TMPDIR") if k in os.environ}
+    try:
+        done = subprocess.run(argv, cwd=plan["cwd"], env=env, capture_output=True, text=True, timeout=30,
+                              start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logging.warning("peers: could not start session %r: %s", plan["name"], exc.__class__.__name__)
+        if isinstance(exc, OSError):
+            with _LOCK:
+                _STARTING.pop(plan["name"], None)
+        return f"NOT started: the launcher failed ({exc.__class__.__name__})."
+    if done.returncode != 0:
+        with _LOCK:
+            _STARTING.pop(plan["name"], None)
+        tail = redact.scrub((done.stderr or done.stdout or "").strip()[-300:])
+        return f"NOT started: the launcher exited {done.returncode}. {tail}"
+    logging.info("peers: started session %r in %s", plan["name"], plan["cwd"])
+    retval = (f"started session '{plan['name']}' in {plan['cwd']} from {plan['handoff']}. It shows in "
+              "list_claude_sessions once it registers; grant it to message it from here.")
     return retval
 
 
@@ -902,6 +1055,8 @@ def dispatch(name, args, ctx):
         return "REFUSED: name a session"
     if name == "request_plan_approval":
         return _plan_card(target, ctx)
+    if name == "start_claude_session":
+        return _start_card(target, args, ctx)
     if name == "grant_claude_session":
         if ctx.get("late"):
             return ("REFUSED: you were offline after this message was sent, so it grants nothing (#676). Say so, and "
@@ -925,6 +1080,11 @@ def dispatch(name, args, ctx):
         return f"revoked: this channel may no longer message session '{target}'"
     if name in ("retire_claude_session", "unretire_claude_session"):
         on = name == "retire_claude_session"
+        if on:
+            why = _handoff_problem(args.get("handoff"))
+            if why:
+                return (f"REFUSED: session '{target}' was not retired: {why}. Ask it to write its handoff "
+                        "and reply with the file's absolute path, then retire it with that path.")
         _set_retired(target, on)
         return (f"retired: session '{target}' gets no message or broadcast until it is unretired. A message "
                 "already being sent when this was asked may still arrive."

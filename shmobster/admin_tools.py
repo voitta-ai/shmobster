@@ -174,10 +174,15 @@ def owner_refusal(req, user_id, channel):
     a server outside shmobster's sandbox, on their machine. Denying stays open
     to trusted users, since it changes nothing on the host."""
     kind = ((req or {}).get("payload") or {}).get("kind")
-    if not config.OWNER or kind != "mcp" or user_id in config.OWNER:
+    if kind == "session_start" and not config.OWNER:
+        # Starting a session needs an owner to approve it (#602); with none,
+        # nobody can, and the card is only for denying.
+        return "REFUSED: starting a Claude session needs this machine's owner, and no `owner` is set."
+    if not config.OWNER or kind not in ("mcp", "session_start") or user_id in config.OWNER:
         return None
-    retval = (f"REFUSED: only this machine's owner, {_owner_tags(channel)}, may approve this card: an MCP call "
-              "runs outside shmobster's sandbox, on their machine. A trusted user may still deny it.")
+    what = "an MCP call runs" if kind == "mcp" else "a new Claude session acts with their permissions"
+    retval = (f"REFUSED: only this machine's owner, {_owner_tags(channel)}, may approve this card: {what} "
+              "outside shmobster's sandbox, on their machine. A trusted user may still deny it.")
     return retval
 
 
@@ -675,7 +680,12 @@ def run_approved(request_id, req, ctx):
         from . import peers
         retval = peers.decide(req, "approved", _note(ctx, request_id), ctx)
         return retval
-    if payload and payload.get("kind") == "mcp":
+    if payload and payload.get("kind") == "session_start":
+        # A session start (#602): the plan is checked again and run by peers;
+        # the card's text is never run as a command.
+        from . import peers
+        out = peers.launch_session(payload)
+    elif payload and payload.get("kind") == "mcp":
         # A non-shell approval (#299): route on the payload kind rather than
         # running the display string as a command. mcp.run_payload re-reads the
         # server's credentials from the live policy; they never lived in req.

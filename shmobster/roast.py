@@ -390,6 +390,15 @@ def request(channel, asker, target, via_app=False, now=None):
                      + ("; the request was given back, so ask again later." if back else
                         "; the request could not be given back, so it counts as used this week."))
             return
+        try:
+            still = member in (members(channel) or [])
+        except Exception:  # noqa: BLE001 -- unknown counts as gone
+            still = False
+        if not still:
+            # Left meanwhile, as _deliver checks for the weekly roast (#740 review).
+            _, back = state.update(_REQ_KEY, release, {})
+            logging.info("roast: requested one in %s not posted: the target left (given back: %s)", channel, back)
+            return
         if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
             # Kept, not given back: a long post goes out in parts, and a failure
             # may come after some reached the room (#740 review). A lost roast

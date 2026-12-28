@@ -840,7 +840,7 @@ def _start_card(name, args, ctx):
     return retval
 
 
-def start(payload):
+def launch_session(payload):
     """Start the session an approved card describes (#602). Returns the receipt."""
     import shlex
     import subprocess

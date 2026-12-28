@@ -684,7 +684,7 @@ def run_approved(request_id, req, ctx):
         # A session start (#602): the plan is checked again and run by peers;
         # the card's text is never run as a command.
         from . import peers
-        out = peers.start(payload)
+        out = peers.launch_session(payload)
     elif payload and payload.get("kind") == "mcp":
         # A non-shell approval (#299): route on the payload kind rather than
         # running the display string as a command. mcp.run_payload re-reads the

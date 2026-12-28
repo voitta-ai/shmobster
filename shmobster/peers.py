@@ -244,14 +244,14 @@ def sessions():
     return retval
 
 
-def _resolve(name):
-    """(socket, None) for the one live session called `name`, else (None, why)."""
+def _resolve_session(name):
+    """(session, None) for the one live session called `name`, else (None, why)."""
     found = [s for s in sessions() if s["name"] == name]
     if not found:
         return (None, f"no live Claude session is named '{name}'")
     if len(found) > 1:
         return (None, f"{len(found)} live sessions are named '{name}'; rename one before messaging it")
-    return (found[0]["socket"], None)
+    return (found[0], None)
 
 
 _RETIRED_KEY = "retired_sessions"
@@ -433,13 +433,17 @@ def send(channel, thread_ts, name, text, agent_name, from_human):
     if name not in grants(channel):
         return (f"REFUSED: this channel has no grant for session '{name}'. A trusted user can "
                 "grant it with grant_claude_session.")
-    if is_retired(name):
+    target, why = _resolve_session(name)
+    if target is None:
+        return f"REFUSED: {why}"
+    # Checked on the record the socket comes from, so a rename between two
+    # registry reads cannot hand over a retired session's socket (#728 review).
+    marks = _retired_map()
+    if target["record"].get("sessionId") in marks["ids"] or name in marks["names"]:
         # Said in the thread, never dropped silently (#604).
         return (f"REFUSED: session '{name}' is retired, so nothing is sent to it. Tell the thread so; a "
                 "trusted user can unretire it (unretire_claude_session) if it should get this.")
-    sock, why = _resolve(name)
-    if sock is None:
-        return f"REFUSED: {why}"
+    sock = target["socket"]
     now = time.time()
     rpath = _reply_path(channel, thread_ts)
     key = (sock, rpath)

@@ -47,6 +47,10 @@ _COMMAND = re.compile(
     r"(?:\s+(?:-C\s+\S+|-{1,2}[\w-]+(?:=\S+)?))*\s+([a-z][\w-]*)(?:\s+([a-z][\w-]*))?")
 _TWO_WORDS = ("gh", "acli", "docker", "kubectl", "aws")
 
+# Starts every post of this module, so that a later roast is not written about it.
+_FIRE = "\U0001F525"
+_OWN = (_FIRE, ":fire:")  # Slack gives the emoji back by name
+
 # On top of redact.scrub, which knows credentials.
 _PRIVATE = [(re.compile(pattern, re.I), mark) for pattern, mark in (
     (r"<?\b[a-z][a-z0-9+.-]*://[^\s>]+>?", "[link]"),
@@ -197,10 +201,11 @@ def material(channel, member, rows, since):
         text = target.sub("[the person you roast]", text)
         return f"{datetime.datetime.fromtimestamp(when):%a %H:%M} {_mask(text)}"
     theirs = [line(when, text) for when, who, text in rows if who == member and text]
-    # Without this agent's own upgrade announcements: in a quiet week they are all there is.
+    # Without this agent's own roasts, their notices and its upgrade announcements: in a
+    # quiet week they are all there is. The gateway puts the agent's name before the text.
     others = [line(when, f"{'an agent' if who is None else 'someone'}: {text}")
               for when, who, text in rows
-              if who != member and text and not (who is None and "**shmobster v" in text)]
+              if who != member and text and not (who is None and ("**shmobster v" in text or any(f in text[:60] for f in _OWN)))]
     parts = [f"The last 7 days. They wrote {len(theirs)} messages here; the others wrote {len(others)}."]
     if _medium(channel) == "signal":
         parts.append("Only messages addressed to an agent are recorded here, so they may have said more.")
@@ -265,7 +270,7 @@ def _deliver(channel, members, rec, post, now):
         if not _swap(channel, rec, left):
             return
         rec = left
-        if not post(channel, f"{identity.mention(member, channel)}\n\n{text}"):
+        if not post(channel, f"{_FIRE} {identity.mention(member, channel)}\n\n{text}"):
             logging.warning("roast: one in %s did not go out, and is not tried again", channel)
     if rec["who"]:            # they left the conversation meanwhile
         _swap(channel, rec, {**rec, "who": []})
@@ -406,18 +411,18 @@ def request(channel, asker, target, via_app=False, now=None):
             # As _deliver checks for the weekly roast (#740 review); and said in the room.
             _, back = state.update(_REQ_KEY, release, {})
             logging.info("roast: requested one in %s not posted: %s (given back: %s)", channel, why, back)
-            told = _POST[0](channel, f"The roast you asked for was written but not posted: {why}. "
+            told = _POST[0](channel, f"{_FIRE} The roast you asked for was written but not posted: {why}. "
                             + ("The request was given back, so ask again." if back else "It counts as used this week."))
             if not told:
                 # Withheld or failed, e.g. by the closed-group guard: nothing more is tried.
                 logging.warning("roast: the not-posted notice in %s did not go out either", channel)
             return
-        if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
+        if not _POST[0](channel, f"{_FIRE} {identity.mention(member, channel)}\n\n{text}"):
             # Kept, not given back: a long post goes out in parts, and a failure
             # may come after some reached the room (#740 review). A lost roast
             # costs a week; a second one would pile on.
             logging.warning("roast: requested one in %s may not have been posted; the request stays used", channel)
-            _POST[0](channel, "The roast you asked for may not have gone out (posting it failed). The request "
+            _POST[0](channel, f"{_FIRE} The roast you asked for may not have gone out (posting it failed). The request "
                      "still counts this week, since part of it may have been posted.")
     threading.Thread(target=run, name="roast-request", daemon=True).start()
     logging.info("roast: requested in %s", channel)

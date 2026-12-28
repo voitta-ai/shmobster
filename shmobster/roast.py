@@ -358,9 +358,12 @@ def request(channel, asker, target, via_app=False, now=None):
             b[by], o[of] = now, now
         cur[channel] = {"by": b, "of": o}
         return cur
-    state.update(_REQ_KEY, reserve, {})
+    _, saved = state.update(_REQ_KEY, reserve, {})
     if verdict:
         return f"REFUSED: {verdict[0]}."
+    if not saved:
+        # Unsaved, it would not hold against a second request (#740 review).
+        return "FAILED: the request could not be recorded just now; nothing was started. Ask again in a minute."
 
     def release(cur):
         cur = dict(cur or {})
@@ -386,7 +389,10 @@ def request(channel, asker, target, via_app=False, now=None):
                      + (" (today's spend cap is reached)" if isinstance(exc, spend.CapReached) else "")
                      + "; the request was given back, so ask again later.")
             return
-        _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}")
+        if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
+            # Rejected by the surface: nothing reached the room, so the week is given back (#740 review).
+            state.update(_REQ_KEY, release, {})
+            logging.warning("roast: requested one in %s was not posted; the request was given back", channel)
     threading.Thread(target=run, name="roast-request", daemon=True).start()
     logging.info("roast: requested in %s", channel)
     retval = (f"accepted: a roast of {identity.mention(member, channel)} is being written and will be posted "

@@ -43,7 +43,8 @@ let use the machine.
   `reactions:write` scope.
 - **Claude's questions to you open on the machine.** In a turn from Slack, a question for the owner opens in Claude Code's
   own dialog, with choices to pick from, and a line in the thread says so. If nobody answers within 10 minutes, the dialog
-  closes and Claude asks in the thread. Other messages wait meanwhile. A question for anyone else is asked in the thread.
+  closes and Claude asks in the thread. Other messages wait meanwhile. A question for anyone else is asked in the thread. When
+  somebody else wrote the message, Claude has to confirm first that the question is for the owner.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
 - **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
   dropped.

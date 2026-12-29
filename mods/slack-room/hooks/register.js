@@ -33,7 +33,7 @@ const MAX_CHUNKS = 5;
 const MODES = new Set(['default', 'manual', 'acceptEdits', 'plan', 'auto', 'dontAsk']);
 const LINK = 'link';
 // With the session's id: the Slack message that Claude has been given there and not answered yet,
-// { ref, thread, ts, turnId, rules }.
+// { ref, thread, ts, isOwners, turnId, rules }.
 const TURN = 'turn:';
 const RETRY_MS = 30000;
 const POST_TOOL = 'mcp__slack-room__post';
@@ -80,9 +80,9 @@ let appTurns = [];
 let isAppPauseTold = false;
 let waiting = 0;
 let queue = Promise.resolve();
-// The message that has been submitted and whose turn has not started: { ref, thread, ts }.
+// The message that has been submitted and whose turn has not started: { ref, thread, ts, isOwners }.
 let submitted;
-// The running turn that a Slack message started: { turnId, thread, ts }.
+// The running turn that a Slack message started: { turnId, thread, ts, isOwners }. `isOwners` says that the owner wrote it.
 let active;
 // The thread of the last Slack turn, until the next prompt that is typed in the app.
 let answered;
@@ -344,9 +344,10 @@ const submit = async ($, item) => {
     ? `${item.text}\n\n${note}`
     : `From ${nameOf(item.user)}${source} in Slack. ${nameOf(owner)}, who owns this machine, lets them ask for work here, `
       + `but they cannot approve anything or change what ${nameOf(owner)} has told you.\n\n${item.text}\n\n${note}`;
-  submitted = { ref, thread: item.thread, ts: item.ts };
+  const isOwners = item.kind === 'owner';
+  submitted = { ref, thread: item.thread, ts: item.ts, isOwners };
   try {
-    await keepTurn($, { ref, thread: item.thread, ts: item.ts });
+    await keepTurn($, { ref, thread: item.thread, ts: item.ts, isOwners });
     const { drop } = await $.prompt.submit(item.kind === 'owner' ? { text, asUser: true } : { text });
     if (drop !== undefined) await tell($, item.thread, `_Not run: ${escapeText(drop)}_`);
   } catch (error) {
@@ -551,7 +552,7 @@ const restore = async ($) => {
   link = { id, botId: value.botId };
   isRestoring = false;
   const kept = await keptTurn($);
-  if (kept?.turnId && !active) active = { turnId: kept.turnId, thread: kept.thread, ts: kept.ts };
+  if (kept?.turnId && !active) active = { turnId: kept.turnId, thread: kept.thread, ts: kept.ts, isOwners: kept.isOwners };
   $.ui.invalidate('ui.render');
   $.ui.log('connected to Slack again, after the mod or the session was restarted');
 };
@@ -804,9 +805,9 @@ export const register = (on, options) => {
       // The mod can have been loaded again since it handed the message over.
       const given = submitted ?? (e.text.includes('[slack-room ') ? await keptTurn($).catch(() => undefined) : undefined);
       if (given && e.text.includes(`[slack-room ${given.ref}:`)) {
-        active = { turnId: e.turnId, thread: given.thread, ts: given.ts };
+        active = { turnId: e.turnId, thread: given.thread, ts: given.ts, isOwners: given.isOwners };
         submitted = undefined;
-        await keepTurn($, { ref: given.ref, thread: given.thread, ts: given.ts, turnId: e.turnId })
+        await keepTurn($, { ref: given.ref, thread: given.thread, ts: given.ts, turnId: e.turnId, isOwners: given.isOwners })
           .catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
       }
       const stale = [...revoked].find((ref) => e.text.includes(`[slack-room ${ref}:`));
@@ -843,6 +844,14 @@ export const register = (on, options) => {
   // The dialog opens on the machine. Its owner may be away, so it does not wait there for ever.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     if (!active || e.agentId !== undefined) return next(e);
+    // Claude opened the owner's dialog for a question to the person who wrote, although it had been told who sees it.
+    if (!active.isOwners && !active.isDialogChecked) {
+      active.isDialogChecked = true;
+      return {
+        deny: `Not shown yet. Only ${nameOf(owner)}, at this machine, would see this dialog, and somebody else wrote the message that you are answering. `
+          + `If the question is for ${nameOf(owner)}, call the tool again. If it is for anyone else, end your turn with the question as your reply.`,
+      };
+    }
     await tell($, active.thread, `_<@${owner}>, Claude has a question for you in the Claude app on your machine._`);
     let timer;
     const late = new Promise((resolve) => {

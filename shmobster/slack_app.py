@@ -813,7 +813,8 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             # else: another worker is already resuming this thread; it will
             # post the continuation, and a second note would be noise.
             return
-        client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
+        if reply:
+            client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
         # The resumed turn can park the next step, so its cards need posting
         # too -- otherwise the task stops one command later, for the same
         # reason it used to stop here.
@@ -846,18 +847,19 @@ def _peer_reply(channel, thread_ts, name, body):
     _data_turn(client, channel, thread_ts, context, peers.reply_turn_text(name, body), "a session reply")
 
 
-def _data_turn(client, channel, thread_ts, context, text, what):
+def _data_turn(client, channel, thread_ts, context, text, what, answers_turn=False):
     """Run `text`, which nobody typed, as a turn with no asker, and post the
     answer: nothing in it satisfies a trusted-user check."""
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts,
-                               user_id=None, surface=SlackSurface(client))
+                               user_id=None, surface=SlackSurface(client), answers_turn=answers_turn)
     except Exception as exc:  # noqa: BLE001 -- one clear line, as _turn does
         logging.exception("handler failed on %s: channel=%s thread=%s", what, channel, thread_ts)
         reply = handler.failure_line(exc)
     if reply is None or not _deliverable(client, channel, thread_ts):
         return
-    client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
+    if reply:
+        client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
     _post_pending(client, channel, thread_ts)
 
 
@@ -879,7 +881,8 @@ def _questions_answered(client, s):
         logging.warning("slack: no turn for the answers of [%s] in %s: %s", s["id"], channel, "; ".join(why))
         return
     context = _thread_context(client, channel, thread_ts, None)
-    _data_turn(client, channel, thread_ts, context, questions.turn_text(s, who), "answers to questions")
+    _data_turn(client, channel, thread_ts, context, questions.turn_text(s, who), "answers to questions",
+               answers_turn=True)
 
 
 @app.action(re.compile(r"^question_(pick_\d+|send|change|confirm)$"))
@@ -1058,7 +1061,9 @@ def _serve(event, say, client, logger, late):
         _mark_turn_end(client, channel, thread_ts, ts=event.get("ts"), failed=True)
         return
     try:
-        if reply is not None:    # None: past the spending cap, and told so this hour (#496)
+        # None: past the spending cap, and told so this hour (#496). "": it is out
+        # already, as an image or a question card.
+        if reply:
             say(thread_ts=thread_ts, **_reply_payload(reply))
             handler.fresh_thread_posted(channel, thread_ts, reply)
     except Exception:
@@ -1086,7 +1091,7 @@ def _serve(event, say, client, logger, late):
             logging.exception("could not post a dead-rung notice")
     # The question and the answer, into linked gateway conversations that
     # mirror this channel (#336). Off unless configured.
-    if reply is not None:
+    if reply:
         gateway_app.mirror_in(channel, event.get("text", ""), reply)
 
 

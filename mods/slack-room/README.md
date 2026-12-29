@@ -114,8 +114,8 @@ No message is run twice. So one that was still waiting behind another when the m
 
 1. Look for *Slack can message this session* above the prompt. If it is not there, type `/slack-connect`. That starts
    from now, so send your message again.
-2. If the line is there, check that you mentioned the bot in a message in the channel, or in a thread it is part of, and
-   that your Slack ID is in `people`.
+2. If the line is there, check that your message mentions the bot, and that your Slack ID is in `people`. Only in a thread
+   that began with a message to the bot, or from it, can you leave the mention out.
 3. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
 
 ## Check a machine first
@@ -134,6 +134,7 @@ uninstall it and delete those files.
 - The machine has to be awake, with the session open.
 - Plan approvals, trust dialogs and sandbox requests are answered on the machine.
 - Attached files are not passed on. Text replies only.
-- A mention inside a thread that the mod is not part of is not seen. Start with a message in the channel.
+- In a thread that somebody else started, every message to the bot has to mention it, and it can take about half a minute
+  to be seen, or longer if many threads have new replies. Only threads of the last 200 messages in the channel are read.
 - On a Team or Enterprise login, or a machine with managed settings, Claude Code does not let a mod that you install
   yourself answer tool requests. Messages and replies still work.

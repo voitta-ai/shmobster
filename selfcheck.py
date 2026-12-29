@@ -6773,15 +6773,27 @@ _rewriteq, _sq._rewrite = _sq._rewrite, lambda *a: False
 _oldenq()
 _was = _tsq()
 _sq.look(_chq)
-assert _tsq() != _was and _qs.get(_six, "CQ")["stale"] == _was
+assert _tsq() != _was and _qs.get(_six, "CQ")["stale"] == [_was]
+_oldenq()
+_was = [_was, _tsq()]
+_sq.look(_chq)   # moved once more while the first is still there: both stay on record
+assert _qs.get(_six, "CQ")["stale"] == _was
 _sq._rewrite, _chq.chat_delete, _nq = _rewriteq, lambda **k: _gone.append(k["ts"]), len(_chq.posts)
 _sq.look(_chq)
-assert _gone[-1] == _was and "stale" not in _qs.get(_six, "CQ") and len(_chq.posts) == _nq
+assert _gone[-2:] == _was and not _qs.get(_six, "CQ")["stale"] and len(_chq.posts) == _nq
 # Slack posted it, but its answer was lost: the copy is found and becomes the card, by a look or by a press on it.
+_botq, config.BOT_USER_ID = config.BOT_USER_ID, "UBOTQ"
+_copyq = {"blocks": [{"block_id": f"question_{_six}_1"}], "user": "UBOTQ"}
+for _i63, _fake in enumerate(({**_copyq, "user": "UASKED"}, {**_copyq, "blocks": [
+        {"block_id": "b1", "text": {"text": f"question_{_six}_1"}}]})):
+    _oldenq()
+    _was, _said[:] = _tsq(), [{**_fake, "ts": f"9{_i63}00.0"}]
+    _sq.look(_chq)
+    assert _tsq() == _was and len(_chq.posts) == _nq, "only this agent's own card is a copy"
 for _how in ("look", "press"):
     _oldenq()
     _was, _copy = _tsq(), f"{float(_tsq()) + 1000}"
-    _said[:] = [{"ts": _copy, "blocks": [{"block_id": f"question_{_six}_1"}]}]
+    _said[:] = [{**_copyq, "ts": _copy}]
     if _how == "look":
         _sq.look(_chq)
     else:
@@ -6799,6 +6811,7 @@ _chq.conversations_history = lambda **k: {
     "response_metadata": {"next_cursor": "" if k["cursor"] else "2"}}
 _sq.look(_chq)
 assert len(_chq.posts) == _nq + 1
+config.BOT_USER_ID = _botq
 # the queue turned off: all that wait go up, and no card is sent again
 _askline("seven"), _askline("eight")
 config.CHANNEL_POLICIES = {}

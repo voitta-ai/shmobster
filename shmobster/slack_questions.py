@@ -273,6 +273,14 @@ def _ask_again(client, set_id, channel):
         questions.release(set_id)
 
 
+def _is_card(m, set_id):
+    """Whether a message is a card of this set: this agent's own post, with a block named after
+    the set. The words in it prove nothing, since anyone can write the id."""
+    named = [b for b in m.get("blocks") or [] if f"_{set_id}" in str(b.get("block_id"))]
+    retval = bool(named and config.BOT_USER_ID) and m.get("user") == config.BOT_USER_ID
+    return retval
+
+
 def _newer(client, s):
     """What came into the channel after the card: (how many messages, the ts of a copy of this
     card or None). Replies in threads do not count, and neither do the lines for who joined or left."""
@@ -283,8 +291,7 @@ def _newer(client, s):
             if m.get("ts") == s["card_ts"]:
                 continue
             count += m.get("subtype") not in ("channel_join", "channel_leave", "group_join", "group_leave")
-            # Its blocks are named after the set.
-            if copy is None and f"_{s['id']}" in str(m.get("blocks")):
+            if copy is None and _is_card(m, s["id"]):
                 copy = m["ts"]
         cursor = (resp.get("response_metadata") or {}).get("next_cursor")
         if not cursor:
@@ -296,7 +303,7 @@ def _move_to(client, s, ts):
     """Make the card at `ts` the set's card, and take the one before it down. Returns the set,
     or None when that could not be saved. The one before is on record until it is down, so a
     restart in between leaves none behind."""
-    s = {**s, "stale": s["card_ts"], "card_ts": ts, "moved": time.time()}
+    s = {**s, "stale": (s.get("stale") or []) + [s["card_ts"]], "card_ts": ts, "moved": time.time()}
     if not questions.save(s):
         return None
     retval = _take_down(client, s)
@@ -304,18 +311,20 @@ def _move_to(client, s, ts):
 
 
 def _take_down(client, s):
-    """Remove the card that the set's card replaced. Returns the set."""
-    try:
-        client.chat_delete(channel=s["channel"], ts=s["stale"])
-        gone = True
-    except Exception as exc:  # noqa: BLE001 -- then it says so itself
-        logging.warning("questions: could not delete a moved card of [%s]: %s", s["id"], type(exc).__name__)
-        gone = "message_not_found" in str(exc) or _rewrite(client, s, s["stale"], *slack_blocks.question_note(
-            s, "This card is further down in the channel now."))
-    if gone:
-        s = {k: v for k, v in s.items() if k != "stale"}
-        questions.save(s)
-    return s
+    """Remove the cards that the set's card replaced. Returns the set, which keeps on record
+    those that Slack would neither delete nor change."""
+    left = []
+    for ts in s["stale"]:
+        try:
+            client.chat_delete(channel=s["channel"], ts=ts)
+        except Exception as exc:  # noqa: BLE001 -- then it says so itself
+            logging.warning("questions: could not delete a moved card of [%s]: %s", s["id"], type(exc).__name__)
+            if "message_not_found" not in str(exc) and not _rewrite(client, s, ts, *slack_blocks.question_note(
+                    s, "This card is further down in the channel now.")):
+                left.append(ts)
+    retval = {**s, "stale": left}
+    questions.save(retval)
+    return retval
 
 
 def _bring_down(client, set_id, channel):
@@ -344,7 +353,7 @@ def _bring_down(client, set_id, channel):
             return
         ts = _post_card(client, s)
         if _move_to(client, s, ts) is None:
-            _take_down(client, {**s, "stale": ts})   # the old card stays the one
+            _take_down(client, {**s, "stale": (s.get("stale") or []) + [ts]})   # the old card stays the one
             return
         logging.info("questions: the card of [%s] was buried; it is at the bottom again", set_id)
     finally:

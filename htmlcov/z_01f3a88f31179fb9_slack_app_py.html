@@ -54,9 +54,9 @@
             </div>
         </aside>
         <h2>
-            <span class="text">743 statements &nbsp;</span>
+            <span class="text">744 statements &nbsp;</span>
             <button type="button" class="run button_toggle_run" value="run" data-shortcut="r" title="Toggle lines run">0<span class="text"> run</span></button>
-            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">743<span class="text"> missing</span></button>
+            <button type="button" class="mis show_mis button_toggle_mis" value="mis" data-shortcut="m" title="Toggle lines missing">744<span class="text"> missing</span></button>
             <button type="button" class="exc show_exc button_toggle_exc" value="exc" data-shortcut="x" title="Toggle lines excluded">0<span class="text"> excluded</span></button>
         </h2>
         <p class="text">
@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_slack_blocks_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-29 04:34 +0000
+            created at 2026-12-29 19:35 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -1588,15 +1588,16 @@
     <p class="pln"><span class="n"><a id="t1506" href="#t1506">1506</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t1507" href="#t1507">1507</a></span><span class="t">    <span class="nam">slack_catchup</span><span class="op">.</span><span class="nam">start</span><span class="op">(</span><span class="nam">socket_mode</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">_found</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis mis2 show_mis"><span class="n"><a id="t1508" href="#t1508">1508</a></span><span class="t">                        <span class="key">lambda</span> <span class="nam">event</span><span class="op">,</span> <span class="nam">age</span><span class="op">:</span> <span class="nam">_ask_again</span><span class="op">(</span><span class="nam">event</span><span class="op">,</span> <span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">age</span><span class="op">)</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t1509" href="#t1509">1509</a></span><span class="t">    <span class="com"># Last, so nothing above can still stop the boot once a card is up.</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t1510" href="#t1510">1510</a></span><span class="t">    <span class="nam">reissue</span><span class="op">.</span><span class="nam">deliver</span><span class="op">(</span><span class="key">lambda</span> <span class="nam">channel</span><span class="op">:</span> <span class="str">&quot;:&quot;</span> <span class="key">not</span> <span class="key">in</span> <span class="nam">channel</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis mis2 show_mis"><span class="n"><a id="t1511" href="#t1511">1511</a></span><span class="t">                    <span class="key">lambda</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">thread_ts</span><span class="op">:</span> <span class="nam">_post_pending</span><span class="op">(</span><span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">thread_ts</span><span class="op">)</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis mis2 show_mis"><span class="n"><a id="t1512" href="#t1512">1512</a></span><span class="t">                    <span class="key">lambda</span> <span class="nam">row</span><span class="op">:</span> <span class="nam">_say_lost</span><span class="op">(</span><span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">row</span><span class="op">)</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t1513" href="#t1513">1513</a></span><span class="t">    <span class="nam">socket_mode</span><span class="op">.</span><span class="nam">start</span><span class="op">(</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t1514" href="#t1514">1514</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t1509" href="#t1509">1509</a></span><span class="t">    <span class="nam">slack_questions</span><span class="op">.</span><span class="nam">start</span><span class="op">(</span><span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">)</span>   <span class="com"># question cards that wait for their turn (#760)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t1510" href="#t1510">1510</a></span><span class="t">    <span class="com"># Last, so nothing above can still stop the boot once a card is up.</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t1511" href="#t1511">1511</a></span><span class="t">    <span class="nam">reissue</span><span class="op">.</span><span class="nam">deliver</span><span class="op">(</span><span class="key">lambda</span> <span class="nam">channel</span><span class="op">:</span> <span class="str">&quot;:&quot;</span> <span class="key">not</span> <span class="key">in</span> <span class="nam">channel</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis mis2 show_mis"><span class="n"><a id="t1512" href="#t1512">1512</a></span><span class="t">                    <span class="key">lambda</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">thread_ts</span><span class="op">:</span> <span class="nam">_post_pending</span><span class="op">(</span><span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">channel</span><span class="op">,</span> <span class="nam">thread_ts</span><span class="op">)</span><span class="op">,</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis mis2 show_mis"><span class="n"><a id="t1513" href="#t1513">1513</a></span><span class="t">                    <span class="key">lambda</span> <span class="nam">row</span><span class="op">:</span> <span class="nam">_say_lost</span><span class="op">(</span><span class="nam">app</span><span class="op">.</span><span class="nam">client</span><span class="op">,</span> <span class="nam">row</span><span class="op">)</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t1514" href="#t1514">1514</a></span><span class="t">    <span class="nam">socket_mode</span><span class="op">.</span><span class="nam">start</span><span class="op">(</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t1515" href="#t1515">1515</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t1516" href="#t1516">1516</a></span><span class="t"><span class="key">if</span> <span class="nam">__name__</span> <span class="op">==</span> <span class="str">&quot;__main__&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t1517" href="#t1517">1517</a></span><span class="t">    <span class="nam">main</span><span class="op">(</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t1516" href="#t1516">1516</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t1517" href="#t1517">1517</a></span><span class="t"><span class="key">if</span> <span class="nam">__name__</span> <span class="op">==</span> <span class="str">&quot;__main__&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t1518" href="#t1518">1518</a></span><span class="t">    <span class="nam">main</span><span class="op">(</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
 </main>
 <footer>
     <div class="content">
@@ -1606,7 +1607,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_slack_blocks_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-29 04:34 +0000
+            created at 2026-12-29 19:35 +0000
         </p>
     </div>
 </footer>

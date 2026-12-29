@@ -364,8 +364,10 @@ def settle(key):
 
 def add(command, channel, reason, refused=False, requester=None, thread_ts=None, payload=None):
     key = f"{_NONCE}-{next(_ids)}"
-    if requester and getattr(_TURN, "via_app", False) and not str(requester).startswith(APP_PREFIX):
-        requester = APP_PREFIX + requester
+    if getattr(_TURN, "via_app", False) and not str(requester or "").startswith(APP_PREFIX):
+        # With no person too (an unlisted app's post): "app:" alone, so the
+        # resume does not fall back to whoever approved (#752 review).
+        requester = APP_PREFIX + (requester or "")
     # Logged before the queue is touched, for the same reason pop logs before
     # the delete: scrub() is fail-closed, and a raise after the insert would
     # leave a request parked that no caller ever got an id for -- an orphan

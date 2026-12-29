@@ -241,7 +241,7 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # (#748): approving its command is not approving whatever it asks next.
     asker, via_app = approvals.requester_of(requester)
     retval = handle(text, thread_context=thread_context, channel=channel,
-                    thread_ts=thread_ts, user_id=asker or user_id, via_app=via_app,
+                    thread_ts=thread_ts, user_id=asker if via_app else (asker or user_id), via_app=via_app,
                     surface=surface, attachments=attachments, earlier_images=earlier_images,
                     resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
@@ -334,7 +334,7 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     try:
         # Noted while it runs, so an upgrade does not restart under it (#585).
         with busy.turn(channel, thread_ts):
-            approvals.app_turn(via_app and user_id)
+            approvals.app_turn(via_app)
             retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
                              earlier_images, via_app, thread_len, late, answers_turn)
     finally:
@@ -699,6 +699,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                         name, args, surface.client if surface is not None else None,
                         {"channel": channel, "policy": policy, "thread_ts": thread_ts},
                     )
+                elif name == "withdraw_questions" and via_app:
+                    # Taking a person's question card away is deciding for them (#752 review).
+                    result = ("REFUSED: this message was posted by an app; withdrawing a question card is the "
+                              "person's own decision. Nothing was withdrawn.")
                 elif name in questions.NAMES:
                     result = slack_questions.dispatch(
                         name, args, surface.client if surface is not None else None,

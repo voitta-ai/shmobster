@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_releases_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-29 19:47 +0000
+            created at 2026-12-29 20:09 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -159,7 +159,7 @@
     <p class="run"><span class="n"><a id="t77" href="#t77">77</a></span><span class="t"><span class="key">def</span> <span class="nam">_judge</span><span class="op">(</span><span class="nam">row</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t78" href="#t78">78</a></span><span class="t">    <span class="str">&quot;&quot;&quot;(ok, why, refused): whether the policy in force now leaves this request</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t79" href="#t79">79</a></span><span class="t"><span class="str">    for a human to decide, and the reason its new card gives.&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
-    <p class="mis show_mis"><span class="n"><a id="t80" href="#t80">80</a></span><span class="t">    <span class="nam">channel</span><span class="op">,</span> <span class="nam">requester</span> <span class="op">=</span> <span class="nam">row</span><span class="op">[</span><span class="str">&quot;channel&quot;</span><span class="op">]</span><span class="op">,</span> <span class="nam">row</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;requester&quot;</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
+    <p class="mis show_mis"><span class="n"><a id="t80" href="#t80">80</a></span><span class="t">    <span class="nam">channel</span><span class="op">,</span> <span class="nam">requester</span> <span class="op">=</span> <span class="nam">row</span><span class="op">[</span><span class="str">&quot;channel&quot;</span><span class="op">]</span><span class="op">,</span> <span class="nam">approvals</span><span class="op">.</span><span class="nam">requester_of</span><span class="op">(</span><span class="nam">row</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;requester&quot;</span><span class="op">)</span><span class="op">)</span><span class="op">[</span><span class="num">0</span><span class="op">]</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t81" href="#t81">81</a></span><span class="t">    <span class="nam">policy</span> <span class="op">=</span> <span class="nam">policy_mod</span><span class="op">.</span><span class="nam">resolve</span><span class="op">(</span><span class="nam">channel</span><span class="op">,</span> <span class="nam">requester</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t82" href="#t82">82</a></span><span class="t">    <span class="key">if</span> <span class="op">(</span><span class="nam">row</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;payload&quot;</span><span class="op">)</span> <span class="key">or</span> <span class="op">{</span><span class="op">}</span><span class="op">)</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;kind&quot;</span><span class="op">)</span> <span class="op">==</span> <span class="str">&quot;mcp&quot;</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
     <p class="mis show_mis"><span class="n"><a id="t83" href="#t83">83</a></span><span class="t">        <span class="nam">ok</span><span class="op">,</span> <span class="nam">why</span> <span class="op">=</span> <span class="nam">mcp</span><span class="op">.</span><span class="nam">recheck</span><span class="op">(</span><span class="nam">row</span><span class="op">[</span><span class="str">&quot;payload&quot;</span><span class="op">]</span><span class="op">,</span> <span class="nam">policy</span><span class="op">)</span>&nbsp;</span><span class="r"></span></p>
@@ -280,7 +280,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_releases_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-29 19:47 +0000
+            created at 2026-12-29 20:09 +0000
         </p>
     </div>
 </footer>

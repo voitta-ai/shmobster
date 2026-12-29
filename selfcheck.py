@@ -6491,9 +6491,66 @@ _rq = _sq.dispatch("ask_questions", _askq, _cq, _ctxq)
 _idq = _rq.split("[", 1)[1].split("]", 1)[0]
 assert "Withdrawn" in _sq.dispatch("withdraw_questions", {"set_id": _idq}, _cq, _ctxq)
 assert "withdrawn" in _cq.updates[-1]["text"] and not state.get("questions")
+# Asked for in the channel itself (#749): one card there, which moves from question to
+# question, and the confirmed list also in the request's thread, where the asker reads it.
+_chq, _chctx = _SlackQ(), {**_ctxq, "in_channel": True}
+
+
+def _presschq(action_id, value, typed="", ticks=(), user="UASKED"):
+    _id, _at = value.split(":")[:2]     # the card on show, which can be behind the saved set
+    vals = {slack_blocks.words_block(_id, _at): {slack_blocks.WORDS: {"value": typed}},
+            slack_blocks.ticks_block(_id, _at): {
+                slack_blocks.TICKS: {"selected_options": [{"value": str(i)} for i in ticks]}}}
+    action = ({"action_id": action_id, "selected_option": {"value": value}} if action_id == "question_change"
+              else {"action_id": action_id, "value": value})
+    retval = _sq.press({"channel": {"id": "CQ"}, "user": {"id": user}, "state": {"values": vals},
+                        "message": {"ts": "1.0"}}, _chq, action)
+    return retval
+
+
+_rq = _sq.dispatch("ask_questions", _askq, _chq, _chctx)
+assert "up in the channel" in _rq and "thread_ts" not in _chq.posts[0], _chq.posts[0]
+_idq = next(iter(state.get("questions")))
+_presschq("question_pick_0", f"{_idq}:0:0", user="UTRUSTQ")
+assert not _chq.updates and "changed nothing" in _chq.whispers[-1]
+_presschq("question_pick_0", f"{_idq}:0:0")
+_movedq = _chq.updates[-1]
+assert _movedq["ts"] == "1.0" and len(_chq.posts) == 1, "no second card in the channel"
+assert ("Got it, question 1" in _movedq["text"] and "Question 2 of 2" in _movedq["text"]
+        and "<@UASKED>" in _movedq["text"]), _movedq["text"]
+# a card Slack did not change can be pressed again: what it shows still counts
+_updq = _chq.chat_update
+
+
+def _failq(**k):
+    raise RuntimeError("down")
+
+
+_chq.chat_update = _failq
+_presschq("question_send", f"{_idq}:1", typed="Us")
+assert "press the button again" in _chq.whispers[-1]
+_chq.chat_update = _updq
+_presschq("question_send", f"{_idq}:1", typed="Us", ticks=(1,))
+assert "Are they right?" in _chq.updates[-1]["text"] and len(_chq.posts) == 1
+_presschq("question_change", f"{_idq}:0")
+assert "Question 1 of 2" in _chq.updates[-1]["text"] and "Got it" not in _chq.updates[-1]["text"]
+_presschq("question_pick_1", f"{_idq}:0:1")
+assert "Are they right?" in _chq.updates[-1]["text"] and len(_chq.posts) == 1
+_doneq = _presschq("question_confirm", f"{_idq}:")
+assert _doneq and "confirmed" in _chq.updates[-1]["text"] and not state.get("questions")
+assert _chq.posts[-1]["thread_ts"] == "t" and "confirmed" in _chq.posts[-1]["text"] and len(_chq.posts) == 2
+# a set saved before #749 has no such field and goes on in its thread
+_oldq = _SlackQ()
+_sq.dispatch("ask_questions", _askq, _oldq, _ctxq)
+state.update("questions", lambda cur: {k: {f: x for f, x in v.items() if f != "in_channel"} for k, v in cur.items()},
+             default={})
+_pressq(_oldq, "question_pick_0")
+assert len(_oldq.posts) == 2 and _oldq.posts[1]["thread_ts"] == "t"
+state.update("questions", lambda cur: {}, default={})
 # the ingest gives the turn no asker
 _srcq = open("shmobster/slack_app.py").read()
 assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client))" in _srcq
+assert "SlackSurface(client, in_channel=not in_thread)" in _srcq
 state._PATH, config.TRUSTED_USERS = _saved_q
 
 print(f"selfcheck OK -- shmobster {_b}")

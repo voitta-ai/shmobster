@@ -864,7 +864,7 @@ def _data_turn(client, channel, thread_ts, context, text, what):
 def _questions_answered(client, s):
     """Confirmed answers (#742) go to whoever asked: the Claude session named
     when they were asked, else this agent, as a turn in the thread. The list is
-    in the thread already, so what fails here loses no answer."""
+    there already, so what fails here loses no answer."""
     channel, thread_ts, who = s["channel"], s["thread_ts"], f"<@{s['person']}>"
     if s.get("session"):
         agent = config.AGENT_LABEL or "shmobster"
@@ -1038,7 +1038,7 @@ def _serve(event, say, client, logger, late):
     failed = False
     try:
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
-                               surface=SlackSurface(client), attachments=parts,
+                               surface=SlackSurface(client, in_channel=not in_thread), attachments=parts,
                                earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
                                thread_len=_thread_len(msgs), late=late,
                                app_user=event.get("user") if via_app else None)

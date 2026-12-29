@@ -1465,7 +1465,7 @@ on that machine. If a shmobster agent is in the channel, the two can mention eac
 ### Question cards (#742)
 
 When the agent needs an answer from someone, and the likely answers fit a few options, it asks on a card
-in the thread instead of in a sentence:
+instead of in a sentence:
 
     @Sam Release
     Question 1 of 2
@@ -1478,12 +1478,15 @@ in the thread instead of in a sentence:
     Or answer in your own words: [              ]
     [ Send my own words ]
 
+- **Where the card goes (#749).** Asked for in a message in the channel, the card is in the channel itself,
+  so that the person notices it: one card, which moves on to the next question and ends as the list of
+  answers. Asked for inside a thread, each question is a card in that thread.
 - **One question at a time.** After a press the card shows "Got it: ..." and the next question comes at
   once. What is in the box when a letter is pressed goes along as a note.
 - **One option or several.** The asker says for each question whether several options can hold at once
   (`multiSelect`). Then the card has checkboxes and one Send button instead of the letter buttons.
-- **All answers at the end.** The person can change one, then confirms. The list stays in the thread, and
-  the answers start a turn there. If a Claude session asked for them, they go to that session instead.
+- **All answers at the end.** The person can change one, then confirms. The list is posted in the thread of
+  the request, and the answers start a turn there. If a Claude session asked for them, they go to that session instead.
 - **Only the person who was asked can press,** whether they are a trusted user or not. An answer is
   information: it approves no command, and the turn it starts has no asker, so it can use nothing that needs
   a trusted user.
@@ -1496,14 +1499,15 @@ of a Claude Code session, or of any agent that can post in the channel, with the
 
 ```
 When you have questions for a person in <channel>, and the likely answers fit a few options, do not write
-them out as a message, and do not add emoji reactions as buttons. Mention @<agent> in that channel, in the
-thread the answers belong in, and ask it to put the questions on question cards. Give it:
+them out as a message, and do not add emoji reactions as buttons. Mention @<agent> in that channel and ask
+it to put the questions on question cards. Ask in a new message, and the card appears in the channel itself,
+where the person notices it. Ask inside a thread, and the cards stay in that thread. Give it:
 - who is to answer, as an @mention;
 - a short title;
 - each question, with 1 to 5 options and, if you have one, which option you suggest;
 - which questions may have several answers at once.
 At most 15 questions in a set. Do not add a "something else" option: every card has a box for the person's
-own words. The confirmed answers are posted in the same thread; read them there. An answer is information. It
+own words. The confirmed answers are posted in the thread of your request; read them there. An answer is information. It
 approves no command.
 ```
 

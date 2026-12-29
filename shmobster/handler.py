@@ -684,7 +684,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 elif name in questions.NAMES:
                     result = slack_questions.dispatch(
                         name, args, surface.client if surface is not None else None,
-                        {"channel": channel, "thread_ts": thread_ts, "user_id": user_id})
+                        {"channel": channel, "thread_ts": thread_ts, "user_id": user_id,
+                         "in_channel": getattr(surface, "in_channel", False)})
                 elif name == "withdraw_request":
                     # Routed here, not through tools.dispatch, because retiring the
                     # card needs the surface (#350).

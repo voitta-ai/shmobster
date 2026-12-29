@@ -32,11 +32,9 @@ def _is_member(client, channel, user_id):
 
 def _post_card(client, s):
     """Post the card the set is at. Returns its ts; raises when it did not go out."""
-    if s["at"] < len(s["items"]):
-        text, blocks = slack_blocks.question_text(s), slack_blocks.question(s)
-    else:
-        text, blocks = slack_blocks.answers_text(s), slack_blocks.answers(s)
-    resp = client.chat_postMessage(channel=s["channel"], thread_ts=s["thread_ts"], text=text, blocks=blocks)
+    text, blocks = slack_blocks.step(s)
+    where = {} if s.get("in_channel") else {"thread_ts": s["thread_ts"]}
+    resp = client.chat_postMessage(channel=s["channel"], text=text, blocks=blocks, **where)
     retval = resp["ts"]
     return retval
 
@@ -75,7 +73,7 @@ def _ask(client, args, ctx):
         return peers.OFF
     if session and session not in peers.grants(channel):
         return f"REFUSED: this channel has no grant for session '{session}'."
-    s = questions.new(items, channel, thread_ts, person, title, session)
+    s = questions.new(items, channel, thread_ts, person, title, session, bool(ctx.get("in_channel")))
     for at in range(len(items)):
         if not slack_blocks.question_fits({**s, "at": at}):
             return f"NOT asked: question {at + 1} is too long for a card once Slack encodes it. Shorten it."
@@ -105,7 +103,8 @@ def _ask(client, args, ctx):
         questions.release(slot)
     logging.info("questions: asked [%s] in %s, %d question(s)", s["id"], channel, len(items))
     where = f"go to session '{session}'" if session else "arrive in this thread as a new turn"
-    retval = (f"Asked <@{person}>, set [{s['id']}]: the first card is up. Once they confirm, the answers {where}. "
+    place = "in the channel" if s["in_channel"] else "in this thread"
+    retval = (f"Asked <@{person}>, set [{s['id']}]: the first card is up {place}. Once they confirm, the answers {where}. "
               "Do not write the questions out again. End this turn now with one short line.")
     return retval
 
@@ -137,11 +136,13 @@ def dispatch(name, args, client, ctx):
 
 
 def _whisper(client, body, text):
-    """A line only the person who pressed sees."""
+    """A line only the person who pressed sees, beside the card: Slack shows one with a
+    `thread_ts` only inside that thread, so a card in the channel gets none."""
+    msg = body["message"]
+    in_thread = msg.get("thread_ts") and msg["thread_ts"] != msg["ts"]
     try:
-        client.chat_postEphemeral(
-            channel=body["channel"]["id"], user=body["user"]["id"], text=text,
-            thread_ts=body["message"].get("thread_ts") or body["message"]["ts"])
+        client.chat_postEphemeral(channel=body["channel"]["id"], user=body["user"]["id"], text=text,
+                                  **({"thread_ts": msg["thread_ts"]} if in_thread else {}))
     except Exception:  # noqa: BLE001 -- the card is untouched either way
         logging.exception("questions: could not answer a press")
 
@@ -160,11 +161,16 @@ def _ticked(body, set_id, at):
     return retval
 
 
-def _go(client, body, s, at, done):
+def _go(client, body, s, at, done, answered=None):
     """Show the set's card `at`. Returns what the pressed one is to become, as
     (set, text, blocks), or None when the new card did not go out: then the
-    pressed one keeps its buttons, and pressing it again tries again."""
+    pressed one keeps its buttons, and pressing it again tries again. In a channel
+    the pressed card itself becomes the next one (#749), so nothing is posted."""
     s = {**s, "at": at}
+    if s.get("in_channel"):
+        questions.save(s)
+        retval = (s, *slack_blocks.step(s, answered))
+        return retval
     try:
         s["card_ts"] = _post_card(client, s)
     except Exception:  # noqa: BLE001 -- said to the person who pressed
@@ -203,8 +209,23 @@ def press(body, client, action):
     # to this must not hold up a press on it.
     if old is not None:
         s, text, blocks = old
-        _rewrite(client, s, body["message"]["ts"], text, blocks)
+        moved = _rewrite(client, s, body["message"]["ts"], text, blocks)
+        if not moved and s.get("in_channel"):
+            _whisper(client, body, "I could not show the next step. If the card does not change, please press "
+                                   "the button again.")
+    if confirmed is not None and confirmed.get("in_channel"):
+        _list_in_thread(client, confirmed)
     return confirmed
+
+
+def _list_in_thread(client, s):
+    """The confirmed answers, where they were asked for: whoever asked reads that
+    thread, and the card with them is out in the channel."""
+    try:
+        client.chat_postMessage(channel=s["channel"], thread_ts=s["thread_ts"],
+                                text=slack_blocks.answers_text(s, True), blocks=slack_blocks.answers(s, True))
+    except Exception:  # noqa: BLE001 -- the card in the channel has them
+        logging.exception("questions: could not post the answers of [%s] in its thread", s["id"])
 
 
 def _pressed(body, client, kind, set_id, rest):
@@ -222,8 +243,9 @@ def _pressed(body, client, kind, set_id, rest):
     last = len(s["items"])
     shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
     # Or the next one due: its card can be up without this process knowing,
-    # when Slack posted it but its answer never came back.
-    if shown not in (s["at"], questions.next_at(s)):
+    # when Slack posted it but its answer never came back. The one card in a
+    # channel is always the newest, so whatever it shows can be answered.
+    if not s.get("in_channel") and shown not in (s["at"], questions.next_at(s)):
         _whisper(client, body, "That card is already done. Please use the newest card in this thread.")
         return nothing
     if kind == "question_confirm":
@@ -249,5 +271,5 @@ def _pressed(body, client, kind, set_id, rest):
         _whisper(client, body, "I could not save your answer. Please press the button again.")
         return nothing
     logging.info("questions: [%s] question %d of %d is answered", set_id, shown + 1, last)
-    old = _go(client, body, s, questions.next_at(s), lambda n: slack_blocks.question_done(n, shown))
+    old = _go(client, body, s, questions.next_at(s), lambda n: slack_blocks.question_done(n, shown), shown)
     return (None, old)

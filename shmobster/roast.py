@@ -417,6 +417,8 @@ def request(channel, asker, target, via_app=False, now=None):
             # may come after some reached the room (#740 review). A lost roast
             # costs a week; a second one would pile on.
             logging.warning("roast: requested one in %s may not have been posted; the request stays used", channel)
+            _POST[0](channel, "The roast you asked for may not have gone out (posting it failed). The request "
+                     "still counts this week, since part of it may have been posted.")
     threading.Thread(target=run, name="roast-request", daemon=True).start()
     logging.info("roast: requested in %s", channel)
     retval = (f"accepted: a roast of {identity.mention(member, channel)} is being written and will be posted "

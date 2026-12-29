@@ -6556,9 +6556,34 @@ state.update("questions", lambda cur: {k: {f: x for f, x in v.items() if f != "i
 _pressq(_oldq, "question_pick_0")
 assert len(_oldq.posts) == 2 and _oldq.posts[1]["thread_ts"] == "t"
 state.update("questions", lambda cur: {}, default={})
+# A card, or the list of confirmed answers, needs no line of its own under it: the turn
+# posts nothing. A set that was refused, or any other turn, is never silent.
+from shmobster.surface import SlackSurface as _SurfQ
+_savedllmq = llm.complete
+
+
+def _turnq(args, answer, **k):
+    """One turn: a call to ask_questions with `args`, if any, and then `answer`."""
+    msgs = [_FakeMsg(content=answer)]
+    if args:
+        msgs.insert(0, _FakeMsg(tool_calls=[_FakeCall("q1", "ask_questions", json.dumps(args))]))
+    llm.complete = lambda messages, tools=None: msgs.pop(0)
+    try:
+        retval = handler.handle("ask them", channel="CQ", thread_ts="tq", surface=_SurfQ(_SlackQ(), True), **k)
+    finally:
+        llm.complete = _savedllmq
+        state.update("questions", lambda cur: {}, default={})
+    return retval
+
+
+assert _turnq(_askq, _qs.QUIET) == ""
+assert "by Friday" in _turnq(_askq, "The other part is done by Friday.")
+assert _turnq({**_askq, "person": "UOTHER"}, _qs.QUIET), "nothing went up, so silence would hide it"
+assert _turnq(None, _qs.QUIET) and _turnq(None, _qs.QUIET, answers_turn=True) == ""
+assert _qs.QUIET in _qs.turn_text(_doneq, "x")
 # the ingest gives the turn no asker
 _srcq = open("shmobster/slack_app.py").read()
-assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client))" in _srcq
+assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client), answers_turn=" in _srcq
 assert "SlackSurface(client, in_channel=not in_thread)" in _srcq
 state._PATH, config.TRUSTED_USERS = _saved_q
 

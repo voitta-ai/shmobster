@@ -1487,6 +1487,8 @@ instead of in a sentence:
   (`multiSelect`). Then the card has checkboxes and one Send button instead of the letter buttons.
 - **All answers at the end.** The person can change one, then confirms. The list is posted in the thread of
   the request, and the answers start a turn there. If a Claude session asked for them, they go to that session instead.
+- **No extra lines.** The agent does not announce a card or its answers: the request gets :eyes: when it is
+  seen and :white_check_mark: when the card is up. What goes wrong is said in words.
 - **Only the person who was asked can press,** whether they are a trusted user or not. An answer is
   information: it approves no command, and the turn it starts has no asker, so it can use nothing that needs
   a trusted user.

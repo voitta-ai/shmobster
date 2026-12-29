@@ -309,7 +309,8 @@ def fresh_thread_posted(channel, thread_ts, reply):
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None):
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None,
+           answers_turn=False):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496).
 
@@ -321,12 +322,17 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
 
     `app_user` is the token owner of a message an app posted with a person's
     token, where `user_id` is None because it does not count as them. Only a
-    roast request reads it."""
+    roast request reads it.
+
+    `answers_turn` marks the turn that confirmed answers to question cards start.
+
+    Returns the reply; None when there is none to post; "" when what there was to
+    say is already out (an image with its caption, a question card)."""
     try:
         # Noted while it runs, so an upgrade does not restart under it (#585).
         with busy.turn(channel, thread_ts):
             retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                             earlier_images, via_app, thread_len, late, app_user)
+                             earlier_images, via_app, thread_len, late, app_user, answers_turn)
     finally:
         spend.end()
     return retval
@@ -370,7 +376,8 @@ def _complete(messages, until, tools=None):
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None):
+            earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None,
+            answers_turn=False):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -389,6 +396,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # (#471): then a blank answer posts nothing, rather than a second message
     # that only confirms the first.
     sent_image = []
+    asked = []      # question sets put up in this turn (#742): the card can be the whole answer
     tool_schemas = list(tools.TOOLS)
     if surface is not None:
         # The slack tools read and post through a Slack client, so only a Slack
@@ -609,6 +617,11 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         if sent_image and not (answer or "").strip() and not capped:
             retval = ""
             return retval
+        # Only after a card went up, or in the turn that confirmed answers start:
+        # anywhere else silence would hide that something is missing.
+        if (asked or answers_turn) and questions.is_quiet(answer) and not capped:
+            retval = ""
+            return retval
         retval = _finalize(answer, steps, capped)
         if _usage:
             retval += "\n\n" + _usage
@@ -686,6 +699,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                         name, args, surface.client if surface is not None else None,
                         {"channel": channel, "thread_ts": thread_ts, "user_id": user_id,
                          "in_channel": getattr(surface, "in_channel", False)})
+                    if result.startswith("Asked "):
+                        asked.append(True)
                 elif name == "withdraw_request":
                     # Routed here, not through tools.dispatch, because retiring the
                     # card needs the surface (#350).

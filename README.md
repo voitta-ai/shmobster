@@ -1521,6 +1521,9 @@ instead of in a sentence:
   a trusted user.
 - **A restart does not lose them.** Open questions are in the state file, credentials removed, for up to 30
   days. One person has at most one open set in a thread; the agent can take a set back.
+- **It stands out while it waits (#763).** An open card has a headline and a small moving picture. Both go away
+  once the answers are confirmed or the set is withdrawn. In Slack, each person can stop moving pictures
+  under *Preferences > Accessibility*.
 - **One card at a time, if you want (#760).** With `"question_queue": true` in a channel's own policy entry, a new
   set waits while a card is open there, in a thread or in the channel, and the asker is told that it is queued.
   - The next card goes up by itself once the open one is confirmed or withdrawn.

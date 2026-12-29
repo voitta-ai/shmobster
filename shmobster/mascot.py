@@ -42,6 +42,12 @@ def avatar_file():
     return retval
 
 
+def question_url():
+    """The moving picture on a question card that waits for an answer (#763)."""
+    retval = _default_url("question.gif")
+    return retval
+
+
 def dance_url():
     retval = config.MASCOT.get("dance_url") or _default_url("dance.gif")
     return retval

@@ -32,11 +32,27 @@ def _is_member(client, channel, user_id):
         return None
 
 
+def _put(send, blocks, **where):
+    """Send a card. Slack fetches its picture itself and refuses the whole card when it
+    cannot, so then the card goes out without the picture (#763)."""
+    try:
+        retval = send(blocks=blocks, **where)
+    except Exception as exc:
+        plain = slack_blocks.without_picture(blocks)
+        # Slack's own code for it, never the text: after any other failure the card may be up.
+        code = (getattr(exc, "response", None) or {}).get("error")
+        if plain == blocks or code != "invalid_blocks":
+            raise
+        logging.warning("questions: Slack refused a card with its picture; sending it without")
+        retval = send(blocks=plain, **where)
+    return retval
+
+
 def _post_card(client, s):
     """Post the card the set is at. Returns its ts; raises when it did not go out."""
     text, blocks = slack_blocks.step(s)
     where = {} if s.get("in_channel") else {"thread_ts": s["thread_ts"]}
-    resp = client.chat_postMessage(channel=s["channel"], text=text, blocks=blocks, **where)
+    resp = _put(client.chat_postMessage, blocks, channel=s["channel"], text=text, **where)
     retval = resp["ts"]
     return retval
 
@@ -44,7 +60,7 @@ def _post_card(client, s):
 def _rewrite(client, s, ts, text, blocks):
     """Replace a card that has done its work. Whether it was replaced."""
     try:
-        client.chat_update(channel=s["channel"], ts=ts, text=text, blocks=blocks)
+        _put(client.chat_update, blocks, channel=s["channel"], ts=ts, text=text)
         retval = True
     except Exception:  # noqa: BLE001 -- a card left as it was says so when pressed
         logging.exception("questions: could not rewrite a card of [%s]", s["id"])

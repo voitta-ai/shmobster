@@ -25,6 +25,8 @@ from . import redact, state
 
 _KEY = "questions"
 _KEEP = 30 * 86400          # an open set nobody finished is dropped after this
+BURIED = 15                 # there too, a card goes back to the bottom under this many newer messages (#766),
+QUIET_FOR = 3600            # but not within an hour of a press, or of the last time it was put there
 ASK_AGAIN = 86400           # in a channel with a queue (#760), a card without an answer is sent again after this
 MAX_QUESTIONS = 15          # with MAX_*, keeps the summary under Slack's 50 blocks
 MAX_OPTIONS = 5
@@ -240,6 +242,13 @@ def due(s):
 def is_overdue(s):
     """Whether the card has been up for a day, and nobody answered on it in that time."""
     retval = time.time() - (s.get("touched") or s.get("created", 0)) >= ASK_AGAIN
+    return retval
+
+
+def may_move(s):
+    """Whether the card is one in the channel itself that nobody has used for a while."""
+    last = max(s.get("touched") or s.get("created", 0), s.get("moved") or 0)
+    retval = bool(s.get("in_channel") and s.get("card_ts")) and time.time() - last >= QUIET_FOR
     return retval
 
 

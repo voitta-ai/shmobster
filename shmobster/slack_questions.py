@@ -160,6 +160,8 @@ def _withdraw(client, args, ctx):
         s = questions.get(set_id, ctx.get("channel"))
         if s is None:
             return f"no set [{set_id}] is open in this channel"
+        if s.get("stale") and slack_privacy.closed(client, s["channel"]) is None:
+            _take_down(client, s)
         if not questions.drop(set_id):
             return "NOT withdrawn: this could not be saved on this host."
         if s.get("card_ts") and slack_privacy.closed(client, s["channel"]) is None:
@@ -273,14 +275,103 @@ def _ask_again(client, set_id, channel):
         questions.release(set_id)
 
 
+def _is_card(m, set_id):
+    """Whether a message is a card of this set: this agent's own post, with a block named after
+    the set. The words in it prove nothing, since anyone can write the id."""
+    named = [b for b in m.get("blocks") or [] if f"_{set_id}" in str(b.get("block_id"))]
+    retval = bool(named and config.BOT_USER_ID) and m.get("user") == config.BOT_USER_ID
+    return retval
+
+
+def _newer(client, s):
+    """What came into the channel after the card: (how many messages, the ts of a copy of this
+    card or None). Replies in threads do not count, and neither do the lines for who joined or left."""
+    count, copy, cursor = 0, None, None
+    while True:   # to the end: a copy may be anywhere, and the card is there for a day at most
+        resp = client.conversations_history(channel=s["channel"], oldest=s["card_ts"], limit=200, cursor=cursor)
+        for m in resp.get("messages") or []:
+            if m.get("ts") == s["card_ts"]:
+                continue
+            count += m.get("subtype") not in ("channel_join", "channel_leave", "group_join", "group_leave")
+            if copy is None and _is_card(m, s["id"]):
+                copy = m["ts"]
+        cursor = (resp.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            break
+    return count, copy
+
+
+def _move_to(client, s, ts):
+    """Make the card at `ts` the set's card, and take the one before it down. Returns the set,
+    or None when that could not be saved. The one before is on record until it is down, so a
+    restart in between leaves none behind."""
+    s = {**s, "stale": (s.get("stale") or []) + [s["card_ts"]], "card_ts": ts, "moved": time.time()}
+    if not questions.save(s):
+        return None
+    retval = _take_down(client, s)
+    return retval
+
+
+def _take_down(client, s):
+    """Remove the cards that the set's card replaced. Returns the set, which keeps on record
+    those that Slack would neither delete nor change."""
+    left = []
+    for ts in s["stale"]:
+        try:
+            client.chat_delete(channel=s["channel"], ts=ts)
+        except Exception as exc:  # noqa: BLE001 -- then it says so itself
+            logging.warning("questions: could not delete a moved card of [%s]: %s", s["id"], type(exc).__name__)
+            if "message_not_found" not in str(exc) and not _rewrite(client, s, ts, *slack_blocks.question_note(
+                    s, "This card is further down in the channel now.")):
+                left.append(ts)
+    retval = {**s, "stale": left}
+    questions.save(retval)
+    return retval
+
+
+def _bring_down(client, set_id, channel):
+    """Put a buried card at the bottom of the channel again (#766). Slack cannot move a message,
+    so it is posted anew, which notifies the person, and then the old one is deleted."""
+    if not questions.hold(set_id):
+        return
+    try:
+        s = questions.get(set_id, channel)
+        if s is None or s.get("waiting"):
+            return
+        if s.get("stale"):
+            s = _take_down(client, s)
+        if not questions.may_move(s):
+            return
+        count, copy = _newer(client, s)
+        # Slack posted it the last time, but its answer never came back.
+        if copy:
+            _move_to(client, s, copy)
+            return
+        if count < questions.BURIED:
+            return
+        # The hour counts from here even if Slack refuses, so that nothing is tried every minute.
+        s = {**s, "moved": time.time()}
+        if not questions.save(s):
+            return
+        ts = _post_card(client, s)
+        if _move_to(client, s, ts) is None:
+            _take_down(client, {**s, "stale": (s.get("stale") or []) + [ts]})   # the old card stays the one
+            return
+        logging.info("questions: the card of [%s] was buried; it is at the bottom again", set_id)
+    finally:
+        questions.release(set_id)
+
+
 def look(client):
-    """One look at every channel's queue: cards that are overdue, and the next one due."""
+    """One look at every channel's queue: cards that are overdue or buried, and the next one due."""
     for channel in questions.channels():
         try:
             if policy_mod.question_queue(channel) and slack_privacy.closed(client, channel) is None:
                 for s in questions.shown(channel):
                     if questions.is_overdue(s):
                         _ask_again(client, s["id"], channel)
+                    elif s.get("stale") or questions.may_move(s):
+                        _bring_down(client, s["id"], channel)
         except Exception:  # noqa: BLE001 -- one channel must not cost the others
             logging.exception("questions: could not look at the queue of %s", channel)
         advance(client, channel)
@@ -338,7 +429,7 @@ def _go(client, body, s, at, done, answered=None):
     (set, text, blocks), or None when the new card did not go out: then the
     pressed one keeps its buttons, and pressing it again tries again. In a channel
     the pressed card itself becomes the next one (#749), so nothing is posted."""
-    s = {**s, "at": at}
+    s = {**s, "at": at, "touched": time.time()}
     if s.get("in_channel"):
         questions.save(s)
         retval = (s, *slack_blocks.step(s, answered))
@@ -414,11 +505,18 @@ def _pressed(body, client, kind, set_id, rest):
         _whisper(client, body, f"These questions are for <@{s['person']}>, so your press changed nothing. "
                                "You can write in the thread instead.")
         return nothing
-    # A card that was taken down after a day, but that Slack would not change.
-    replaced = s.get("in_channel") and s.get("place") and s.get("card_ts") not in (None, body["message"]["ts"])
+    # A copy further down, that Slack posted without this process knowing (#766), is the card now.
+    if s.get("in_channel") and s.get("card_ts") and not s.get("waiting") and (
+            float(body["message"]["ts"]) > float(s["card_ts"])):
+        s = _move_to(client, s, body["message"]["ts"]) or s
+    # A card that was taken down after a day or moved, but that Slack would not change.
+    replaced = s.get("in_channel") and (s.get("place") or s.get("moved")) and s.get("card_ts") not in (None, body["message"]["ts"])
     if s.get("waiting") or replaced:
         _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing
+    # Whatever comes of the press, somebody is on this card, so it stays where it is (#766).
+    s = {**s, "touched": time.time()}
+    questions.save(s)
     last = len(s["items"])
     shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
     # Or the next one due: its card can be up without this process knowing,
@@ -432,6 +530,8 @@ def _pressed(body, client, kind, set_id, rest):
         if not _rewrite(client, s, body["message"]["ts"], text, blocks):
             _whisper(client, body, "I could not record that. Please press Confirm again.")
             return nothing
+        if s.get("stale"):
+            _take_down(client, s)   # the last try: once the set is gone, a press there says it is no longer open
         questions.drop(set_id)
         logging.info("questions: [%s] is confirmed", set_id)
         return (s, None)

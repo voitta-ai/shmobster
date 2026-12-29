@@ -87,6 +87,27 @@ _MAX = 50
 # that did run.
 _INFLIGHT = {}  # request id -> the request dict
 _LOCK = threading.Lock()
+# Set for the length of a turn that an app posted in its person's name (#748).
+# A request parked in such a turn records its requester as APP_PREFIX + id, so
+# every route a resume takes -- an ingest, the deferred outcome, the state file
+# after a restart, a reissue -- carries the provenance with the id, and the
+# resumed turn is again an app's: it asks as the person and decides nothing.
+APP_PREFIX = "app:"
+_TURN = threading.local()
+
+
+def app_turn(on):
+    """Mark (or unmark) the current thread's turn as an app's post (#748)."""
+    _TURN.via_app = bool(on)
+
+
+def requester_of(requester):
+    """(person id, via_app) for a recorded requester (#748)."""
+    if isinstance(requester, str) and requester.startswith(APP_PREFIX):
+        retval = (requester[len(APP_PREFIX):] or None, True)
+    else:
+        retval = (requester, False)
+    return retval
 # The state-file key of the saved queue (#589). By config file, because two
 # instances started from one clone share the state file, and one must never
 # re-issue the other's live cards.
@@ -343,6 +364,10 @@ def settle(key):
 
 def add(command, channel, reason, refused=False, requester=None, thread_ts=None, payload=None):
     key = f"{_NONCE}-{next(_ids)}"
+    if getattr(_TURN, "via_app", False) and not str(requester or "").startswith(APP_PREFIX):
+        # With no person too (an unlisted app's post): "app:" alone, so the
+        # resume does not fall back to whoever approved (#752 review).
+        requester = APP_PREFIX + (requester or "")
     # Logged before the queue is touched, for the same reason pop logs before
     # the delete: scrub() is fail-closed, and a raise after the insert would
     # leave a request parked that no caller ever got an id for -- an orphan
@@ -835,7 +860,9 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
         if req is not None and channel is not None and (
                 req.get("channel") != channel or req.get("thread_ts") is None
                 or req.get("thread_ts") != thread_ts
-                or (requester is not None and req.get("requester") != requester)
+                # The person, not the app marker (#748): their own typing may withdraw what
+                # their app parked; the app's own turn is refused before it gets here.
+                or (requester is not None and requester_of(req.get("requester"))[0] != requester)
                 or _answered(req)):
             req = None
         if req is None:

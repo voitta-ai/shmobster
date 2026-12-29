@@ -241,6 +241,36 @@ def _mark_turn_end(client, channel, thread_ts, ts=None, failed=False):
 _MARKDOWN_MAX = 12000
 
 
+APP_POSTS_PER_HOUR = 200
+_APP_POSTS = {}     # channel -> times of listed-app posts served as their person, last hour
+_APP_TOLD = {}      # channel -> when the channel was last told it is past the cap
+_APP_LOCK = threading.Lock()
+
+
+def _app_quota(channel, now=None):
+    """Count one listed-app post in `channel` and say whether it is within
+    APP_POSTS_PER_HOUR in the last hour (#748). In memory: a restart starts
+    the hour again, which can only let fewer through than two hours' worth."""
+    now = time.time() if now is None else now
+    with _APP_LOCK:
+        times = [t for t in _APP_POSTS.get(channel, ()) if now - t < 3600]
+        retval = len(times) < APP_POSTS_PER_HOUR
+        if retval:
+            times.append(now)
+        _APP_POSTS[channel] = times
+    return retval
+
+
+def _app_quota_told(channel, now=None):
+    """True the first time in an hour that `channel` is past the cap, so it is told once."""
+    now = time.time() if now is None else now
+    with _APP_LOCK:
+        retval = now - _APP_TOLD.get(channel, 0) >= 3600
+        if retval:
+            _APP_TOLD[channel] = now
+    return retval
+
+
 def _reply_payload(reply):
     """A model reply as a `markdown` block, with `text` as the notification
     fallback and the copy identity.agent_name reads from history.
@@ -932,7 +962,8 @@ def _turn(event, say, client, logger, late):
     and a concurrent turn must not withdraw the card they mean meanwhile. A late
     message (#676) answers no card, so it holds none."""
     channel = event.get("channel")
-    via_app = identity.posted_by_app(event) and not policy_mod.agents_as_users(channel)
+    # An app's post never answers a card, listed in app_people or not (#748).
+    via_app = identity.posted_by_app(event)
     hold = None if late() else handler.answer_hold(
         event.get("text", ""), channel, event.get("thread_ts") or event.get("ts"),
         None if event.get("bot_id") else event.get("user"), via_app=via_app)
@@ -1016,20 +1047,29 @@ def _serve(event, say, client, logger, late):
     # it can ask for anything an untrusted message can, and nothing that needs
     # a trusted user. The person's own click on a card still works, because a
     # button press comes from a human in a Slack client.
-    # A channel whose policy sets `agents_as_users` (#598) has chosen the
-    # opposite for a controlled deployment: there the person's agent acts as
-    # the person, trust included. The turn and anything sent to a session still
-    # say it was an app, so the record never reads as the person's typing.
+    # A channel's `app_people` (#748) names whose apps may speak for them: such
+    # a post counts as the person asking, with their trust for tools, and never
+    # as their answer to a card (the hold above, and admin_tools, refuse it).
+    # The turn and anything sent to a session still say it was an app.
     via_app = identity.posted_by_app(event)
-    if via_app and policy_mod.agents_as_users(channel):
+    app_id = event.get("app_id")
+    listed = via_app and policy_mod.app_speaks_for(channel, asker, app_id)
+    if listed and not _app_quota(channel):
+        listed = False
+        if _app_quota_told(channel):
+            client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(
+                f"More than {APP_POSTS_PER_HOUR} messages posted by apps in people's names here in the last "
+                "hour: until that drops, such messages count as no one asking (app_people, #748)."))
+    if listed:
         logging.info("slack: message in %s was posted by app %s with user %s's token; served as that user "
-                     "(agents_as_users)", channel, event.get("app_id"), event.get("user"))
-        text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
-                f"{event.get('user')}'s token: it is their agent, and this channel's policy sets "
-                "agents_as_users, so it counts as them, with their trust]\n" + text)
+                     "(app_people)", channel, app_id, asker)
+        text = (f"[this message was posted by an app ({identity.app_name(event)}) with user {asker}'s "
+                "token: it is their agent, and this channel's app_people lists that app for them, so it "
+                "counts as them asking, with their trust. It cannot approve, deny or grant anything: only "
+                "their own typing or click can]\n" + text)
     elif via_app:
         logging.info("slack: message in %s was posted by app %s with user %s's token; served with no asker",
-                     channel, event.get("app_id"), event.get("user"))
+                     channel, app_id, event.get("user"))
         text = (f"[this message was posted by an app ({identity.app_name(event)}) with user "
                 f"{event.get('user')}'s token: it is their agent talking, not them typing, so it counts "
                 "as no asker and cannot approve, deny, grant or use anything that needs a trusted "
@@ -1043,8 +1083,7 @@ def _serve(event, say, client, logger, late):
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client, in_channel=not in_thread), attachments=parts,
                                earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
-                               thread_len=_thread_len(msgs), late=late,
-                               app_user=event.get("user") if via_app else None)
+                               thread_len=_thread_len(msgs), late=late)
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is
@@ -1484,10 +1523,17 @@ def main():
                    lambda channel, since: slack_tools.said(app.client, channel, since))
     roast.start(_notice_post)
     # Replies from Claude sessions (#542), only when some channel may send.
-    _as_users = sorted(c for c, p in config.CHANNEL_POLICIES.items() if p.get("agents_as_users") is True)
-    if _as_users:
-        logging.warning("agents_as_users: in %s a message an app posts with a person's token counts as that "
-                        "person, typed approvals included (#598)", _as_users)
+    _old = sorted(c for c, p in config.CHANNEL_POLICIES.items() if "agents_as_users" in p)
+    if _old:
+        logging.warning("agents_as_users is retired and ignored in %s: list whose apps may speak for them "
+                        "in app_people instead (#748)", _old)
+    for c in sorted(config.CHANNEL_POLICIES):
+        people = policy_mod.app_people(c)
+        if people:
+            logging.info("app_people: in %s, apps may ask for %d person(s), never approve (#748)", c, len(people))
+        for person in sorted(u for u, apps in people.items() if apps == "*"):
+            logging.warning("app_people: in %s ANY app posting with %s's token counts as them asking; "
+                            "list their apps instead of \"*\" (#748)", c, person)
     _peer_channels = sorted(c for c in config.CHANNEL_POLICIES if policy_mod.claude_sessions(c))
     if _peer_channels:
         peers.start(_peer_reply)

@@ -29,15 +29,28 @@ def resolve(channel, user_id=None):
     return retval
 
 
-def agents_as_users(channel):
-    """Whether this channel itself sets `agents_as_users` to true (#598).
+def app_people(channel):
+    """This channel's `app_people` (#748): {person id: [app ids] or "*"}.
 
-    Read from the channel's own entry (after a `link`), never from
-    default_policy: a default would widen every channel without a policy of
-    its own, and the boot warning lists only channels that set it. Only the
-    boolean true counts, so a malformed value leaves it off."""
+    A message an app posts with a listed person's own token, by an app listed
+    under them, counts as that person asking -- never answering a card. Read
+    from the channel's own entry (after a `link`), never from default_policy:
+    a default would widen every channel without a policy of its own. A
+    malformed value counts as empty, and so does a malformed person's entry."""
     channel = linked(channel) or channel
-    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("agents_as_users") is True
+    raw = (config.CHANNEL_POLICIES.get(channel) or {}).get("app_people")
+    retval = {}
+    if isinstance(raw, dict):
+        for person, apps in raw.items():
+            if apps == "*" or (isinstance(apps, list) and all(isinstance(a, str) for a in apps)):
+                retval[person] = apps
+    return retval
+
+
+def app_speaks_for(channel, user_id, app_id):
+    """Whether app `app_id`, posting with `user_id`'s token, is listed under them here (#748)."""
+    apps = app_people(channel).get(user_id) if user_id and app_id else None
+    retval = apps == "*" or (isinstance(apps, list) and app_id in apps)
     return retval
 
 
@@ -47,7 +60,7 @@ def claude_sessions(channel):
     The one answer to "may this channel talk to Claude sessions": the tools,
     the gate, a late reply, describe_capabilities and the rules block all read
     it here, so an agent's own account of its clearance can only repeat it.
-    Read like agents_as_users: the channel's own entry, never default_policy,
+    Read like app_people: the channel's own entry, never default_policy,
     and only the boolean true counts."""
     channel = linked(channel) or channel
     retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("claude_sessions") is True

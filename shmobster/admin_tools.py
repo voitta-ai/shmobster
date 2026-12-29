@@ -694,7 +694,7 @@ def run_approved(request_id, req, ctx):
         # With the REQUESTER's credentials, not the approver's (#338): an
         # approval is permission to run what was asked, not a loan of the
         # approver's token.
-        policy = policy_mod.resolve(ctx.get("channel"), req.get("requester"))
+        policy = policy_mod.resolve(ctx.get("channel"), approvals.requester_of(req.get("requester"))[0])
         if grant.operator_only(req["command"]):
             # Parked before #522: approved, and refused before it could launch.
             out = tools.execute(req["command"], policy)
@@ -771,6 +771,12 @@ def dispatch(name, args, ctx):
         return _refuse(ctx, what, operators=name not in _CHANNEL_TOOLS)
     if ctx.get("late") and name not in _LATE_OK:
         return LATE
+    if ctx.get("via_app"):
+        # A post an app made in a person's name asks as them under app_people
+        # (#748), and decides nothing: an agent must not approve what it asked for.
+        return ("REFUSED: this message was posted by an app in its person's name. It may ask, but approving, "
+                "denying, answering a card and changing settings are the person's own, by their typing or "
+                "the card's button. Nothing was done.")
     if name == "reload_skills":
         retval = _reload_skills()
         return retval

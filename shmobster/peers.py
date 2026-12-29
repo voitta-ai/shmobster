@@ -494,11 +494,9 @@ def rules(channel, agent):
     which install's rules these are."""
     from . import build, config, policy as policy_mod
     approvers = sorted(config.trusted_in(channel))
-    typed = ("accepted from a message an app posts with a trusted user's token: this channel sets "
-             "agents_as_users, so that message counts as the token's owner"
-             if policy_mod.agents_as_users(channel) else
-             "refused from a message an app posts with a person's token (such a message counts as no "
-             "asker); approvals are a trusted human's, by the card's button or their own typing")
+    typed = ("refused from a message an app posts with a person's token, even where this channel's "
+             "app_people lets that app ask as them; approvals are a trusted human's, by the card's "
+             "button or their own typing")
     retval = (f"[rules for working with the {agent} agent in channel {channel}, from its policy now, "
               f"shmobster {build()}:\n"
               f"- reach it with an @mention in a thread in that channel; the thread is the record\n"
@@ -1068,13 +1066,18 @@ def dispatch(name, args, ctx):
             return (f"REFUSED: only this machine's owner{', ' + owners + ',' if owners else ''} may grant a session "
                     "(#608): a granted session acts on their machine with their permissions, outside the sandbox. "
                     "Say so, and that the owner can grant it.")
-        if config.OWNER and ctx.get("via_app"):
-            # agents_as_users lets an app's post count as its token's owner; a grant
-            # of the owner's machine is the person's, not an app's (#721 review).
-            return ("REFUSED: this message was posted by an app, and only the machine's owner, writing as "
-                    "themselves, may grant a session (#608). Nothing was granted.")
+        if ctx.get("via_app"):
+            # app_people lets an app's post ask as its token's owner (#748); a grant
+            # of a session is the person's, not an app's (#721 review).
+            return ("REFUSED: this message was posted by an app, and a session is granted only by a person "
+                    "writing as themselves (#608, #748). Nothing was granted.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
+    if ctx.get("via_app") and name in ("revoke_claude_session", "retire_claude_session",
+                                       "unretire_claude_session"):
+        # Changing who may reach a session is the person's own decision (#748 review).
+        return ("REFUSED: this message was posted by an app in its person's name; revoking, retiring and "
+                "unretiring a session are the person's own, by their typing. Nothing was changed.")
     if name == "revoke_claude_session":
         revoke(channel, target)
         return f"revoked: this channel may no longer message session '{target}'"
@@ -1102,7 +1105,7 @@ def _message(target, args, ctx):
     # code writes from the turn's asker, not from anything the model says: the
     # receiving session decides how far to go on that, and an untrusted
     # asker's words reach it labelled as such.
-    via = " via an app (agents_as_users)" if ctx.get("via_app") and user_id else ""
+    via = " via an app (app_people)" if ctx.get("via_app") and user_id else ""
     if user_id and config.is_trusted(user_id, channel):
         who = f"user {user_id}{via}, a trusted user of this channel"
     elif user_id:
@@ -1122,7 +1125,7 @@ def _message(target, args, ctx):
     retval = send(channel, ctx.get("thread_ts"), target, header + text + "\n\n" + rules(channel, agent),
                   ctx.get("agent_name") or "shmobster",
                   # An app posting as a person is not a human in the loop, even
-                  # under agents_as_users: it must not reset the hop limit.
+                  # under app_people: it must not reset the hop limit.
                   from_human=bool(user_id) and not ctx.get("via_app"))
     if note and retval.startswith("sent"):
         retval += note

@@ -1529,6 +1529,10 @@ instead of in a sentence:
   - The next card goes up by itself once the open one is confirmed or withdrawn.
   - A card without an answer for a day is closed and sent again, behind the ones that wait, with the answers
     given so far.
+  - A card in the channel itself that other messages have buried comes back to the bottom (#766): after 15 newer
+    messages, when nobody has pressed anything on it for an hour, and at most once an hour. Slack cannot move a
+    message, so the card is posted again, which notifies the person, and the old one is deleted. Answers given so
+    far stay; words typed in the box and not sent are lost.
   - Ask the agent to list the queue, to take a set back, or to have an urgent one go next.
 
 This needs no setup beyond **Interactivity** on the Slack app, as for the approval buttons, and works in Slack

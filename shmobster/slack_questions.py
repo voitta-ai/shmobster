@@ -273,14 +273,56 @@ def _ask_again(client, set_id, channel):
         questions.release(set_id)
 
 
+def _is_buried(client, s):
+    """Whether enough was said in the channel since the card went up. Replies in threads do not
+    bury it, and neither do the lines for who joined or left."""
+    resp = client.conversations_history(channel=s["channel"], oldest=s["card_ts"], limit=100)
+    newer = [m for m in resp.get("messages") or [] if m.get("ts") != s["card_ts"]
+             and m.get("subtype") not in ("channel_join", "channel_leave", "group_join", "group_leave")]
+    retval = len(newer) >= questions.BURIED
+    return retval
+
+
+def _bring_down(client, set_id, channel):
+    """Put a buried card at the bottom of the channel again (#766). Slack cannot move a message,
+    so it is posted anew, which notifies the person, and then the old one is deleted."""
+    if not questions.hold(set_id):
+        return
+    try:
+        s = questions.get(set_id, channel)
+        if s is None or s.get("waiting") or not questions.may_move(s) or not _is_buried(client, s):
+            return
+        old = s["card_ts"]
+        # The hour counts from here even if Slack refuses, so that nothing is tried every minute.
+        s = {**s, "moved": time.time()}
+        if not questions.save(s):
+            return
+        s["card_ts"] = _post_card(client, s)
+        saved = questions.save(s)
+        # Unsaved, the new card would count as a replaced one, so then that one goes.
+        gone = old if saved else s["card_ts"]
+        try:
+            client.chat_delete(channel=channel, ts=gone)
+        except Exception as exc:  # noqa: BLE001 -- then it says so itself
+            logging.warning("questions: could not delete a moved card of [%s]: %s", set_id, type(exc).__name__)
+            _rewrite(client, s, gone, *slack_blocks.question_note(s, "This card is further down in the channel now."
+                                                                  if saved else "This card is closed."))
+        logging.info("questions: the card of [%s] was buried; %s", set_id, "it is at the bottom again" if saved
+                     else "it stays, for the new one could not be saved")
+    finally:
+        questions.release(set_id)
+
+
 def look(client):
-    """One look at every channel's queue: cards that are overdue, and the next one due."""
+    """One look at every channel's queue: cards that are overdue or buried, and the next one due."""
     for channel in questions.channels():
         try:
             if policy_mod.question_queue(channel) and slack_privacy.closed(client, channel) is None:
                 for s in questions.shown(channel):
                     if questions.is_overdue(s):
                         _ask_again(client, s["id"], channel)
+                    elif questions.may_move(s):
+                        _bring_down(client, s["id"], channel)
         except Exception:  # noqa: BLE001 -- one channel must not cost the others
             logging.exception("questions: could not look at the queue of %s", channel)
         advance(client, channel)
@@ -338,7 +380,7 @@ def _go(client, body, s, at, done, answered=None):
     (set, text, blocks), or None when the new card did not go out: then the
     pressed one keeps its buttons, and pressing it again tries again. In a channel
     the pressed card itself becomes the next one (#749), so nothing is posted."""
-    s = {**s, "at": at}
+    s = {**s, "at": at, "touched": time.time()}
     if s.get("in_channel"):
         questions.save(s)
         retval = (s, *slack_blocks.step(s, answered))
@@ -414,8 +456,8 @@ def _pressed(body, client, kind, set_id, rest):
         _whisper(client, body, f"These questions are for <@{s['person']}>, so your press changed nothing. "
                                "You can write in the thread instead.")
         return nothing
-    # A card that was taken down after a day, but that Slack would not change.
-    replaced = s.get("in_channel") and s.get("place") and s.get("card_ts") not in (None, body["message"]["ts"])
+    # A card that was taken down after a day or moved, but that Slack would not change.
+    replaced = s.get("in_channel") and (s.get("place") or s.get("moved")) and s.get("card_ts") not in (None, body["message"]["ts"])
     if s.get("waiting") or replaced:
         _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing

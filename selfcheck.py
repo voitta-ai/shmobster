@@ -6720,6 +6720,55 @@ assert len(_chq.posts) == _nq and not _qs.shown("CQ")
 _chq.private = True
 _sq.look(_chq)
 assert _lineq(_qs.shown) == ["six"]
+# #766: a buried card comes back to the bottom, but not while somebody may be using it
+_gone, _said = [], []
+_chq.chat_delete = lambda **k: _gone.append(k["ts"])
+_chq.conversations_history = lambda **k: {"messages": [{"ts": k["oldest"]}] + _said}
+_six = _idline("six")
+state.update("questions", lambda cur: {**cur, _six: {**cur[_six], "in_channel": True}}, default={})
+
+
+def _tsq():
+    retval = _qs.get(_six, "CQ")["card_ts"]
+    return retval
+
+
+_nq, _was = len(_chq.posts), _tsq()
+_said += [{"ts": f"9{i}.0"} for i in range(_qs.BURIED - 1)] + [{"ts": "99.5", "subtype": "group_join"}]
+_agoq("six", _qs.QUIET_FOR + 1)
+_sq.look(_chq)
+assert len(_chq.posts) == _nq and not _gone, "one message too few"
+_said.append({"ts": "99.6"})
+_agoq("six", _qs.QUIET_FOR / 2)
+_sq.look(_chq)
+assert len(_chq.posts) == _nq, "a card used in the last hour stays where it is"
+_agoq("six", _qs.QUIET_FOR + 1)
+_sq.look(_chq)
+assert len(_chq.posts) == _nq + 1 and _gone == [_was] and _tsq() == f"{_nq + 1}.0" and "thread_ts" not in _chq.posts[-1]
+_sq.look(_chq)
+assert len(_chq.posts) == _nq + 1, "at most once an hour"
+_pressline("question_pick_0", f"{_six}:0:0", _was)
+assert "This card is closed" in _chq.whispers[-1] and _qs.get(_six, "CQ")["answers"][0] is None
+_pressline("question_pick_0", f"{_six}:0:0", _tsq())
+assert _qs.get(_six, "CQ")["answers"][0] and _chq.updates[-1]["ts"] == _tsq(), "the new card works"
+
+
+def _oldenq():
+    state.update("questions", lambda cur: {**cur, _six: {**cur[_six], "moved": 1, "touched": 1 + time.time()
+                                                         - _qs.ASK_AGAIN / 2}}, default={})
+
+
+# Slack takes no post: the old card stays, and is not tried again every minute. No delete: it says where to look.
+_oldenq()
+_was, _chq.down = _tsq(), True
+_sq.look(_chq)
+assert _tsq() == _was and _gone[-1] != _was and not _qs.may_move(_qs.get(_six, "CQ"))
+_chq.down = False
+_oldenq()
+del _chq.chat_delete
+_sq.look(_chq)
+assert _tsq() != _was and _chq.updates[-1]["ts"] == _was and "further down" in _chq.updates[-1]["text"]
+_said.clear()
 # the queue turned off: all that wait go up, and no card is sent again
 _askline("seven"), _askline("eight")
 config.CHANNEL_POLICIES = {}

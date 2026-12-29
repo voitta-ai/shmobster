@@ -2874,12 +2874,14 @@ wherever the key is not set.
   be the target of one requested roast a week; a refused request says when the
   next is possible. The code writes and posts it, with no hour's notice, and
   it counts against the conversation's daily spend cap. A roast that could not
-  be written is given back; one whose post failed is not, since part of it may
+  be written, or not posted because the target left or the member list could
+  not be read, is given back and the room is told; one whose post failed is not, since part of it may
   have gone out. Agents and apps posting as a person cannot ask.
 - **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
   habits. No profanity unless the entry says `"profanity": true`, as in
-  `"roast": {"language": "Russian", "profanity": true}`; then it may swear at
-  the work, never at the person. Nothing about origin, religion, health,
+  `"roast": {"language": "Russian", "profanity": true}`; then it swears hard
+  (in Russian, мат), at the work and habits, with no slurs and nothing aimed
+  at who the person is. Nothing about origin, religion, health,
   family, looks, money and the like, either way.
 
 It is written from that conversation alone: what was said there in the last 7

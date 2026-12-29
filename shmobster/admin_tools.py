@@ -771,6 +771,12 @@ def dispatch(name, args, ctx):
         return _refuse(ctx, what, operators=name not in _CHANNEL_TOOLS)
     if ctx.get("late") and name not in _LATE_OK:
         return LATE
+    if ctx.get("via_app"):
+        # A post an app made in a person's name asks as them under app_people
+        # (#748), and decides nothing: an agent must not approve what it asked for.
+        return ("REFUSED: this message was posted by an app in its person's name. It may ask, but approving, "
+                "denying, answering a card and changing settings are the person's own, by their typing or "
+                "the card's button. Nothing was done.")
     if name == "reload_skills":
         retval = _reload_skills()
         return retval

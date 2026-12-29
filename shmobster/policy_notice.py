@@ -50,7 +50,6 @@ VALUES = {
 # Shown as on or off. `images` is on when the channel has an images block.
 SWITCHES = {
     "claude_sessions": "talking to Claude sessions",
-    "agents_as_users": "answering other agents as users",
     "unattended": "unattended mode",
     "show_usage": "showing usage",
     "images": "drawing images",
@@ -59,14 +58,15 @@ SWITCHES = {
 }
 # Named without values, a group per line.
 GROUPS = {
+    "app people": ("app_people",),
     "shell rules": ("github_repos", "github_write", "github_write_free", "allow_read",
                     "allow_write", "allow_domains", "read_domains", "exclude", "vercel",
                     "aws_profile"),
     "skills": ("skills", "always_skills", "voice", "skill_check"),
 }
 # Read from the channel's own entry only, never default_policy, as the gate
-# reads them (policy.claude_sessions, policy.agents_as_users, roast.language).
-_OWN_ONLY = ("claude_sessions", "agents_as_users", "roast")
+# reads them (policy.claude_sessions, policy.app_people, roast.language).
+_OWN_ONLY = ("claude_sessions", "app_people", "roast")
 # The operator's note, posted verbatim when its text changes. Not a setting.
 NOTE_KEY = "notice"
 
@@ -116,7 +116,13 @@ def snapshot(channel):
         else:
             retval[key] = "#" + _digest(value)
     for key in _OWN_ONLY:
-        retval[key] = bool(own.get(key)) if key == "roast" else own.get(key) is True
+        if key == "roast":
+            retval[key] = bool(own.get(key))
+        elif key == "app_people":
+            # Ids, so a digest (#748): the change is named, the people are not.
+            retval[key] = "#" + _digest(own[key]) if own.get(key) else False
+        else:
+            retval[key] = own.get(key) is True
     retval["question_queue"] = (pols.get(target) or {}).get("question_queue") is True
     # Digests, not ids: the state holds no user id (#583 review). Additions are
     # named from the live list in changes(); removals can only be counted.

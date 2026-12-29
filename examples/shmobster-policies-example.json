@@ -8,6 +8,7 @@
       "cwd": "/path/to/home"
     },
     "C0SCOPEDCHANNEL": {
+      "app_people": {"U0ALICE": ["A0CLAUDECONNECTOR"]},
       "cwd": "/path/to/project",
       "check_command": "make check",
       "github_repos": [

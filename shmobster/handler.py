@@ -309,7 +309,7 @@ def fresh_thread_posted(channel, thread_ts, reply):
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None,
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None,
            answers_turn=False):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496).
@@ -320,9 +320,9 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     denies and grants nothing, whoever wrote it: they could not see what has
     happened since.
 
-    `app_user` is the token owner of a message an app posted with a person's
-    token, where `user_id` is None because it does not count as them. Only a
-    roast request reads it.
+    `via_app` with a `user_id` is a post an app made in that person's name
+    under the channel's app_people (#748): it asks as them, and answers no
+    card -- admin_tools and peers refuse what would.
 
     `answers_turn` marks the turn that confirmed answers to question cards start.
 
@@ -332,7 +332,7 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
         # Noted while it runs, so an upgrade does not restart under it (#585).
         with busy.turn(channel, thread_ts):
             retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                             earlier_images, via_app, thread_len, late, app_user, answers_turn)
+                             earlier_images, via_app, thread_len, late, answers_turn)
     finally:
         spend.end()
     return retval
@@ -376,7 +376,7 @@ def _complete(messages, until, tools=None):
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None,
+            earlier_images=None, via_app=False, thread_len=None, late=None,
             answers_turn=False):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
@@ -646,7 +646,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                 old = bool(late and late())
                 if name in admin_tools.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface,
-                           "resumed_by": resumed_by, "late": old,
+                           "resumed_by": resumed_by, "late": old, "via_app": via_app,
                            # A plan card's note is read from the person's own
                            # message (#603); a resumed turn's text is ours, and
                            # a late one decides nothing (#676).
@@ -669,9 +669,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # so the agent has the policy's answer to repeat.
                     result = peers.OFF
                 elif name in roast.NAMES:
-                    # An app posting with a person's own token is that person asking
-                    # (the weekly limits hold either way); a resumed or late turn is not.
-                    result = roast.dispatch(name, args, {"user_id": user_id or app_user, "channel": channel,
+                    # A post an app made in a person's name under app_people (#748) is
+                    # that person asking; a resumed or late turn is not.
+                    result = roast.dispatch(name, args, {"user_id": user_id, "channel": channel,
                                                          "via_app": bool(resumed_by) or bool(old)})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}

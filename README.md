@@ -425,7 +425,7 @@ One JSON config, no `.env`. Copy the example and fill it in:
   shmobster's sandbox: granting a Claude session (`grant_claude_session`), and
   approving an MCP card. Anyone else trusted is refused with a line naming the
   owner, and so is a grant asked for in a message an app posted with the
-  owner's token (`agents_as_users`). The card stays open; a trusted user may still deny it, and may
+  owner's token, `app_people` or not. The card stays open; a trusted user may still deny it, and may
   still message a session that is already granted. An MCP call in a
   conversation on a medium where the owner has no id is refused rather than
   parked, since nobody there could approve it. Config file only. Without
@@ -969,8 +969,7 @@ machine's channel layout is versioned separately from the token/key config:
     receiving session acts with the operator's permissions, so it should treat
     anything not from a trusted user as a request from someone else. The line
     carries the shmobster version, and a message an app posted as a person
-    under `agents_as_users` reads `asked by <user> via an app
-    (agents_as_users)`. Each message ends with a short rules block built from
+    under `app_people` reads `asked by <user> via an app (app_people)`. Each message ends with a short rules block built from
     the channel's policy at send time (#599): how to reach the agent, whether
     a typed approve or deny from the session is refused or accepted, and who
     the approvers are. Nobody has to post those rules to a session by hand,
@@ -998,17 +997,41 @@ machine's channel layout is versioned separately from the token/key config:
     in this conversation, in that language (English when left out). Only the
     conversation's own entry counts, never `default_policy`.
 
-  - `agents_as_users` -- `true` makes a message an app posts with a person's
-    own Slack token (a Claude session through the claude.ai connector) count
-    as that person in this channel, with their trust, typed approvals
-    included (#598). Off, the default, such a message has no asker and cannot
-    approve (see "An agent posting as a person is not that person" under
-    Approving mutating commands). **A deliberate widening for a controlled
-    deployment**, where the operator writes the policy and knows whose agents
-    post in the channel: the agent that asked for a command can then approve
-    it in that person's name. The turn, thread history and every message to a
-    Claude session still say the message came through an app. Policy-file
-    only, and every boot logs which channels have it.
+  - `app_people` -- whose apps may speak for them in this channel (#748), as
+    a map from a person's id to the app ids allowed to post in their name:
+
+    ```json
+    "app_people": {
+      "U0ALICE": ["A0CLAUDECONNECTOR"],
+      "U0BOB": ["A0CLAUDECONNECTOR", "A0OTHERAPP"]
+    }
+    ```
+
+    A message an app posts with a person's own Slack token (a Claude session
+    through the claude.ai connector, "Sent using Claude") carries that person's
+    id and the app's id. When that app is listed under that person, the
+    message counts as them **asking**, with their trust in this channel for
+    tools and for a roast request. It never counts as them **deciding**: a
+    typed approve or deny, a plan card's answer, a skill proposal's answer, a
+    session grant and `set_policy` are all refused from it, and the card
+    stays open for the person's own typing or click. So the agent that asked
+    for a command cannot approve it in the person's name. Any other app's post
+    has no asker, as without the key.
+
+    `"*"` for a person means any app posting with their token. It is accepted
+    and warned about at every boot: the connector is one app for everyone,
+    and `"*"` also admits every other app they have authorized. At most 200
+    listed-app messages an hour count per channel; past that they have no
+    asker, and the thread is told once an hour. The app id to list is in the
+    log line every such post gets: `posted by app A... with user U...`.
+
+    A bot's own post (`bot_id` set, such as another shmobster agent or a bot
+    driven by another model) is another agent, as before: `app_people` does
+    not apply to it. Policy-file only, read from the channel's own entry.
+    In an `unattended` channel what a turn may run does not depend on the
+    asker, so this key does not narrow it. It replaces `agents_as_users`
+    (#598), which is retired: a channel that still sets it gets a boot
+    warning, and the key is ignored.
 
   - `show_usage` -- `true` ends every answer in this channel with one line
     naming the model(s) that answered and what the turn spent, e.g.
@@ -1826,10 +1849,8 @@ command cannot also approve it. The person's own click on the card works as
 before: a connector cannot press a button. The one sender this cannot see is a
 script driving the Slack web client's own session token, which Slack records as
 the client typing.
-A channel can choose the opposite with `agents_as_users` (#598): there such a
-message counts as the token's owner, typed approvals included. That is for a
-controlled deployment where the operator knows whose agents post in the
-channel; the default stays off.
+A channel can list whose apps may ask for them with `app_people` (#748): such a
+message then counts as its person asking, never approving or denying.
 
 The in-flight hold is ownership, not a flag (#105): the moment any surface --
 a button click or a typed `approve <id>` -- takes a request, it leaves the
@@ -2893,7 +2914,7 @@ wherever the key is not set.
   be written, or not posted because the target left or the member list could
   not be read, is given back and the room is told; one whose post failed is not, since part of it may
   have gone out. Agents cannot ask; an app posting with a person's own token ("Sent using
-  Claude") counts as that person.
+  Claude") counts as that person only where the channel's `app_people` lists it for them.
 - **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
   habits. No profanity unless the entry says `"profanity": true`, as in
   `"roast": {"language": "Russian", "profanity": true}`; then it swears hard
@@ -3161,9 +3182,10 @@ linked to it is told. A channel whose settings did not change gets nothing.
 What a notice may say is an allowlist, by exact key:
 
 - **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
-  `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
+  `fresh_thread_after`; on or off for `claude_sessions`,
   `unattended`, `show_usage`, `question_queue`, `roast` and `images` ("image settings changed" for a
-  change inside the `images` block); trusted users added, as mentions
+  change inside the `images` block); "app people changed" for any change to
+  `app_people`, without its ids; trusted users added, as mentions
   in their own transport and a count elsewhere, and removed, as a count, never
   an id; and the waterfall by model name, or only "changed" when a name is a
   `${VAR}` reference.

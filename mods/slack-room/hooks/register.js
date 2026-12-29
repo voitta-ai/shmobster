@@ -70,6 +70,7 @@ let nextThread = 0;
 let scannedAt = 0;
 // Threads that the last scan found new replies in and that have not been read yet.
 let unread = [];
+let isUnreadTurn = false;
 let agentTurns = 0;
 let isAgentPauseTold = false;
 // When the turns of the last hour that came from apps were started.
@@ -427,7 +428,8 @@ const take = async ($, message, threadKind, linkId) => {
     $.ui.log('dropped a message that is more than a day old');
     return;
   }
-  await track($, thread, linkId);
+  // If this fails, the thread is still found by a scan. The message, and those after it, must not be lost over it.
+  await track($, thread, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
   if (ageS > HOUR_S) {
     await tell($, thread, '_I was offline when this arrived, over an hour ago, so I did not run it. Send it again if you still want it._');
     return;
@@ -593,12 +595,14 @@ const tick = async ($) => {
         $.ui.log(`${reasonOf(error)}`, { to: 'debug' });
       }
     }
-    unread = unread.filter((key) => !(key in value.threads));
 
-    // Threads with an open request come first, then one that the session is not part of.
-    const open = [...new Set([...pending.values()].map((ask) => ask.thread))].filter((key) => key in value.threads);
+    // Threads with an open request come first, even one that is no longer followed. Then comes one that the session is not
+    // part of, but only every other time if that would leave no call for the threads that are followed.
+    const open = [...new Set([...pending.values()].map((ask) => ask.thread))];
+    unread = unread.filter((key) => !(key in value.threads) && !open.includes(key));
     const rest = Object.keys(value.threads).filter((key) => !open.includes(key));
-    const first = [...open, ...unread.slice(0, 1)].slice(0, THREADS_PER_TICK);
+    isUnreadTurn = !isUnreadTurn;
+    const first = [...open, ...unread.slice(0, open.length && rest.length && !isUnreadTurn ? 0 : 1)].slice(0, THREADS_PER_TICK);
     const keys = [...first, ...rest.map((_, i) => rest[(i + nextThread) % rest.length])].slice(0, THREADS_PER_TICK);
     nextThread += THREADS_PER_TICK - first.length;
     for (const key of keys) {

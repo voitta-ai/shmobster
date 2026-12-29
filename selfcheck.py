@@ -6588,6 +6588,42 @@ assert _qs.QUIET in _qs.turn_text(_doneq, "x")
 _srcq = open("shmobster/slack_app.py").read()
 assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client), answers_turn=" in _srcq
 assert "SlackSurface(client, in_channel=not in_thread)" in _srcq
+# #763: a card stands out while it waits, and is calm once that is over. Slack refuses a
+# whole card for a picture it cannot fetch, so then the card goes out without it.
+def _loudq(blocks):
+    retval = [b["type"] == "header" for b in blocks].count(True), sum("accessory" in b for b in blocks)
+    return retval
+
+
+_s63 = _qs.new(_qs.parse(_askq["questions"])[0], "C63", "1.0", "UASKED", "T")
+assert _loudq(slack_blocks.step(_s63)[1]) == (1, 1) and "assets/question.gif" in str(slack_blocks.step(_s63)[1])
+assert os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "question.gif"))
+for _i63 in range(len(_s63["items"])):
+    _s63 = _qs.answered(_s63, _i63, [0], "")
+    assert _loudq(slack_blocks.step({**_s63, "at": _qs.next_at(_s63)}, _i63)[1]) == (1, 1)
+for _b63 in (slack_blocks.answers(_s63, True), slack_blocks.question_note(_s63, "x")[1], slack_blocks.question_done(_s63, 0)[1]):
+    assert _loudq(_b63) == (0, 0), _b63
+_tries63 = []
+
+
+def _nopic(error, **k):
+    _tries63.append(_loudq(k["blocks"]))
+    if _tries63[-1][1] or error != "invalid_blocks":
+        raise RuntimeError(f"The server responded with: {{'ok': False, 'error': '{error}'}}")
+    return {"ts": "9.0"}
+
+
+_c63 = type("C", (), {"chat_postMessage": staticmethod(lambda **k: _nopic("invalid_blocks", **k))})()
+assert _sq._post_card(_c63, {**_s63, "at": 0}) == "9.0" and _tries63 == [(1, 1), (1, 0)], _tries63
+# any other failure is not tried twice: the first one may have gone through
+_c63 = type("C", (), {"chat_postMessage": staticmethod(lambda **k: _nopic("ratelimited", **k))})()
+_tries63.clear()
+try:
+    _sq._post_card(_c63, {**_s63, "at": 0})
+    raise AssertionError("a card that did not go out must raise")
+except RuntimeError:
+    assert len(_tries63) == 1
+
 # #760: a channel that queues its cards has one up at a time. The next goes up by itself,
 # and one without an answer for a day is sent again, behind the others, with its answers.
 _savedpolq = config.CHANNEL_POLICIES

@@ -6,7 +6,7 @@ offline -- and rendering an approval card is exactly the kind of thing that
 needs a regression test, since it is one of the surfaces a credential can reach
 (#72). Separate from `approvals` because that module is deliberately
 ingest-agnostic: it owns the queue, each ingest renders its own surface."""
-from . import approvals, policy, questions, redact, trajectory
+from . import approvals, mascot, policy, questions, redact, trajectory
 
 # Slack refuses a section whose text runs past 3000 characters
 # (`invalid_blocks`), and a parked command can be far longer than that. Past
@@ -585,15 +585,30 @@ def _sections(text):
     return retval
 
 
+def _standing_out(headline, blocks):
+    """The blocks of a card that waits for its person, under a headline and with a moving
+    picture, so that it is seen among the other messages (#763). The picture sits beside
+    the first text, so that the card gets no taller."""
+    first = {**blocks[0], "accessory": {"type": "image", "image_url": mascot.question_url(),
+                                        "alt_text": "A question waits for an answer"}}
+    retval = [{"type": "header", "text": {"type": "plain_text", "text": headline}}, first] + blocks[1:]
+    return retval
+
+
+def without_picture(blocks):
+    retval = [{k: v for k, v in b.items() if k != "accessory"} for b in blocks]
+    return retval
+
+
 def step(s, done=None):
     """(text, blocks) of the one card in a channel (#749): what the set is at now,
     under what was understood of question `done`. The list of answers needs no such line."""
     if s["at"] == len(s["items"]):
-        retval = (answers_text(s), answers(s))
+        retval = (answers_text(s), _standing_out("Please confirm your answers", answers(s)))
         return retval
     got = "" if done is None else f":white_check_mark: Got it, question {done + 1}:\n{_answer(s, done)}"
     text = question_text(s)
-    retval = (f"{got}\n\n{text}" if got else text, _sections(got) + question(s))
+    retval = (f"{got}\n\n{text}" if got else text, _standing_out("Question for you", _sections(got) + question(s)))
     return retval
 
 

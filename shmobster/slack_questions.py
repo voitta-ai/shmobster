@@ -111,12 +111,20 @@ def _ask(client, args, ctx):
 
 def _withdraw(client, args, ctx):
     set_id = str(args.get("set_id") or "").strip().strip("[]")
+    if not set_id:   # the id was in the result of an earlier turn's call, which later turns do not see
+        found = questions.open_in(ctx.get("channel"), ctx.get("thread_ts"))
+        if len(found) != 1 or found[0]["thread_ts"] != ctx.get("thread_ts"):
+            rows = [f"[{s['id']}] for <@{s['person']}>: {s['title'] or s['items'][0]['question']}" for s in found]
+            retval = ("Nothing withdrawn. Open in this channel, call again with the set_id of the one meant:\n"
+                      + "\n".join(rows) if rows else "no questions are open in this channel")
+            return retval
+        set_id = found[0]["id"]
     if not questions.hold(set_id):
         return "NOT withdrawn: the person is answering one of these questions right now."
     try:
         s = questions.get(set_id, ctx.get("channel"))
-        if s is None or s["thread_ts"] != ctx.get("thread_ts"):
-            return f"no set [{set_id}] is open in this thread"
+        if s is None:
+            return f"no set [{set_id}] is open in this channel"
         if not questions.drop(set_id):
             return "NOT withdrawn: this could not be saved on this host."
         if s.get("card_ts") and slack_privacy.closed(client, s["channel"]) is None:

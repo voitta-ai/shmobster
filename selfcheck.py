@@ -6491,6 +6491,15 @@ _rq = _sq.dispatch("ask_questions", _askq, _cq, _ctxq)
 _idq = _rq.split("[", 1)[1].split("]", 1)[0]
 assert "Withdrawn" in _sq.dispatch("withdraw_questions", {"set_id": _idq}, _cq, _ctxq)
 assert "withdrawn" in _cq.updates[-1]["text"] and not state.get("questions")
+# a later turn does not have the id: this thread's set is found without it, another
+# thread's is only named, and another channel's is neither
+_sq.dispatch("ask_questions", _askq, _cq, _ctxq)
+_idq = next(iter(state.get("questions")))
+assert "no questions are open" in _sq.dispatch("withdraw_questions", {}, _cq, {**_ctxq, "channel": "COTHER"})
+_rq = _sq.dispatch("withdraw_questions", {}, _cq, {**_ctxq, "thread_ts": "t2"})
+assert _rq.startswith("Nothing withdrawn") and _idq in _rq and _idq in state.get("questions"), _rq
+assert "no set" in _sq.dispatch("withdraw_questions", {"set_id": _idq}, _cq, {**_ctxq, "channel": "COTHER"})
+assert _sq.dispatch("withdraw_questions", {}, _cq, _ctxq).startswith("Withdrawn") and not state.get("questions")
 # Asked for in the channel itself (#749): one card there, which moves from question to
 # question, and the confirmed list also in the request's thread, where the asker reads it.
 _chq, _chctx = _SlackQ(), {**_ctxq, "in_channel": True}

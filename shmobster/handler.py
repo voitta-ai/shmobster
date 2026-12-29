@@ -309,7 +309,7 @@ def fresh_thread_posted(channel, thread_ts, reply):
 
 
 def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None, surface=None, attachments=None,
-           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None):
+           resumed_by=None, earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None):
     """One turn: the reply to post, or None when there is nothing to post -- a
     channel past its daily spending cap that was already told this hour (#496).
 
@@ -317,12 +317,16 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     was sent (#676), and is asked at each tool call: an outage or a sleep can
     come while the turn runs. Such a message is answered, but it approves,
     denies and grants nothing, whoever wrote it: they could not see what has
-    happened since."""
+    happened since.
+
+    `app_user` is the token owner of a message an app posted with a person's
+    token, where `user_id` is None because it does not count as them. Only a
+    roast request reads it."""
     try:
         # Noted while it runs, so an upgrade does not restart under it (#585).
         with busy.turn(channel, thread_ts):
             retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
-                             earlier_images, via_app, thread_len, late)
+                             earlier_images, via_app, thread_len, late, app_user)
     finally:
         spend.end()
     return retval
@@ -366,7 +370,7 @@ def _complete(messages, until, tools=None):
 
 
 def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by=None,
-            earlier_images=None, via_app=False, thread_len=None, late=None):
+            earlier_images=None, via_app=False, thread_len=None, late=None, app_user=None):
     # One turn, one bill (#190). Clearing first matters: a turn that raised
     # before draining must not charge the next one.
     cost.start()
@@ -652,8 +656,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # so the agent has the policy's answer to repeat.
                     result = peers.OFF
                 elif name in roast.NAMES:
-                    result = roast.dispatch(name, args, {"user_id": user_id, "channel": channel,
-                                                         "via_app": via_app or bool(resumed_by) or bool(old)})
+                    # An app posting with a person's own token is that person asking
+                    # (the weekly limits hold either way); a resumed or late turn is not.
+                    result = roast.dispatch(name, args, {"user_id": user_id or app_user, "channel": channel,
+                                                         "via_app": bool(resumed_by) or bool(old)})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

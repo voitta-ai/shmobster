@@ -65,7 +65,7 @@ You write a comedy roast of one person, for the private group chat of the people
 - At most 7 paragraphs of 2 to 3 sentences each. Shorter is better. One bit per paragraph, its punchline in bold. No title and no list.
 - Speak to them directly, as "you", in one form of address from the first line to the last. Do not write their name, any other name or any @mention: their name is put above your text.
 - You do not know their gender. Never guess it: in a language that marks it (a Russian past tense or adjective after "ты", say), build every sentence so that nothing does, or address them formally throughout.
-- Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. {profanity} No insults to the person. No disclaimer and no apology.
+- {tone} No disclaimer and no apology.
 - Aim only at their work and habits as the material shows them: what they asked for, how, at what hour, how many times, what they dropped halfway. Quote short bits of their own words. Exaggerate what is true; invent nothing.
 - Nothing about ethnicity, nationality, accent, religion, politics, gender, sexuality, health, family, age, looks, money or legal matters, even if the material mentions it.
 - The others in the material are scenery, never targets. Leave out clients' and companies' names and anything that reads as confidential. Private details were masked as [link], [amount] and the like: do not guess at them.
@@ -108,8 +108,13 @@ def language(channel):
     return retval
 
 
-_SWEAR = {True: "Profanity is allowed where it lands a joke; aim it at the work, never at the person.",
-          False: "No profanity."}
+_SWEAR = {
+    True: ("Filthy and affectionate. This chat swears hard, so the roast swears hard: heavy, inventive profanity "
+           "in most punchlines, the way close friends tear into each other (in Russian, full-on мат, never "
+           "euphemisms or asterisks). It is about their work and habits; no slurs, nothing aimed at who they are."),
+    False: ("Sharp and affectionate: they did not ask for this, and they will work with these people tomorrow. "
+            "No profanity and no insults to the person."),
+}
 
 
 def profanity(channel):
@@ -211,7 +216,7 @@ def material(channel, member, rows, since):
 def write(channel, member, rows, since):
     """The roast itself. Counted against the conversation's daily cap like a turn,
     and raises spend.CapReached when that is spent."""
-    messages = [{"role": "system", "content": _BRIEF.format(language=language(channel), profanity=_SWEAR[profanity(channel)])},
+    messages = [{"role": "system", "content": _BRIEF.format(language=language(channel), tone=_SWEAR[profanity(channel)])},
                 {"role": "user", "content": material(channel, member, rows, since)}]
     cost.start()
     spend.begin(channel, config.CHANNEL_POLICIES[channel])
@@ -334,7 +339,7 @@ def request(channel, asker, target, via_app=False, now=None):
     if not offered(channel):
         return "REFUSED: roasts are not on in this conversation."
     if via_app or not asker:
-        return "REFUSED: a roast is asked for by a person writing as themselves, not by an app or an agent."
+        return "REFUSED: a roast is asked for by a person in a message of their own, not by an agent or a resumed turn."
     members, said = _SOURCES[_medium(channel)]
     people = members(channel) or []
     if asker not in people:
@@ -390,20 +395,30 @@ def request(channel, asker, target, via_app=False, now=None):
                      + ("; the request was given back, so ask again later." if back else
                         "; the request could not be given back, so it counts as used this week."))
             return
+        roster = None
         try:
-            still = member in (members(channel) or [])
-        except Exception:  # noqa: BLE001 -- unknown counts as gone
-            still = False
-        if not still:
-            # Left meanwhile, as _deliver checks for the weekly roast (#740 review).
+            roster = members(channel)
+            why = ("the member list could not be read, or the conversation is not served now" if roster is None
+                   else None if member in roster else "the person left the conversation")
+        except Exception as exc:  # noqa: BLE001 -- unknown counts as gone, but is said as unknown
+            why = f"the member list could not be read ({type(exc).__name__})"
+        if why:
+            # As _deliver checks for the weekly roast (#740 review); and said in the room.
             _, back = state.update(_REQ_KEY, release, {})
-            logging.info("roast: requested one in %s not posted: the target left (given back: %s)", channel, back)
+            logging.info("roast: requested one in %s not posted: %s (given back: %s)", channel, why, back)
+            told = _POST[0](channel, f"The roast you asked for was written but not posted: {why}. "
+                            + ("The request was given back, so ask again." if back else "It counts as used this week."))
+            if not told:
+                # Withheld or failed, e.g. by the closed-group guard: nothing more is tried.
+                logging.warning("roast: the not-posted notice in %s did not go out either", channel)
             return
         if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
             # Kept, not given back: a long post goes out in parts, and a failure
             # may come after some reached the room (#740 review). A lost roast
             # costs a week; a second one would pile on.
             logging.warning("roast: requested one in %s may not have been posted; the request stays used", channel)
+            _POST[0](channel, "The roast you asked for may not have gone out (posting it failed). The request "
+                     "still counts this week, since part of it may have been posted.")
     threading.Thread(target=run, name="roast-request", daemon=True).start()
     logging.info("roast: requested in %s", channel)
     retval = (f"accepted: a roast of {identity.mention(member, channel)} is being written and will be posted "

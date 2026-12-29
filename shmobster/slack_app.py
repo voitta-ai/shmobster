@@ -1040,7 +1040,8 @@ def _serve(event, say, client, logger, late):
         reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts, user_id=asker,
                                surface=SlackSurface(client), attachments=parts,
                                earlier_images=_earlier_images(msgs, event.get("ts")), via_app=via_app,
-                               thread_len=_thread_len(msgs), late=late)
+                               thread_len=_thread_len(msgs), late=late,
+                               app_user=event.get("user") if via_app else None)
     except Exception as exc:  # one clear message, no dozen "did not run" cards
         failed = True
         # The exception goes to the log only (#352). A router failure's text is

@@ -1048,6 +1048,11 @@ machine's channel layout is versioned separately from the token/key config:
     channel; the others wait (#760). Slack only. Only the channel's own entry counts, never `default_policy`,
     and an entry that sets nothing else keeps `default_policy`.
 
+  - `question_requests_from` -- a list of Slack channel ids whose requests may put a question card in this
+    channel (#774), such as `["C0ASKING"]`. Anyone the agent answers in those channels can then ask people
+    here, and the confirmed answers go back there. Only the channel's own entry counts, as for
+    `question_queue`. Policy file only.
+
   - `fresh_thread_after` -- the thread length, in messages, at which the
     agent suggests continuing in a fresh thread (#606), with a short summary
     to paste as the new thread's first message. Default 20; 0 or `null` turns
@@ -1534,6 +1539,18 @@ instead of in a sentence:
     message, so the card is posted again, which notifies the person, and the old one is deleted. Answers given so
     far stay; words typed in the box and not sent are lost.
   - Ask the agent to list the queue, to take a set back, or to have an urgent one go next.
+- **Asked for elsewhere, so that only the card is seen (#774).** A request with all its questions is a long message.
+  To keep it away from the person who is to answer, make it in another channel and name the one for the card.
+  The channel with the card has to list the other one in `question_requests_from` in its policy entry:
+
+  ```json
+  "C0ANSWERS": { "question_queue": true, "question_requests_from": ["C0ASKING"] }
+  ```
+
+  The agent has to be in both, and the person in the channel with the card. The card goes in that channel itself
+  and waits in its queue. The confirmed list, and the turn or the session's message that follows, go to the thread
+  of the request. Seen from there, sets that others asked for are counted in the queue but not described. Taking a
+  channel off the list stops new requests; a set that is already open or waiting goes on.
 
 This needs no setup beyond **Interactivity** on the Slack app, as for the approval buttons, and works in Slack
 only. The agent knows when to use a card. Other agents have to be told. Paste this into the instructions
@@ -3192,7 +3209,8 @@ What a notice may say is an allowlist, by exact key:
   `fresh_thread_after`; on or off for `claude_sessions`,
   `unattended`, `show_usage`, `question_queue`, `roast` and `images` ("image settings changed" for a
   change inside the `images` block); "app people changed" for any change to
-  `app_people`, without its ids; trusted users added, as mentions
+  `app_people`, and "which channels may ask for question cards here changed" for `question_requests_from`,
+  both without ids; trusted users added, as mentions
   in their own transport and a count elsewhere, and removed, as a count, never
   an id; and the waterfall by model name, or only "changed" when a name is a
   `${VAR}` reference.

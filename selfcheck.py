@@ -6835,6 +6835,70 @@ _sq.look(_chq)
 assert sorted(_lineq(_qs.shown)) == ["eight", "seven", "six"] and "No answer" not in _chq.updates[-1]["text"]
 assert _askline("nine").startswith("Asked ")
 state.update("questions", lambda cur: {}, default={})
+
+# #774: asked for in one channel, the card in another that allows it, the answers back where it was asked
+config.CHANNEL_POLICIES = {"CQ": {"question_queue": True, "question_requests_from": ["CASK"]}, "CNO": {}}
+assert _polreal.resolve("CQ") == _polreal.resolve("CNONE"), "the settings alone are no envelope"
+assert policy.question_targets("CASK") == ["CQ"] and policy.question_targets("CQ") == []
+for _bad in (None, {"CASK": 1}, 7):
+    config.CHANNEL_POLICIES["CNO"] = {"question_requests_from": _bad}
+    assert policy.question_requests_from("CNO") == set()
+config.CHANNEL_POLICIES["CNO"] = {"question_requests_from": "CASKING"}
+assert "CASK" not in policy.question_requests_from("CNO"), "one id, not a haystack"
+for _s in _qs.shown("CQ") + _qs.waiting("CQ"):
+    _qs.drop(_s["id"])
+_away = {**_chctx, "channel": "CASK", "in_channel": False}
+
+
+def _askaway(title, to="<#CQ|the-room>", ctx=None):
+    retval = _sq.dispatch("ask_questions", {**_askq, "title": title, "channel": to}, _chq,
+                          {**(ctx or _away), "thread_ts": title})
+    return retval
+
+
+_was = len(_chq.posts)
+for _to, _from in (("CNO", "CASK"), ("CQ", "COTHER"), ("nonsense", "CASK"), ("CASK", "CQ")):
+    _raway = _askaway("no", _to, {**_away, "channel": _from})
+    assert _raway.startswith("NOT asked") and "question_requests_from" in _raway, _raway
+assert "<#CQ>" in _askaway("no", "CNO") and len(_chq.posts) == _was and not _qs.shown("CQ")
+_raway = _askaway("far")
+assert _raway.startswith("Asked ") and "<#CQ>" in _raway, _raway
+assert _chq.posts[-1]["channel"] == "CQ" and "thread_ts" not in _chq.posts[-1]
+assert _askline("near").startswith("Queued "), "the queue of the channel with the card is in charge"
+_raway = _askaway("far too")
+assert _raway.startswith("Queued ") and "near" not in _raway and "not asked for here" in _raway, _raway
+_raway = _sq.dispatch("question_queue", {}, _chq, _away)
+assert "far too" in _raway and "near" not in _raway and "<#CQ>" in _raway, _raway
+assert "far too" in _sq.dispatch("question_queue", {}, _chq, _chctx)
+# taken back from where it was asked, without an id; a third channel cannot
+assert "no set" in _sq.dispatch("withdraw_questions", {"set_id": _idline("far too")}, _chq, {**_away, "channel": "COTHER"})
+assert _sq.dispatch("withdraw_questions", {}, _chq, {**_away, "thread_ts": "far too"}).startswith("Withdrawn")
+_farcard = _qs.shown("CQ")[0]["card_ts"]
+_farid = _idline("far")
+for _a, _v in (("question_pick_0", ":0:0"), ("question_pick_0", ":1:0"), ("question_confirm", ":")):
+    _was = len(_chq.posts)
+    _doneq = _pressline(_a, _farid + _v, _farcard)
+_new = _chq.posts[_was:]
+assert (_new[0]["channel"], _new[0]["thread_ts"]) == ("CASK", "far") and "confirmed" in _new[0]["text"], _new
+assert _qs.home(_doneq) == "CASK" and _lineq(_qs.shown) == ["near"] and _new[1]["channel"] == "CQ"
+assert "channel, thread_ts, who = questions.home(s)" in _srcq
+# the channel of the request was opened meanwhile: the answers stay out of it
+_closedq = _sq.slack_privacy.closed
+_sq.slack_privacy.closed = lambda c, ch: ["public"] if ch == "CASK" else None
+_was = len(_chq.posts)
+_sq._list_in_thread(_chq, _doneq)
+assert len(_chq.posts) == _was
+_sq.slack_privacy.closed = _closedq
+# in a settings notice: named without ids, and nothing said by an upgrade that only brings the key
+from shmobster import policy_notice as _pn  # noqa: E402
+_rawq = config.RAW_POLICIES
+_snapq = []
+for _own in ({}, {"question_requests_from": ["CASK"]}):
+    config.RAW_POLICIES = {"channel_policies": {"CQ": _own}}
+    _snapq.append(_pn.snapshot("CQ"))
+config.RAW_POLICIES = _rawq
+assert "question_requests_from" not in _snapq[0] and "CASK" not in str(_snapq[1])
+assert _pn.changes(*_snapq) == ["which channels may ask for question cards here changed"], _pn.changes(*_snapq)
 config.CHANNEL_POLICIES = _savedpolq
 assert "slack_questions.start(app.client)" in _srcq
 state._PATH, config.TRUSTED_USERS = _saved_q

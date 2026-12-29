@@ -18,8 +18,8 @@ from . import config, gitcfg, spine
 def resolve(channel, user_id=None):
     # A gateway conversation linked to a Slack channel shares that channel's
     # policy (#336): one capability envelope, set in one place.
-    # `link`, `mirror`, `room` and `question_queue` are not envelope. A `link` is followed
-    # first, to the linked channel's policy; an entry left with nothing else (mirror
+    # The ROUTING_KEYS are not envelope. A `link` is followed first, to the
+    # linked channel's policy; an entry left with nothing else (mirror
     # only) has no policy of its own and falls back to default_policy, as an
     # absent one does. Read truthily, `{"mirror": false}` would be an empty
     # envelope -- no github_repos bound at all -- which is wider than the default.
@@ -105,13 +105,29 @@ def for_user(policy, user_id):
     return retval
 
 
-ROUTING_KEYS = ("link", "mirror", "room", "question_queue")
+ROUTING_KEYS = ("link", "mirror", "room", "question_queue", "question_requests_from")
 
 
 def question_queue(channel):
     """Whether this channel itself allows one open question card at a time (#760).
     Not part of the envelope: an entry that sets only this keeps default_policy."""
     retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("question_queue") is True
+    return retval
+
+
+def question_requests_from(channel):
+    """The other channels whose requests may put a question card in this one (#774):
+    only what this channel's own entry names, never default_policy. Not part of the
+    envelope either."""
+    raw = (config.CHANNEL_POLICIES.get(channel) or {}).get("question_requests_from")
+    raw = [raw] if isinstance(raw, str) else raw   # one id, not a haystack
+    retval = {str(c).strip() for c in raw} if isinstance(raw, (list, tuple)) else set()
+    return retval
+
+
+def question_targets(channel):
+    """The other channels that take question cards asked for in this one, sorted."""
+    retval = sorted(c for c in config.CHANNEL_POLICIES if c != channel and channel in question_requests_from(c))
     return retval
 
 

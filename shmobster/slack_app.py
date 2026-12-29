@@ -897,14 +897,15 @@ def _questions_answered(client, s):
     """Confirmed answers (#742) go to whoever asked: the Claude session named
     when they were asked, else this agent, as a turn in the thread. The list is
     there already, so what fails here loses no answer."""
-    channel, thread_ts, who = s["channel"], s["thread_ts"], f"<@{s['person']}>"
+    channel, thread_ts, who = questions.home(s), s["thread_ts"], f"<@{s['person']}>"
     if s.get("session"):
         agent = config.AGENT_LABEL or "shmobster"
         out = peers.send(channel, thread_ts, s["session"], questions.session_text(s, who, agent), agent,
                          from_human=True)
         line = (f"The answers went to session '{s['session']}'." if out.startswith("sent") else
                 f":warning: The answers did not reach session '{s['session']}': {out}")
-        SlackSurface(client).post(channel, thread_ts, slack_blocks.escape(line))
+        if slack_privacy.closed(client, channel) is None:   # not the channel the press was in, maybe (#774)
+            SlackSurface(client).post(channel, thread_ts, slack_blocks.escape(line))
         return
     why = _closed(client, channel, time.time() + handler.FRESH_SEC)
     if why is not None:

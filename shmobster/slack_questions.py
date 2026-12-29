@@ -13,6 +13,7 @@ import time
 
 from . import config, peers, policy as policy_mod, questions, slack_blocks, slack_privacy
 
+_CHANNEL = re.compile(r"^(?:<#)?([CG][A-Z0-9]+)(?:\|[^>]*)?>?$")
 _USER = re.compile(r"^(?:<@)?([UW][A-Z0-9]+)(?:\|[^>]*)?>?$")
 
 
@@ -68,8 +69,27 @@ def _rewrite(client, s, ts, text, blocks):
     return retval
 
 
+def _target(args, here):
+    """(the channel the card goes in, None), or (None, why it cannot go there) (#774)."""
+    named = str(args.get("channel") or "").strip()
+    m = _CHANNEL.match(named)
+    if not named or named == here or (m and m.group(1) == here):
+        retval = (here, None)
+    elif m and here in policy_mod.question_requests_from(m.group(1)):
+        retval = (m.group(1), None)
+    else:
+        may = ", ".join(f"<#{c}>" for c in policy_mod.question_targets(here)) or "none"
+        retval = (None, f"cards asked for here cannot go to that channel. The ones that allow it: {may}. The "
+                        "operator lists this channel in question_requests_from of the other channel's policy entry")
+    return retval
+
+
 def _ask(client, args, ctx):
-    channel, thread_ts = ctx.get("channel"), ctx.get("thread_ts")
+    here, thread_ts = ctx.get("channel"), ctx.get("thread_ts")
+    channel, why = _target(args, here)
+    if why:
+        return f"NOT asked: {why}."
+    away = channel != here
     items, why = questions.parse(args.get("questions"))
     if why:
         return f"NOT asked: {why}."
@@ -85,13 +105,15 @@ def _ask(client, args, ctx):
     if person == config.BOT_USER_ID:
         return "NOT asked: that is your own user id."
     if _is_member(client, channel, person) is False:
-        return f"NOT asked: <@{person}> is not in this channel, so they could not see the card."
+        place = f"<#{channel}>" if away else "this channel"
+        return f"NOT asked: <@{person}> is not in {place}, so they could not see the card."
     session = args.get("session") or None
-    if session and not policy_mod.claude_sessions(channel):
+    if session and not policy_mod.claude_sessions(here):
         return peers.OFF
-    if session and session not in peers.grants(channel):
+    if session and session not in peers.grants(here):
         return f"REFUSED: this channel has no grant for session '{session}'."
-    s = questions.new(items, channel, thread_ts, person, title, session, bool(ctx.get("in_channel")))
+    s = questions.new(items, channel, thread_ts, person, title, session, away or bool(ctx.get("in_channel")),
+                      here if away else None)
     for at in range(len(items)):
         if not slack_blocks.question_fits({**s, "at": at}):
             return f"NOT asked: question {at + 1} is too long for a card once Slack encodes it. Shorten it."
@@ -116,9 +138,9 @@ def _ask(client, args, ctx):
             if not questions.save(s):
                 return "NOT asked: the questions could not be saved on this host."
             logging.info("questions: queued [%s] in %s, %d question(s)", s["id"], channel, len(items))
-            retval = (f"Queued for <@{person}>, set [{s['id']}]: this channel shows one card at a time. The queue "
-                      f"now:\n{_queue_rows(channel)}\nThe card goes up by itself when it is due, so do not ask again. "
-                      "Tell the asker in one short line that it is queued, and after how many others.")
+            retval = (f"Queued for <@{person}>, set [{s['id']}]: <#{channel}> shows one card at a time. The queue "
+                      f"now:\n{_queue_rows(channel, here)}\nThe card goes up by itself when it is due, so do not ask "
+                      "again. Tell the asker in one short line that it is queued, and after how many others.")
             return retval
         # Saved before the card is up: a press on a card whose set is unknown goes nowhere.
         if not questions.save(s):
@@ -136,7 +158,7 @@ def _ask(client, args, ctx):
         questions.release(slot)
     logging.info("questions: asked [%s] in %s, %d question(s)", s["id"], channel, len(items))
     where = f"go to session '{session}'" if session else "arrive in this thread as a new turn"
-    place = "in the channel" if s["in_channel"] else "in this thread"
+    place = f"in <#{channel}>" if away else "in the channel" if s["in_channel"] else "in this thread"
     retval = (f"Asked <@{person}>, set [{s['id']}]: the first card is up {place}. Once they confirm, the answers {where}. "
               "The card says it all and the request gets a check mark, so do not announce it: unless something "
               f"else in the request still needs an answer, end this turn now with only the word {questions.QUIET} "
@@ -148,7 +170,8 @@ def _withdraw(client, args, ctx):
     set_id = str(args.get("set_id") or "").strip().strip("[]")
     if not set_id:   # the id was in the result of an earlier turn's call, which later turns do not see
         found = questions.open_in(ctx.get("channel"), ctx.get("thread_ts"))
-        if len(found) != 1 or found[0]["thread_ts"] != ctx.get("thread_ts"):
+        asked = [(questions.home(s), s["thread_ts"]) for s in found]
+        if asked != [(ctx.get("channel"), ctx.get("thread_ts"))]:
             rows = [f"[{s['id']}] for <@{s['person']}>: {s['title'] or s['items'][0]['question']}" for s in found]
             retval = ("Nothing withdrawn. Open in this channel, call again with the set_id of the one meant:\n"
                       + "\n".join(rows) if rows else "no questions are open in this channel")
@@ -157,7 +180,7 @@ def _withdraw(client, args, ctx):
     if not questions.hold(set_id):
         return "NOT withdrawn: the person is answering one of these questions right now."
     try:
-        s = questions.get(set_id, ctx.get("channel"))
+        s = questions.find(set_id, ctx.get("channel"))
         if s is None:
             return f"no set [{set_id}] is open in this channel"
         if s.get("stale") and slack_privacy.closed(client, s["channel"]) is None:
@@ -180,9 +203,14 @@ def _line(channel):
     return retval
 
 
-def _queue_rows(channel):
+def _queue_rows(channel, here):
+    """The channel's sets in order, for a reader in `here`. Seen from another channel, a set
+    that was not asked for there is counted and not described (#774)."""
     rows = []
     for s in questions.shown(channel) + questions.waiting(channel):
+        if here not in (channel, questions.home(s)):
+            rows.append(f"- {'waiting' if s.get('waiting') else 'open'}: a set that was not asked for here")
+            continue
         given = sum(a is not None for a in s["answers"])
         rows.append(f"- {'waiting' if s.get('waiting') else 'open'} [{s['id']}] for <@{s['person']}>: "
                     f"{s['title'] or s['items'][0]['question']} ({given} of {len(s['items'])} answered)")
@@ -196,16 +224,20 @@ def _queue(client, args, ctx):
         if not questions.hold(first, _WAIT):
             return "Not moved: that set is being posted or changed right now."
         try:
-            s = questions.get(first, channel)
+            s = questions.find(first, channel)
             if s is None or not s.get("waiting"):
                 return f"Not moved: no set [{first}] is waiting in this channel."
             if not questions.save(questions.queued(s, first=True)):
                 return "Not moved: this could not be saved on this host."
         finally:
             questions.release(first)
-    head = ("One card at a time in this channel." if policy_mod.question_queue(channel) else
-            "This channel has no queue: every card goes up at once.")
-    retval = f"{head}\n{_queue_rows(channel) or 'No questions are open or waiting.'}"
+    parts = []
+    for c in [channel] + sorted(questions.asked_from(channel) | set(policy_mod.question_targets(channel))):
+        name = "this channel" if c == channel else f"<#{c}>"
+        head = (f"One card at a time in {name}." if policy_mod.question_queue(c) else
+                f"{name[0].upper()}{name[1:]} has no queue: every card goes up at once.")
+        parts.append(f"{head}\n{_queue_rows(c, channel) or 'No questions are open or waiting.'}")
+    retval = "\n\n".join(parts)
     return retval
 
 
@@ -485,9 +517,14 @@ def press(body, client, action):
 
 def _list_in_thread(client, s):
     """The confirmed answers, where they were asked for: whoever asked reads that
-    thread, and the card with them is out in the channel."""
+    thread, and the card with them is out in the channel, maybe another one (#774)."""
+    channel = questions.home(s)
     try:
-        client.chat_postMessage(channel=s["channel"], thread_ts=s["thread_ts"],
+        why = slack_privacy.closed(client, channel) if channel != s["channel"] else None
+        if why is not None:
+            logging.warning("questions: the answers of [%s] stay out of %s: %s", s["id"], channel, "; ".join(why))
+            return
+        client.chat_postMessage(channel=channel, thread_ts=s["thread_ts"],
                                 text=slack_blocks.answers_text(s, True), blocks=slack_blocks.answers(s, True))
     except Exception:  # noqa: BLE001 -- the card in the channel has them
         logging.exception("questions: could not post the answers of [%s] in its thread", s["id"])

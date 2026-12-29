@@ -207,8 +207,10 @@ def material(channel, member, rows, since):
     # quiet week they are all there is. The gateway puts the agent's name before the text.
     # A long roast reaches Signal or Matrix in parts and only the first is marked, so an
     # agent post soon after a marked one is taken as its continuation (#732 review).
-    marked = sorted(when for when, who, text in rows
-                    if who is None and text and any(f in text[:60] for f in _OWN))
+    # The start of the window counts as a mark: the weekly roast goes out at about
+    # the same time each week, so the cutoff may fall between the parts of the last.
+    marked = sorted([since] + [when for when, who, text in rows
+                               if who is None and text and any(f in text[:60] for f in _OWN)])
 
     def continues(when):
         i = bisect.bisect_right(marked, when)

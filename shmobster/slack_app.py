@@ -13,7 +13,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, redact, reissue, releases, roast, rooms, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, questions, redact, reissue, releases, roast, rooms, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_questions, slack_tools, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -843,17 +843,51 @@ def _peer_reply(channel, thread_ts, name, body):
         logging.warning("slack: not delivering a reply from session %r into %s: claude_sessions is off there",
                         name, channel)
         return
+    _data_turn(client, channel, thread_ts, context, peers.reply_turn_text(name, body), "a session reply")
+
+
+def _data_turn(client, channel, thread_ts, context, text, what):
+    """Run `text`, which nobody typed, as a turn with no asker, and post the
+    answer: nothing in it satisfies a trusted-user check."""
     try:
-        reply = handler.handle(peers.reply_turn_text(name, body), thread_context=context,
-                               channel=channel, thread_ts=thread_ts, user_id=None,
-                               surface=SlackSurface(client))
+        reply = handler.handle(text, thread_context=context, channel=channel, thread_ts=thread_ts,
+                               user_id=None, surface=SlackSurface(client))
     except Exception as exc:  # noqa: BLE001 -- one clear line, as _turn does
-        logging.exception("handler failed on a session reply: channel=%s thread=%s", channel, thread_ts)
+        logging.exception("handler failed on %s: channel=%s thread=%s", what, channel, thread_ts)
         reply = handler.failure_line(exc)
     if reply is None or not _deliverable(client, channel, thread_ts):
         return
     client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
     _post_pending(client, channel, thread_ts)
+
+
+def _questions_answered(client, s):
+    """Confirmed answers (#742) go to whoever asked: the Claude session named
+    when they were asked, else this agent, as a turn in the thread. The list is
+    in the thread already, so what fails here loses no answer."""
+    channel, thread_ts, who = s["channel"], s["thread_ts"], f"<@{s['person']}>"
+    if s.get("session"):
+        agent = config.AGENT_LABEL or "shmobster"
+        out = peers.send(channel, thread_ts, s["session"], questions.session_text(s, who, agent), agent,
+                         from_human=True)
+        line = (f"The answers went to session '{s['session']}'." if out.startswith("sent") else
+                f":warning: The answers did not reach session '{s['session']}': {out}")
+        SlackSurface(client).post(channel, thread_ts, slack_blocks.escape(line))
+        return
+    why = _closed(client, channel, time.time() + handler.FRESH_SEC)
+    if why is not None:
+        logging.warning("slack: no turn for the answers of [%s] in %s: %s", s["id"], channel, "; ".join(why))
+        return
+    context = _thread_context(client, channel, thread_ts, None)
+    _data_turn(client, channel, thread_ts, context, questions.turn_text(s, who), "answers to questions")
+
+
+@app.action(re.compile(r"^question_(pick_\d+|send|change|confirm)$"))
+def on_question(ack, body, client, action):
+    ack()
+    done = slack_questions.press(body, client, action)
+    if done is not None:
+        _questions_answered(client, done)
 
 
 @app.action("approve_command")

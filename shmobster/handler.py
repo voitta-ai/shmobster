@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, busy, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, redact, roast, rooms, skills, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, busy, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, questions, redact, roast, rooms, skills, slack_questions, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -390,7 +390,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
         # The slack tools read and post through a Slack client, so only a Slack
         # surface gets them; approving, policy and learning work on any (#336).
         if surface.client is not None:
-            tool_schemas += slack_tools.TOOLS
+            tool_schemas += slack_tools.TOOLS + questions.TOOLS
         tool_schemas += admin_tools.TOOLS
         # A tool only this surface can serve, e.g. the gateway's send_image (#450).
         _own = surface.tools(channel)
@@ -437,6 +437,8 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # users". The model reads a gate's wording, not its code, so the turn says
     # how to read one.
     system += "\n\n" + _NO_INVENTED_RULES
+    if surface is not None and surface.client is not None:
+        system += "\n\n" + questions.PROMPT   # when a question goes on a card (#742)
     # The prompt is two system messages (#606): what is the same on every turn
     # in this channel first, then what changes per turn. Only the first carries
     # a cache marker (llm._deployment), so the next turn's first call reads it
@@ -673,6 +675,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                         name, args, surface.client if surface is not None else None,
                         {"channel": channel, "policy": policy, "thread_ts": thread_ts},
                     )
+                elif name in questions.NAMES:
+                    result = slack_questions.dispatch(
+                        name, args, surface.client if surface is not None else None,
+                        {"channel": channel, "thread_ts": thread_ts, "user_id": user_id})
                 elif name == "withdraw_request":
                     # Routed here, not through tools.dispatch, because retiring the
                     # card needs the surface (#350).

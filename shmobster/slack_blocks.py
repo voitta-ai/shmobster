@@ -6,7 +6,7 @@ offline -- and rendering an approval card is exactly the kind of thing that
 needs a regression test, since it is one of the surfaces a credential can reach
 (#72). Separate from `approvals` because that module is deliberately
 ingest-agnostic: it owns the queue, each ingest renders its own surface."""
-from . import approvals, policy, redact, trajectory
+from . import approvals, policy, questions, redact, trajectory
 
 # Slack refuses a section whose text runs past 3000 characters
 # (`invalid_blocks`), and a parked command can be far longer than that. Past
@@ -459,4 +459,174 @@ def proposal_claimed(action_id, key, user_id, prop):
     if prop:
         text += "\n" + redact.scrub(f"`{prop['name']}` -- {prop['why']}")
     retval = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+    return retval
+
+
+# Question cards (#742). Slack's limit on a section is 3000 characters.
+_SECTION = 2900
+WORDS = "question_words"
+TICKS = "question_ticks"
+
+
+def words_block(set_id, at):
+    """The block id of a card's own-words box: one per question, so what was
+    typed for one is never read for another."""
+    retval = f"{WORDS}_{set_id}_{at}"
+    return retval
+
+
+def ticks_block(set_id, at):
+    retval = f"{TICKS}_{set_id}_{at}"
+    return retval
+
+
+def _quoted(text):
+    retval = "\n".join("> " + escape(line) for line in text.splitlines())
+    return retval
+
+
+def _question_head(s, at):
+    title = f"*{escape(s['title'])}*\n" if s["title"] else ""
+    retval = f"{title}*Question {at + 1} of {len(s['items'])}*\n{escape(s['items'][at]['question'])}"
+    return retval
+
+
+def question_text(s):
+    """The question and its choices. Also the message's plain text, which is
+    what a notification shows and what an agent reads in the thread's history."""
+    at, item = s["at"], s["items"][s["at"]]
+    rows = [f"*{questions.letter(i)}.* {escape(o['label'])}"
+            + ("  _(suggested)_" if i == item["suggested"] else "")
+            + (f"\n{_quoted(o['description'])}" if o["description"] else "")
+            for i, o in enumerate(item["options"])]
+    # Tagged once: whoever answered the first card is following the thread.
+    tag = f"<@{s['person']}> " if not any(s["answers"]) and at == 0 else ""
+    retval = f"{tag}{_question_head(s, at)}\n\n" + "\n".join(rows)
+    return retval
+
+
+def question_fits(s):
+    retval = len(question_text(s)) <= _SECTION
+    return retval
+
+
+def _words(s, label, hint=None):
+    retval = {"type": "input", "block_id": words_block(s["id"], s["at"]), "optional": True,
+              "label": {"type": "plain_text", "text": label},
+              "element": {"type": "plain_text_input", "action_id": WORDS, "multiline": True,
+                          "max_length": questions.MAX_NOTE}}
+    if hint:
+        retval["hint"] = {"type": "plain_text", "text": hint}
+    return retval
+
+
+def _send(s, label):
+    retval = {"type": "actions", "block_id": f"question_send_{s['id']}_{s['at']}", "elements": [
+        {"type": "button", "action_id": "question_send", "value": f"{s['id']}:{s['at']}",
+         "text": {"type": "plain_text", "text": label}}]}
+    return retval
+
+
+def question(s):
+    """One question: a button for each option, or a checkbox for each when several
+    may be picked, and a box for their own words. No button is colored, since
+    that reads as one already pressed. Boxes sit in input blocks, which send
+    nothing until a button is pressed."""
+    at, item = s["at"], s["items"][s["at"]]
+    if item["multi"]:
+        retval = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": question_text(s)}},
+            {"type": "input", "block_id": ticks_block(s["id"], at), "optional": True,
+             "label": {"type": "plain_text", "text": "Pick one or more"},
+             "element": {"type": "checkboxes", "action_id": TICKS, "options": [
+                 {"text": {"type": "plain_text", "text": questions.letter(i)}, "value": str(i)}
+                 for i in range(len(item["options"]))]}},
+            _words(s, "Or add your own words"),
+            _send(s, "Send"),
+        ]
+        return retval
+    retval = [
+        {"type": "section", "text": {"type": "mrkdwn", "text": question_text(s)}},
+        {"type": "actions", "block_id": f"question_{s['id']}_{at}", "elements": [
+            {"type": "button", "action_id": f"question_pick_{i}", "value": f"{s['id']}:{at}:{i}",
+             "text": {"type": "plain_text", "text": questions.letter(i)},
+             "accessibility_label": f"{questions.letter(i)}. {o['label']}"[:75]}
+            for i, o in enumerate(item["options"])]},
+        _words(s, "Or answer in your own words", "If you press a letter, what you wrote here goes along as a note."),
+        _send(s, "Send my own words"),
+    ]
+    return retval
+
+
+def _answer(s, at):
+    answer = s["answers"][at]
+    rows = [f"*{questions.letter(i)}.* {escape(s['items'][at]['options'][i]['label'])}" for i in answer["picked"]]
+    if answer["note"]:
+        rows.append(_quoted(answer["note"]))
+    retval = "\n".join(rows)
+    return retval
+
+
+def _sections(text):
+    """`text` as sections, split where it runs past Slack's limit. Only heavy
+    escaping gets it there, so where a split lands does not matter much, as long
+    as it is not inside an entity."""
+    out = []
+    while text:
+        part = text[:_SECTION]
+        if len(text) > _SECTION:
+            amp = part.rfind("&")
+            if amp > 0 and ";" not in part[amp:]:
+                part = part[:amp]
+        out.append({"type": "section", "text": {"type": "mrkdwn", "text": part}})
+        text = text[len(part):]
+    retval = out
+    return retval
+
+
+def question_done(s, at):
+    """(text, blocks) of an answered card: the question, and what was understood."""
+    text = f"{_question_head(s, at)}\n:white_check_mark: Got it:\n{_answer(s, at)}"
+    retval = (text, _sections(text))
+    return retval
+
+
+def question_note(s, note):
+    """(text, blocks) of a card that is closed without an answer on it."""
+    text = f"*{escape(s['title']) or 'Questions'}*\n{escape(note)}"
+    retval = (text, _sections(text))
+    return retval
+
+
+def _answers_head(s, confirmed):
+    title = f"*{escape(s['title'])}*\n" if s["title"] else ""
+    retval = title + (f":white_check_mark: Answers from <@{s['person']}>, confirmed:" if confirmed else
+                      f"Thank you, <@{s['person']}>. These are your answers. Are they right?")
+    return retval
+
+
+def _answer_rows(s):
+    retval = [f"*{i + 1}.* {escape(item['question'])}\n{_answer(s, i)}" for i, item in enumerate(s["items"])]
+    return retval
+
+
+def answers_text(s, confirmed=False):
+    retval = "\n\n".join([_answers_head(s, confirmed)] + _answer_rows(s))
+    return retval
+
+
+def answers(s, confirmed=False):
+    """Every answer, to confirm or change; once confirmed, only the list."""
+    rows = [_answers_head(s, confirmed)] + _answer_rows(s)
+    retval = [block for row in rows for block in _sections(row)]
+    if len(retval) > 48:   # Slack takes 50 blocks; packed, the longest set fits
+        retval = _sections("\n\n".join(rows))
+    if not confirmed:
+        retval.append({"type": "actions", "block_id": f"question_end_{s['id']}", "elements": [
+            {"type": "button", "action_id": "question_confirm", "value": f"{s['id']}:",
+             "text": {"type": "plain_text", "text": "Confirm"}},
+            {"type": "static_select", "action_id": "question_change",
+             "placeholder": {"type": "plain_text", "text": "Change an answer"},
+             "options": [{"text": {"type": "plain_text", "text": f"Question {i + 1}"}, "value": f"{s['id']}:{i}"}
+                         for i in range(len(s["items"]))]}]})
     return retval

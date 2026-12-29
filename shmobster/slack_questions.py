@@ -39,7 +39,9 @@ def _put(send, blocks, **where):
         retval = send(blocks=blocks, **where)
     except Exception as exc:
         plain = slack_blocks.without_picture(blocks)
-        if plain == blocks or "invalid_blocks" not in str(exc):
+        # Slack's own code for it, never the text: after any other failure the card may be up.
+        code = (getattr(exc, "response", None) or {}).get("error")
+        if plain == blocks or code != "invalid_blocks":
             raise
         logging.warning("questions: Slack refused a card with its picture; sending it without")
         retval = send(blocks=plain, **where)

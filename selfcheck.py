@@ -6603,13 +6603,21 @@ for _i63 in range(len(_s63["items"])):
     assert _loudq(slack_blocks.step({**_s63, "at": _qs.next_at(_s63)}, _i63)[1]) == (1, 1)
 for _b63 in (slack_blocks.answers(_s63, True), slack_blocks.question_note(_s63, "x")[1], slack_blocks.question_done(_s63, 0)[1]):
     assert _loudq(_b63) == (0, 0), _b63
+
+
+class _SlackErr(Exception):   # as slack_sdk's SlackApiError, which may not be installed here
+    def __init__(self, text, response):
+        super().__init__(text)
+        self.response = response
+
+
 _tries63 = []
 
 
 def _nopic(error, **k):
     _tries63.append(_loudq(k["blocks"]))
     if _tries63[-1][1] or error != "invalid_blocks":
-        raise RuntimeError(f"The server responded with: {{'ok': False, 'error': '{error}'}}")
+        raise _SlackErr("invalid_blocks is only a word here", {"ok": False, "error": error})
     return {"ts": "9.0"}
 
 
@@ -6621,7 +6629,7 @@ _tries63.clear()
 try:
     _sq._post_card(_c63, {**_s63, "at": 0})
     raise AssertionError("a card that did not go out must raise")
-except RuntimeError:
+except _SlackErr:
     assert len(_tries63) == 1
 
 # #760: a channel that queues its cards has one up at a time. The next goes up by itself,

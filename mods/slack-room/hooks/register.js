@@ -293,14 +293,14 @@ const keptTurn = async ($) => {
   return kept?.rules === rulesOf() ? kept : undefined;
 };
 
-const track = async ($, thread, ts, linkId) => {
+// Follows a thread from where it was read to, or else from its start, but never from before the connection.
+const track = async ($, thread, linkId) => {
   for (let tries = 0; tries < 3; tries += 1) {
     const { value, version } = await readLink($);
     if (link?.id !== linkId || value?.id !== linkId) return;
     const threads = { ...value.threads };
     const seen = { ...value.seen };
-    // The replies up to `seen` have been acted on, and none may be taken twice.
-    threads[thread] ??= Number(seen[thread] ?? 0) > Number(ts) ? seen[thread] : ts;
+    threads[thread] ??= seen[thread] ?? (Number(thread) > Number(value.start) ? thread : value.start);
     const open = new Set([...pending.values()].map((ask) => ask.thread));
     const removable = Object.keys(threads).filter((key) => key !== thread && !open.has(key))
       .sort((a, b) => Number(threads[a]) - Number(threads[b]));
@@ -427,7 +427,7 @@ const take = async ($, message, threadKind, linkId) => {
     $.ui.log('dropped a message that is more than a day old');
     return;
   }
-  await track($, thread, message.ts, linkId);
+  await track($, thread, linkId);
   if (ageS > HOUR_S) {
     await tell($, thread, '_I was offline when this arrived, over an hour ago, so I did not run it. Send it again if you still want it._');
     return;
@@ -485,7 +485,7 @@ const postFromTool = async ($, { message, thread }) => {
     await postText($, thread || undefined, text, async (ts) => {
       postedIn = thread || ts;
       // So that answers to it are read soon.
-      await track($, postedIn, ts, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
+      await track($, postedIn, linkId).catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
     });
   } catch (error) {
     if (!postedIn) throw error;
@@ -533,7 +533,10 @@ const restore = async ($) => {
   const id = newId(16);
   const { value: last, version } = await readLink($);
   if (last?.id !== value.id) return;
-  const { isSet } = await $.store.set(LINK, { ...last, id }, { ifVersion: version });
+  // Version 0.4 kept no `start`, nor how far it had read a thread that it no longer followed. So other threads are read from
+  // now on, or a request that it has run already could be run again.
+  const { start = ((await $.clock.now()) / 1000).toFixed(6), seen = {} } = last;
+  const { isSet } = await $.store.set(LINK, { ...last, id, start, seen }, { ifVersion: version });
   if (!isSet) return;
   if (attempt !== mine) {
     await claim($, null, (now) => now?.id === id);
@@ -574,18 +577,21 @@ const tick = async ($) => {
     const cursorOf = (messages, cursor) => messages.reduce((last, { ts }) => (Number(ts) > Number(last) ? ts : last), cursor);
     const found = [];
     const { messages: top, isCut } = await readAll($, 'conversations.history', { channel, oldest: value.cursor });
-    // `start` is missing if an older version of the mod made the connection.
-    const start = value.start ?? value.cursor;
-    const next = { ...value, start, cursor: cursorOf(top, value.cursor), threads: { ...value.threads }, seen: { ...value.seen } };
-    const seenIn = (key) => value.threads[key] ?? value.seen?.[key] ?? start;
+    const next = { ...value, cursor: cursorOf(top, value.cursor), threads: { ...value.threads }, seen: { ...value.seen } };
+    const seenIn = (key) => value.threads[key] ?? value.seen[key] ?? value.start;
     // A reply that was also sent to the channel is taken from its thread.
     for (const message of top) if (message.subtype !== 'thread_broadcast') found.push([message, undefined]);
 
     const now = await $.clock.now();
     if (!unread.length && now - scannedAt >= SCAN_MS) {
       scannedAt = now;
-      const { messages } = await slack($, 'conversations.history', { channel, limit: PAGE });
-      unread = messages.filter(({ ts, latest_reply: latest }) => latest && Number(latest) > Number(seenIn(ts))).map(({ ts }) => ts);
+      try {
+        const { messages } = await slack($, 'conversations.history', { channel, limit: PAGE });
+        unread = messages.filter(({ ts, latest_reply: latest }) => latest && Number(latest) > Number(seenIn(ts))).map(({ ts }) => ts);
+      } catch (error) {
+        // What was read above must not wait for this.
+        $.ui.log(`${reasonOf(error)}`, { to: 'debug' });
+      }
     }
     unread = unread.filter((key) => !(key in value.threads));
 

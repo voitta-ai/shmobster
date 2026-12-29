@@ -71,8 +71,11 @@ class SlackSurface(Surface):
 
     kind = "slack"
 
-    def __init__(self, client):
+    def __init__(self, client, in_channel=False):
         self.client = client
+        # Whether the message being answered is in the channel itself, not in a
+        # thread: a question card then goes there too (#749).
+        self.in_channel = in_channel
 
     def location(self, channel, thread_ts):
         loc = f"You are in Slack channel {channel}"

@@ -49,7 +49,9 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "ask_questions",
         "description": (
-            "Ask one person a set of questions on cards in this thread, one card at a time. Each has "
+            "Ask one person a set of questions on cards, one question at a time. The card goes in the "
+            "channel itself when the message you are answering is there, and in the thread when it is "
+            "in one. Each has "
             "buttons for its options and a box for an answer in their own words, so never add a "
             "\"something else\" option. The person can change their answers before confirming them; "
             "then the answers arrive in this thread as a new turn. Also use this when another agent "
@@ -141,11 +143,13 @@ def parse(raw):
     return retval
 
 
-def new(items, channel, thread_ts, person, title="", session=None):
-    """A set, not yet saved: the caller saves it once its first card is up."""
+def new(items, channel, thread_ts, person, title="", session=None, in_channel=False):
+    """A set, not yet saved: the caller saves it once its first card is up. `in_channel`:
+    its one card is in the channel itself, and moves from question to question; else each
+    question is a card of its own in the thread. `thread_ts` is where it was asked either way."""
     retval = {"id": secrets.token_hex(6), "channel": channel, "thread_ts": thread_ts, "person": person,
               "title": title, "session": session, "items": items, "answers": [None] * len(items),
-              "at": 0, "card_ts": None, "created": time.time()}
+              "at": 0, "card_ts": None, "created": time.time(), "in_channel": in_channel}
     return retval
 
 

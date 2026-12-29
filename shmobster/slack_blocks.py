@@ -499,8 +499,9 @@ def question_text(s):
             + ("  _(suggested)_" if i == item["suggested"] else "")
             + (f"\n{_quoted(o['description'])}" if o["description"] else "")
             for i, o in enumerate(item["options"])]
-    # Tagged once: whoever answered the first card is following the thread.
-    tag = f"<@{s['person']}> " if not any(s["answers"]) and at == 0 else ""
+    # Tagged once in a thread: whoever answered the first card is following it. The one
+    # card in a channel always says who it is for, and an edit notifies nobody.
+    tag = f"<@{s['person']}> " if s.get("in_channel") or (not any(s["answers"]) and at == 0) else ""
     retval = f"{tag}{_question_head(s, at)}\n\n" + "\n".join(rows)
     return retval
 
@@ -581,6 +582,18 @@ def _sections(text):
         out.append({"type": "section", "text": {"type": "mrkdwn", "text": part}})
         text = text[len(part):]
     retval = out
+    return retval
+
+
+def step(s, done=None):
+    """(text, blocks) of the one card in a channel (#749): what the set is at now,
+    under what was understood of question `done`. The list of answers needs no such line."""
+    if s["at"] == len(s["items"]):
+        retval = (answers_text(s), answers(s))
+        return retval
+    got = "" if done is None else f":white_check_mark: Got it, question {done + 1}:\n{_answer(s, done)}"
+    text = question_text(s)
+    retval = (f"{got}\n\n{text}" if got else text, _sections(got) + question(s))
     return retval
 
 

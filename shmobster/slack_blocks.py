@@ -465,6 +465,7 @@ def proposal_claimed(action_id, key, user_id, prop):
 # Question cards (#742). Slack's limit on a section is 3000 characters.
 _SECTION = 2900
 WORDS = "question_words"
+TICKS = "question_ticks"
 
 
 def words_block(set_id, at):
@@ -474,14 +475,19 @@ def words_block(set_id, at):
     return retval
 
 
+def ticks_block(set_id, at):
+    retval = f"{TICKS}_{set_id}_{at}"
+    return retval
+
+
 def _quoted(text):
     retval = "\n".join("> " + escape(line) for line in text.splitlines())
     return retval
 
 
 def _question_head(s, at):
-    title = f"{escape(s['title'])}: q" if s["title"] else "Q"
-    retval = f"*{title}uestion {at + 1} of {len(s['items'])}*\n{escape(s['items'][at]['question'])}"
+    title = f"*{escape(s['title'])}*\n" if s["title"] else ""
+    retval = f"{title}*Question {at + 1} of {len(s['items'])}*\n{escape(s['items'][at]['question'])}"
     return retval
 
 
@@ -504,10 +510,41 @@ def question_fits(s):
     return retval
 
 
+def _words(s, label, hint=None):
+    retval = {"type": "input", "block_id": words_block(s["id"], s["at"]), "optional": True,
+              "label": {"type": "plain_text", "text": label},
+              "element": {"type": "plain_text_input", "action_id": WORDS, "multiline": True,
+                          "max_length": questions.MAX_NOTE}}
+    if hint:
+        retval["hint"] = {"type": "plain_text", "text": hint}
+    return retval
+
+
+def _send(s, label):
+    retval = {"type": "actions", "block_id": f"question_send_{s['id']}_{s['at']}", "elements": [
+        {"type": "button", "action_id": "question_send", "value": f"{s['id']}:{s['at']}",
+         "text": {"type": "plain_text", "text": label}}]}
+    return retval
+
+
 def question(s):
-    """One question: a button for each choice, and a box for their own words. No
-    button is colored, since that reads as one already pressed."""
+    """One question: a button for each option, or a checkbox for each when several
+    may be picked, and a box for their own words. No button is colored, since
+    that reads as one already pressed. Boxes sit in input blocks, which send
+    nothing until a button is pressed."""
     at, item = s["at"], s["items"][s["at"]]
+    if item["multi"]:
+        retval = [
+            {"type": "section", "text": {"type": "mrkdwn", "text": question_text(s)}},
+            {"type": "input", "block_id": ticks_block(s["id"], at), "optional": True,
+             "label": {"type": "plain_text", "text": "Pick one or more"},
+             "element": {"type": "checkboxes", "action_id": TICKS, "options": [
+                 {"text": {"type": "plain_text", "text": questions.letter(i)}, "value": str(i)}
+                 for i in range(len(item["options"]))]}},
+            _words(s, "Or add your own words"),
+            _send(s, "Send"),
+        ]
+        return retval
     retval = [
         {"type": "section", "text": {"type": "mrkdwn", "text": question_text(s)}},
         {"type": "actions", "block_id": f"question_{s['id']}_{at}", "elements": [
@@ -515,23 +552,15 @@ def question(s):
              "text": {"type": "plain_text", "text": questions.letter(i)},
              "accessibility_label": f"{questions.letter(i)}. {o['label']}"[:75]}
             for i, o in enumerate(item["options"])]},
-        {"type": "input", "block_id": words_block(s["id"], at), "optional": True,
-         "label": {"type": "plain_text", "text": "Or answer in your own words"},
-         "hint": {"type": "plain_text", "text": "If you press a letter, what you wrote here goes along as a note."},
-         "element": {"type": "plain_text_input", "action_id": WORDS, "multiline": True,
-                     "max_length": questions.MAX_NOTE}},
-        {"type": "actions", "block_id": f"question_send_{s['id']}_{at}", "elements": [
-            {"type": "button", "action_id": "question_send", "value": f"{s['id']}:{at}",
-             "text": {"type": "plain_text", "text": "Send my own words"}}]},
+        _words(s, "Or answer in your own words", "If you press a letter, what you wrote here goes along as a note."),
+        _send(s, "Send my own words"),
     ]
     return retval
 
 
 def _answer(s, at):
     answer = s["answers"][at]
-    rows = []
-    if answer["choice"] is not None:
-        rows.append(f"*{questions.letter(answer['choice'])}.* {escape(s['items'][at]['options'][answer['choice']]['label'])}")
+    rows = [f"*{questions.letter(i)}.* {escape(s['items'][at]['options'][i]['label'])}" for i in answer["picked"]]
     if answer["note"]:
         rows.append(_quoted(answer["note"]))
     retval = "\n".join(rows)
@@ -588,9 +617,10 @@ def answers_text(s, confirmed=False):
 
 def answers(s, confirmed=False):
     """Every answer, to confirm or change; once confirmed, only the list."""
-    retval = _sections(_answers_head(s, confirmed))
-    for row in _answer_rows(s):
-        retval += _sections(row)
+    rows = [_answers_head(s, confirmed)] + _answer_rows(s)
+    retval = [block for row in rows for block in _sections(row)]
+    if len(retval) > 48:   # Slack takes 50 blocks; packed, the longest set fits
+        retval = _sections("\n\n".join(rows))
     if not confirmed:
         retval.append({"type": "actions", "block_id": f"question_end_{s['id']}", "elements": [
             {"type": "button", "action_id": "question_confirm", "value": f"{s['id']}:",

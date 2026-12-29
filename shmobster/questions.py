@@ -3,8 +3,8 @@
 This module owns what a set of questions is, which one is on show, and the
 record of the answers. It knows nothing about Slack: `slack_questions` posts the
 cards and takes the presses. A question has the shape of Claude Code's
-AskUserQuestion (`question`, `options` of `label` and `description`), so a set
-can be shown elsewhere too.
+AskUserQuestion (`question`, `options` of `label` and `description`,
+`multiSelect`), so a set can be shown elsewhere too.
 
 **An answer is information, never an approval.** That is why the person asked
 need not be a trusted user, and why this is not an entry in `approvals`: a
@@ -33,7 +33,7 @@ MAX_TITLE = 100
 MAX_NOTE = 1000
 
 _HELD = set()               # ids whose card is being acted on, so two presses post one card
-_LOCK = threading.Lock()
+_LOCK = threading.Condition()
 
 PROMPT = (
     "## Asking people\n"
@@ -74,6 +74,9 @@ TOOLS = [
                                 }, "required": ["label"]}},
                     "suggested": {"type": "integer", "description": (
                         "Which option you suggest, counted from 1. Omit when you have no suggestion.")},
+                    "multiSelect": {"type": "boolean", "description": (
+                        "True when more than one option can hold at once, so the person may pick several. "
+                        "Omit when they exclude each other.")},
                 }, "required": ["question", "options"]}},
             "session": {"type": "string", "description": (
                 "Only when a Claude session this channel may message asked for these questions: its "
@@ -133,7 +136,7 @@ def parse(raw):
                                       or not 1 <= suggested <= len(options)):
             return (None, f"suggested of question {n} must be an option's number, counted from 1")
         items.append({"question": question, "options": options,
-                      "suggested": None if suggested is None else suggested - 1})
+                      "multi": row.get("multiSelect") is True, "suggested": None if suggested is None else suggested - 1})
     retval = (items, None)
     return retval
 
@@ -190,23 +193,26 @@ def drop(set_id):
     return retval
 
 
-def hold(set_id):
-    """Take the set for one press; False while another press has it."""
+def hold(set_id, wait=0):
+    """Take the set for one press, waiting up to `wait` seconds for another press
+    to be done with it. False when it still is not: the caller says so."""
     with _LOCK:
-        retval = set_id not in _HELD
-        _HELD.add(set_id)
+        retval = _LOCK.wait_for(lambda: set_id not in _HELD, timeout=wait)
+        if retval:
+            _HELD.add(set_id)
     return retval
 
 
 def release(set_id):
     with _LOCK:
         _HELD.discard(set_id)
+        _LOCK.notify_all()
 
 
-def answered(s, at, choice, note):
-    """The set with question `at` answered: a choice, their own words, or both."""
+def answered(s, at, picked, note):
+    """The set with question `at` answered: the options picked, their own words, or both."""
     answers = list(s["answers"])
-    answers[at] = {"choice": choice, "note": redact.scrub(note).strip()[:MAX_NOTE]}
+    answers[at] = {"picked": sorted(picked), "note": redact.scrub(note).strip()[:MAX_NOTE]}
     retval = {**s, "answers": answers}
     return retval
 
@@ -227,9 +233,7 @@ def answer_text(s, at):
     answer = s["answers"][at]
     if answer is None:
         return None
-    parts = []
-    if answer["choice"] is not None:
-        parts.append(f"{letter(answer['choice'])}. {s['items'][at]['options'][answer['choice']]['label']}")
+    parts = [f"{letter(i)}. {s['items'][at]['options'][i]['label']}" for i in answer["picked"]]
     if answer["note"]:
         parts.append(f"In their own words: {answer['note']}")
     retval = "\n".join(parts)

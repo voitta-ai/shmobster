@@ -153,20 +153,32 @@ def _typed(body, set_id, at):
     return retval
 
 
-def _go(client, body, s, at, done):
-    """Show the set's card `at`, then rewrite the pressed one as `done(s)`.
+def _ticked(body, set_id, at):
+    """Which checkboxes are on, from the press's state."""
+    vals = (((body.get("state") or {}).get("values") or {}).get(slack_blocks.ticks_block(set_id, at)) or {})
+    retval = [int(o["value"]) for o in (vals.get(slack_blocks.TICKS) or {}).get("selected_options") or []]
+    return retval
 
-    In that order: when the new card does not go out, the pressed one keeps its
-    buttons, and pressing it again tries again."""
+
+def _go(client, body, s, at, done):
+    """Show the set's card `at`. Returns what the pressed one is to become, as
+    (set, text, blocks), or None when the new card did not go out: then the
+    pressed one keeps its buttons, and pressing it again tries again."""
     s = {**s, "at": at}
     try:
         s["card_ts"] = _post_card(client, s)
     except Exception:  # noqa: BLE001 -- said to the person who pressed
         logging.exception("questions: could not post the next card of [%s]", s["id"])
-        _whisper(client, body, "I could not show the next step. Please press the button again.")
-        return
+        _whisper(client, body, "I could not show the next step. If no new card comes, please press the button again.")
+        return None
     questions.save(s)
-    _rewrite(client, s, body["message"]["ts"], *done(s))
+    retval = (s, *done(s))
+    return retval
+
+
+# Seconds a press waits for the one before it, and then is told so. Never dropped
+# in silence: while Slack was slow, presses on a card already on show were.
+_WAIT = 5
 
 
 def press(body, client, action):
@@ -179,45 +191,63 @@ def press(body, client, action):
         return None
     value = (action.get("selected_option") or {}).get("value") if kind == "question_change" else action.get("value")
     set_id, _, rest = str(value or "").partition(":")
-    if not questions.hold(set_id):
-        return None   # a second delivery of the same press; the first one answers
-    try:
-        s = questions.get(set_id, channel)
-        if s is None:
-            _whisper(client, body, "These questions are no longer open.")
-            return None
-        if body["user"]["id"] != s["person"]:
-            _whisper(client, body, f"These questions are for <@{s['person']}>, so your press changed nothing. "
-                                   "You can write in the thread instead.")
-            return None
-        last = len(s["items"])
-        shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
-        if s["at"] != shown:
-            _whisper(client, body, "This card is not the current one. Please use the newest card in this thread.")
-            return None
-        if kind == "question_confirm":
-            text, blocks = slack_blocks.answers_text(s, True), slack_blocks.answers(s, True)
-            if not _rewrite(client, s, body["message"]["ts"], text, blocks):
-                _whisper(client, body, "I could not record that. Please press Confirm again.")
-                return None
-            questions.drop(set_id)
-            logging.info("questions: [%s] in %s is answered", set_id, channel)
-            return s
-        if kind == "question_change":
-            _go(client, body, s, int(rest), lambda n: slack_blocks.question_note(
-                n, f"Changing the answer to question {n['at'] + 1}. The list comes again after it."))
-            return None
-        note = _typed(body, set_id, shown)
-        choice = None if kind == "question_send" else int(rest.partition(":")[2])
-        if choice is None and not note:
-            _whisper(client, body, "Write your answer in the box first, then press Send. Or press a letter.")
-            return None
-        s = questions.answered(s, shown, choice, note)
-        # On disk before the card says "Got it".
-        if not questions.save(s):
-            _whisper(client, body, "I could not save your answer. Please press the button again.")
-            return None
-        _go(client, body, s, questions.next_at(s), lambda n: slack_blocks.question_done(n, shown))
+    if not questions.hold(set_id, _WAIT):
+        logging.warning("questions: a press on [%s] came while another was still being handled", set_id)
+        _whisper(client, body, "I am still working on your last press. Please press again in a moment.")
         return None
+    try:
+        confirmed, old = _pressed(body, client, kind, set_id, rest)
     finally:
         questions.release(set_id)
+    # After the release: the new card is on show, and a slow answer from Slack
+    # to this must not hold up a press on it.
+    if old is not None:
+        s, text, blocks = old
+        _rewrite(client, s, body["message"]["ts"], text, blocks)
+    return confirmed
+
+
+def _pressed(body, client, kind, set_id, rest):
+    """press(), while it has the set: (the confirmed set or None, what the
+    pressed card is to become or None)."""
+    nothing = (None, None)
+    s = questions.get(set_id, body["channel"]["id"])
+    if s is None:
+        _whisper(client, body, "These questions are no longer open.")
+        return nothing
+    if body["user"]["id"] != s["person"]:
+        _whisper(client, body, f"These questions are for <@{s['person']}>, so your press changed nothing. "
+                               "You can write in the thread instead.")
+        return nothing
+    last = len(s["items"])
+    shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
+    # Or the next one due: its card can be up without this process knowing,
+    # when Slack posted it but its answer never came back.
+    if shown not in (s["at"], questions.next_at(s)):
+        _whisper(client, body, "That card is already done. Please use the newest card in this thread.")
+        return nothing
+    if kind == "question_confirm":
+        text, blocks = slack_blocks.answers_text(s, True), slack_blocks.answers(s, True)
+        if not _rewrite(client, s, body["message"]["ts"], text, blocks):
+            _whisper(client, body, "I could not record that. Please press Confirm again.")
+            return nothing
+        questions.drop(set_id)
+        logging.info("questions: [%s] is confirmed", set_id)
+        return (s, None)
+    if kind == "question_change":
+        old = _go(client, body, s, int(rest), lambda n: slack_blocks.question_note(
+            n, f"Changing the answer to question {n['at'] + 1}. The list comes again after it."))
+        return (None, old)
+    note = _typed(body, set_id, shown)
+    picked = _ticked(body, set_id, shown) if kind == "question_send" else [int(rest.partition(":")[2])]
+    if not picked and not note:
+        _whisper(client, body, "There is no answer yet. Pick an option, or write in the box and then press Send.")
+        return nothing
+    s = questions.answered(s, shown, picked, note)
+    # On disk before the card says "Got it".
+    if not questions.save(s):
+        _whisper(client, body, "I could not save your answer. Please press the button again.")
+        return nothing
+    logging.info("questions: [%s] question %d of %d is answered", set_id, shown + 1, last)
+    old = _go(client, body, s, questions.next_at(s), lambda n: slack_blocks.question_done(n, shown))
+    return (None, old)

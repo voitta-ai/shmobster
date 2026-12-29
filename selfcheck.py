@@ -6393,14 +6393,17 @@ class _SlackQ:
         self.whispers.append(k["text"])
 
 
-def _pressq(client, action_id, user="UASKED", typed="", pick=0, channel="CQ"):
+def _pressq(client, action_id, user="UASKED", typed="", pick=0, channel="CQ", ticks=()):
     """Press a control of the newest card, as Slack would report it."""
     card = client.posts[-1]
     els = [e for b in card["blocks"] if b["type"] == "actions" for e in b["elements"]]
     el = next(e for e in els if e["action_id"] == action_id)
     action = ({"action_id": action_id, "selected_option": el["options"][pick]} if el["type"] == "static_select"
               else {"action_id": action_id, "value": el["value"]})
-    vals = {b["block_id"]: {slack_blocks.WORDS: {"value": typed}} for b in card["blocks"] if b["type"] == "input"}
+    vals = {b["block_id"]: {slack_blocks.WORDS: {"value": typed}} for b in card["blocks"]
+            if b["type"] == "input" and b["element"]["action_id"] == slack_blocks.WORDS}
+    vals.update({b["block_id"]: {slack_blocks.TICKS: {"selected_options": [b["element"]["options"][i] for i in ticks]}}
+                 for b in card["blocks"] if b["type"] == "input" and b["element"]["type"] == "checkboxes"})
     body = {"channel": {"id": channel}, "user": {"id": user}, "state": {"values": vals},
             "message": {"ts": f"{len(client.posts)}.0", "thread_ts": "t"}}
     return _sq.press(body, client, action)
@@ -6411,7 +6414,7 @@ _ctxq = {"channel": "CQ", "thread_ts": "t", "user_id": "UTRUSTQ"}
 _askq = {"person": "<@UASKED>", "title": "Release", "questions": [
     {"question": "When <!here>?", "options": [{"label": "Today"}, {"label": "Next week", "description": "After QA"}],
       "suggested": 1},
-    {"question": "Who tells people?", "options": [{"label": "Me"}, {"label": "You"}]}]}
+    {"question": "Who tells people?", "options": [{"label": "Me"}, {"label": "You"}], "multiSelect": True}]}
 assert "not in this channel" in _sq.dispatch("ask_questions", {**_askq, "person": "UOTHER"}, _cq, _ctxq)
 assert _sq.dispatch("ask_questions", {"questions": []}, _cq, _ctxq).startswith("NOT asked")
 assert not _cq.posts and not state.get("questions"), "a refused set leaves nothing behind"
@@ -6436,30 +6439,51 @@ assert not _cq.updates and "press the button again" in _cq.whispers[-1]
 _cq.down = False
 _pressq(_cq, "question_pick_1", typed="a & b")
 assert "Got it" in _cq.updates[-1]["text"] and "> a &amp; b" in _cq.updates[-1]["text"], _cq.updates[-1]["text"]
-assert "question 2 of 2" in _cq.posts[-1]["text"] and "<@" not in _cq.posts[-1]["text"], _cq.posts[-1]["text"]
+assert "Question 2 of 2" in _cq.posts[-1]["text"] and "<@" not in _cq.posts[-1]["text"], _cq.posts[-1]["text"]
+# the old card is rewritten only once the set is free: a slow answer from Slack to that
+# must not hold up a press on the new card, which is already on show
+_updq, _heldq = _cq.chat_update, []
+
+
+def _slow_updq(**k):
+    _heldq.append(set(_qs._HELD))
+    _updq(**k)
+
+
+# and a press that does find the set taken is told so, never dropped
+_waitq, _sq._WAIT = _sq._WAIT, 0
+_idq = next(iter(state.get("questions")))
+assert _qs.hold(_idq)
+_pressq(_cq, "question_send", typed="x")
+assert "still working" in _cq.whispers[-1], _cq.whispers
+_qs.release(_idq)
+_sq._WAIT = _waitq
+_cq.chat_update = _slow_updq
 # a press on the first card again is stale
 _firstq = _SlackQ()
 _firstq.posts = _cq.posts[:1]
 _pressq(_firstq, "question_pick_0")
-assert "not the current one" in _firstq.whispers[-1]
-_pressq(_cq, "question_send", typed="Both of us")
-assert "Are they right?" in _cq.posts[-1]["text"]
+assert "already done" in _firstq.whispers[-1]
+_pressq(_cq, "question_send")   # several may be picked here: nothing yet is no answer
+assert "no answer yet" in _cq.whispers[-1] and "Question 2 of 2" in _cq.posts[-1]["text"]
+_pressq(_cq, "question_send", typed="Both of us", ticks=(1, 0))
+assert "Are they right?" in _cq.posts[-1]["text"] and _heldq == [set()], _heldq
 # change the first answer, and only that one is asked again
 _pressq(_cq, "question_change", pick=0)
-assert "question 1 of 2" in _cq.posts[-1]["text"]
+assert "Question 1 of 2" in _cq.posts[-1]["text"]
 _pressq(_cq, "question_pick_0")
 assert "Are they right?" in _cq.posts[-1]["text"]
 _doneq = _pressq(_cq, "question_confirm")
-assert _doneq and _qs.as_text(_doneq) == ("1. When <!here>?\nA. Today\n\n2. Who tells people?\n"
+assert _doneq and _qs.as_text(_doneq) == ("1. When <!here>?\nA. Today\n\n2. Who tells people?\nA. Me\nB. You\n"
                                           "In their own words: Both of us"), _doneq
 assert "confirmed" in _cq.updates[-1]["text"] and not state.get("questions")
 assert not any(b["type"] == "actions" for b in _cq.updates[-1]["blocks"])
 assert "approve no command" in _qs.turn_text(_doneq, "x")
 assert _pressq(_cq, "question_confirm") is None and "no longer open" in _cq.whispers[-1]
 # the longest set still fits: 50 blocks a message, 3000 characters a section
-_bigq = _qs.new(_qs.parse([{"question": "&" * _qs.MAX_QUESTION, "options": [{"label": "&" * _qs.MAX_LABEL}]}]
+_bigq = _qs.new(_qs.parse([{"question": "&" * _qs.MAX_QUESTION, "options": [{"label": "&"}] * 5}]
                           * _qs.MAX_QUESTIONS)[0], "CQ", "t", "UASKED", "T")
-_bigq["answers"] = [{"choice": 0, "note": "&" * _qs.MAX_NOTE}] * _qs.MAX_QUESTIONS
+_bigq["answers"] = [{"picked": [0, 1, 2, 3, 4], "note": "&" * _qs.MAX_NOTE}] * _qs.MAX_QUESTIONS
 _bigq = slack_blocks.answers(_bigq)
 assert len(_bigq) <= 50 and all(len(b["text"]["text"]) <= 3000 for b in _bigq if b["type"] == "section"), len(_bigq)
 # withdrawn: the card loses its buttons, and a later press finds nothing

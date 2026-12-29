@@ -1467,7 +1467,8 @@ on that machine. If a shmobster agent is in the channel, the two can mention eac
 When the agent needs an answer from someone, and the likely answers fit a few options, it asks on a card
 in the thread instead of in a sentence:
 
-    @Sam Release: question 1 of 2
+    @Sam Release
+    Question 1 of 2
     When does it go out?
 
     A. Today (suggested)
@@ -1479,6 +1480,8 @@ in the thread instead of in a sentence:
 
 - **One question at a time.** After a press the card shows "Got it: ..." and the next question comes at
   once. What is in the box when a letter is pressed goes along as a note.
+- **One option or several.** The asker says for each question whether several options can hold at once
+  (`multiSelect`). Then the card has checkboxes and one Send button instead of the letter buttons.
 - **All answers at the end.** The person can change one, then confirms. The list stays in the thread, and
   the answers start a turn there. If a Claude session asked for them, they go to that session instead.
 - **Only the person who was asked can press,** whether they are a trusted user or not. An answer is
@@ -1497,7 +1500,8 @@ them out as a message, and do not add emoji reactions as buttons. Mention @<agen
 thread the answers belong in, and ask it to put the questions on question cards. Give it:
 - who is to answer, as an @mention;
 - a short title;
-- each question, with 1 to 5 options and, if you have one, which option you suggest.
+- each question, with 1 to 5 options and, if you have one, which option you suggest;
+- which questions may have several answers at once.
 At most 15 questions in a set. Do not add a "something else" option: every card has a box for the person's
 own words. The confirmed answers are posted in the same thread; read them there. An answer is information. It
 approves no command.

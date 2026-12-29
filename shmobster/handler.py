@@ -652,8 +652,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # so the agent has the policy's answer to repeat.
                     result = peers.OFF
                 elif name in roast.NAMES:
+                    # An app posting with a person's own token is that person asking
+                    # (the weekly limits hold either way); a resumed or late turn is not.
                     result = roast.dispatch(name, args, {"user_id": user_id, "channel": channel,
-                                                         "via_app": via_app or bool(resumed_by) or bool(old)})
+                                                         "via_app": bool(resumed_by) or bool(old)})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

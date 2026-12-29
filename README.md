@@ -2876,7 +2876,8 @@ wherever the key is not set.
   it counts against the conversation's daily spend cap. A roast that could not
   be written, or not posted because the target left or the member list could
   not be read, is given back and the room is told; one whose post failed is not, since part of it may
-  have gone out. Agents and apps posting as a person cannot ask.
+  have gone out. Agents cannot ask; an app posting with a person's own token ("Sent using
+  Claude") counts as that person.
 - **Length and tone:** at most 7 paragraphs of 2 to 3 sentences, about work
   habits. No profanity unless the entry says `"profanity": true`, as in
   `"roast": {"language": "Russian", "profanity": true}`; then it swears hard

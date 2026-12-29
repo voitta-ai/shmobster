@@ -339,7 +339,7 @@ def request(channel, asker, target, via_app=False, now=None):
     if not offered(channel):
         return "REFUSED: roasts are not on in this conversation."
     if via_app or not asker:
-        return "REFUSED: a roast is asked for by a person writing as themselves, not by an app or an agent."
+        return "REFUSED: a roast is asked for by a person in a message of their own, not by an agent or a resumed turn."
     members, said = _SOURCES[_medium(channel)]
     people = members(channel) or []
     if asker not in people:
@@ -398,17 +398,19 @@ def request(channel, asker, target, via_app=False, now=None):
         roster = None
         try:
             roster = members(channel)
-            why = None if roster and member in roster else "the person left the conversation"
+            why = ("the member list could not be read, or the conversation is not served now" if roster is None
+                   else None if member in roster else "the person left the conversation")
         except Exception as exc:  # noqa: BLE001 -- unknown counts as gone, but is said as unknown
             why = f"the member list could not be read ({type(exc).__name__})"
-        if roster is None and why is None:
-            why = "the conversation is not served now"
         if why:
             # As _deliver checks for the weekly roast (#740 review); and said in the room.
             _, back = state.update(_REQ_KEY, release, {})
             logging.info("roast: requested one in %s not posted: %s (given back: %s)", channel, why, back)
-            _POST[0](channel, f"The roast you asked for was written but not posted: {why}. "
-                     + ("The request was given back, so ask again." if back else "It counts as used this week."))
+            told = _POST[0](channel, f"The roast you asked for was written but not posted: {why}. "
+                            + ("The request was given back, so ask again." if back else "It counts as used this week."))
+            if not told:
+                # Withheld or failed, e.g. by the closed-group guard: nothing more is tried.
+                logging.warning("roast: the not-posted notice in %s did not go out either", channel)
             return
         if not _POST[0](channel, f"{identity.mention(member, channel)}\n\n{text}"):
             # Kept, not given back: a long post goes out in parts, and a failure

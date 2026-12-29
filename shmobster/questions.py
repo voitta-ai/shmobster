@@ -87,11 +87,13 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "withdraw_questions",
         "description": (
-            "Take back a set of questions that is still open in this thread, because it is out of date "
+            "Take back a set of questions that is still open in this channel, because it is out of date "
             "or was answered another way. Returns the answers given so far."),
         "parameters": {"type": "object", "properties": {
-            "set_id": {"type": "string", "description": "The id ask_questions returned."},
-        }, "required": ["set_id"]}}},
+            "set_id": {"type": "string", "description": (
+                "The id ask_questions returned. Omit it when you do not have it: the set open in this "
+                "thread is taken, or you are told which are open.")},
+        }}}},
 ]
 NAMES = {t["function"]["name"] for t in TOOLS}
 
@@ -172,6 +174,15 @@ def open_for(channel, thread_ts, person):
     retval = next((s for s in _all().values()
                    if s.get("channel") == channel and s.get("thread_ts") == thread_ts
                    and s.get("person") == person and now - s.get("created", 0) < _KEEP), None)
+    return retval
+
+
+def open_in(channel, thread_ts):
+    """The sets still open in this thread, or, when it has none, in the whole channel:
+    a card that is out in the channel (#749) is not tied to one thread."""
+    now = time.time()
+    here = [s for s in _all().values() if s.get("channel") == channel and now - s.get("created", 0) < _KEEP]
+    retval = [s for s in here if s.get("thread_ts") == thread_ts] or here
     return retval
 
 

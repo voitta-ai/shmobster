@@ -6577,7 +6577,10 @@ def _turnq(args, answer, **k):
 
 
 assert _turnq(_askq, _qs.QUIET) == ""
+for _q in (f"{_qs.QUIET}:", f"`{_qs.QUIET}`.", f" **{_qs.QUIET}**\n"):   # as models write it
+    assert _turnq(None, _q, answers_turn=True) == "", _q
 assert "by Friday" in _turnq(_askq, "The other part is done by Friday.")
+assert "failed" in _turnq(_askq, f"{_qs.QUIET}: the second part failed."), "words beside it are posted"
 assert _turnq({**_askq, "person": "UOTHER"}, _qs.QUIET), "nothing went up, so silence would hide it"
 assert _turnq(None, _qs.QUIET) and _turnq(None, _qs.QUIET, answers_turn=True) == ""
 assert _qs.QUIET in _qs.turn_text(_doneq, "x")

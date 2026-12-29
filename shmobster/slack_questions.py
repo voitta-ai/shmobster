@@ -106,8 +106,8 @@ def _ask(client, args, ctx):
     place = "in the channel" if s["in_channel"] else "in this thread"
     retval = (f"Asked <@{person}>, set [{s['id']}]: the first card is up {place}. Once they confirm, the answers {where}. "
               "The card says it all and the request gets a check mark, so do not announce it: unless something "
-              f"else in the request still needs an answer, end this turn now with only {questions.QUIET}, and "
-              "nothing is posted.")
+              f"else in the request still needs an answer, end this turn now with only the word {questions.QUIET} "
+              "(nothing is posted then).")
     return retval
 
 

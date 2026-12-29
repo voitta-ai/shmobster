@@ -6768,7 +6768,37 @@ _oldenq()
 del _chq.chat_delete
 _sq.look(_chq)
 assert _tsq() != _was and _chq.updates[-1]["ts"] == _was and "further down" in _chq.updates[-1]["text"]
+# Neither works: the old card stays on record, and the next look takes it down.
+_rewriteq, _sq._rewrite = _sq._rewrite, lambda *a: False
+_oldenq()
+_was = _tsq()
+_sq.look(_chq)
+assert _tsq() != _was and _qs.get(_six, "CQ")["stale"] == _was
+_sq._rewrite, _chq.chat_delete, _nq = _rewriteq, lambda **k: _gone.append(k["ts"]), len(_chq.posts)
+_sq.look(_chq)
+assert _gone[-1] == _was and "stale" not in _qs.get(_six, "CQ") and len(_chq.posts) == _nq
+# Slack posted it, but its answer was lost: the copy is found and becomes the card, by a look or by a press on it.
+for _how in ("look", "press"):
+    _oldenq()
+    _was, _copy = _tsq(), f"{float(_tsq()) + 1000}"
+    _said[:] = [{"ts": _copy, "blocks": [{"block_id": f"question_{_six}_1"}]}]
+    if _how == "look":
+        _sq.look(_chq)
+    else:
+        _pressline("question_send", f"{_six}:1", _copy)
+    assert _tsq() == _copy and _gone[-1] == _was and len(_chq.posts) == _nq, _how
+# a Send with nothing in it is a sign of somebody at the card, too
+_oldenq()
+_pressline("question_send", f"{_six}:1", _tsq())
+assert "There is no answer yet" in _chq.whispers[-1] and not _qs.may_move({**_qs.get(_six, "CQ"), "moved": 1})
+# the messages may come in several pages
+_oldenq()
 _said.clear()
+_chq.conversations_history = lambda **k: {
+    "messages": [{"ts": f"9{k['cursor'] or 0}{i}.5"} for i in range(8)],
+    "response_metadata": {"next_cursor": "" if k["cursor"] else "2"}}
+_sq.look(_chq)
+assert len(_chq.posts) == _nq + 1
 # the queue turned off: all that wait go up, and no card is sent again
 _askline("seven"), _askline("eight")
 config.CHANNEL_POLICIES = {}

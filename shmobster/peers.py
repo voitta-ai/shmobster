@@ -1073,6 +1073,11 @@ def dispatch(name, args, ctx):
                     "writing as themselves (#608, #748). Nothing was granted.")
         grant(channel, target)
         return f"granted: this channel may message session '{target}'"
+    if ctx.get("via_app") and name in ("revoke_claude_session", "retire_claude_session",
+                                       "unretire_claude_session"):
+        # Changing who may reach a session is the person's own decision (#748 review).
+        return ("REFUSED: this message was posted by an app in its person's name; revoking, retiring and "
+                "unretiring a session are the person's own, by their typing. Nothing was changed.")
     if name == "revoke_claude_session":
         revoke(channel, target)
         return f"revoked: this channel may no longer message session '{target}'"

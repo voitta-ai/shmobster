@@ -77,7 +77,7 @@ def _gone(row):
 def _judge(row):
     """(ok, why, refused): whether the policy in force now leaves this request
     for a human to decide, and the reason its new card gives."""
-    channel, requester = row["channel"], row.get("requester")
+    channel, requester = row["channel"], approvals.requester_of(row.get("requester"))[0]
     policy = policy_mod.resolve(channel, requester)
     if (row.get("payload") or {}).get("kind") == "mcp":
         ok, why = mcp.recheck(row["payload"], policy)

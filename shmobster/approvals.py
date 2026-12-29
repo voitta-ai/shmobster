@@ -87,6 +87,27 @@ _MAX = 50
 # that did run.
 _INFLIGHT = {}  # request id -> the request dict
 _LOCK = threading.Lock()
+# Set for the length of a turn that an app posted in its person's name (#748).
+# A request parked in such a turn records its requester as APP_PREFIX + id, so
+# every route a resume takes -- an ingest, the deferred outcome, the state file
+# after a restart, a reissue -- carries the provenance with the id, and the
+# resumed turn is again an app's: it asks as the person and decides nothing.
+APP_PREFIX = "app:"
+_TURN = threading.local()
+
+
+def app_turn(on):
+    """Mark (or unmark) the current thread's turn as an app's post (#748)."""
+    _TURN.via_app = bool(on)
+
+
+def requester_of(requester):
+    """(person id, via_app) for a recorded requester (#748)."""
+    if isinstance(requester, str) and requester.startswith(APP_PREFIX):
+        retval = (requester[len(APP_PREFIX):] or None, True)
+    else:
+        retval = (requester, False)
+    return retval
 # The state-file key of the saved queue (#589). By config file, because two
 # instances started from one clone share the state file, and one must never
 # re-issue the other's live cards.
@@ -343,6 +364,8 @@ def settle(key):
 
 def add(command, channel, reason, refused=False, requester=None, thread_ts=None, payload=None):
     key = f"{_NONCE}-{next(_ids)}"
+    if requester and getattr(_TURN, "via_app", False) and not str(requester).startswith(APP_PREFIX):
+        requester = APP_PREFIX + requester
     # Logged before the queue is touched, for the same reason pop logs before
     # the delete: scrub() is fail-closed, and a raise after the insert would
     # leave a request parked that no caller ever got an id for -- an orphan

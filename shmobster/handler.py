@@ -237,8 +237,11 @@ def _resume_turn(req_id, approved, command, result, thread_context, channel,
     # Every approver feeding this turn still caps what it may do (#519): a
     # channel delegate resolving one of an operator's cards must not hand the
     # continuation the operator's deployment-wide tools.
+    # A request an app parked in its person's name resumes as that app's turn
+    # (#748): approving its command is not approving whatever it asks next.
+    asker, via_app = approvals.requester_of(requester)
     retval = handle(text, thread_context=thread_context, channel=channel,
-                    thread_ts=thread_ts, user_id=requester or user_id,
+                    thread_ts=thread_ts, user_id=asker or user_id, via_app=via_app,
                     surface=surface, attachments=attachments, earlier_images=earlier_images,
                     resumed_by=frozenset(r for r in (resolvers or {user_id}) if r))
     return retval
@@ -331,9 +334,11 @@ def handle(text, thread_context=None, channel=None, thread_ts=None, user_id=None
     try:
         # Noted while it runs, so an upgrade does not restart under it (#585).
         with busy.turn(channel, thread_ts):
+            approvals.app_turn(via_app and user_id)
             retval = _handle(text, thread_context, channel, thread_ts, user_id, surface, attachments, resumed_by,
                              earlier_images, via_app, thread_len, late, answers_turn)
     finally:
+        approvals.app_turn(False)
         spend.end()
     return retval
 
@@ -701,6 +706,10 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                          "in_channel": getattr(surface, "in_channel", False)})
                     if result.startswith("Asked "):
                         asked.append(True)
+                elif name == "withdraw_request" and via_app:
+                    # Withdrawing a request is deciding it (#748 review).
+                    result = ("REFUSED: this message was posted by an app in its person's name; withdrawing a "
+                              "request is the person's own decision. Nothing was withdrawn.")
                 elif name == "withdraw_request":
                     # Routed here, not through tools.dispatch, because retiring the
                     # card needs the surface (#350).

@@ -694,7 +694,7 @@ def run_approved(request_id, req, ctx):
         # With the REQUESTER's credentials, not the approver's (#338): an
         # approval is permission to run what was asked, not a loan of the
         # approver's token.
-        policy = policy_mod.resolve(ctx.get("channel"), req.get("requester"))
+        policy = policy_mod.resolve(ctx.get("channel"), approvals.requester_of(req.get("requester"))[0])
         if grant.operator_only(req["command"]):
             # Parked before #522: approved, and refused before it could launch.
             out = tools.execute(req["command"], policy)

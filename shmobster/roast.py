@@ -16,6 +16,7 @@ three make the transport's closed-conversation check. See CLAUDE.md.
 
 A restart must never repeat a roast, so each one is struck off the state file
 before it is posted: one that fails on the way out is lost, not sent twice."""
+import bisect
 import collections
 import datetime
 import hashlib
@@ -50,6 +51,7 @@ _TWO_WORDS = ("gh", "acli", "docker", "kubectl", "aws")
 # Starts every post of this module, so that a later roast is not written about it.
 _FIRE = "\U0001F525"
 _OWN = (_FIRE, ":fire:")  # Slack gives the emoji back by name
+_PARTS_WITHIN = 60   # seconds: the parts of one split post go out back to back
 
 # On top of redact.scrub, which knows credentials.
 _PRIVATE = [(re.compile(pattern, re.I), mark) for pattern, mark in (
@@ -203,9 +205,18 @@ def material(channel, member, rows, since):
     theirs = [line(when, text) for when, who, text in rows if who == member and text]
     # Without this agent's own roasts, their notices and its upgrade announcements: in a
     # quiet week they are all there is. The gateway puts the agent's name before the text.
+    # A long roast reaches Signal or Matrix in parts and only the first is marked, so an
+    # agent post soon after a marked one is taken as its continuation (#732 review).
+    marked = sorted(when for when, who, text in rows
+                    if who is None and text and any(f in text[:60] for f in _OWN))
+
+    def continues(when):
+        i = bisect.bisect_right(marked, when)
+        return i > 0 and when - marked[i - 1] <= _PARTS_WITHIN
+
     others = [line(when, f"{'an agent' if who is None else 'someone'}: {text}")
               for when, who, text in rows
-              if who != member and text and not (who is None and ("**shmobster v" in text or any(f in text[:60] for f in _OWN)))]
+              if who != member and text and not (who is None and ("**shmobster v" in text or continues(when)))]
     parts = [f"The last 7 days. They wrote {len(theirs)} messages here; the others wrote {len(others)}."]
     if _medium(channel) == "signal":
         parts.append("Only messages addressed to an agent are recorded here, so they may have said more.")

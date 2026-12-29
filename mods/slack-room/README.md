@@ -41,6 +41,9 @@ let use the machine.
   is in the thread. With neither, and no reply, nothing has taken it: the machine is offline, or the message was not for
   the session. If :eyes: stays, Claude is still working on it, or it ended without a complete reply. This needs the
   `reactions:write` scope.
+- **Claude's questions to you open on the machine.** In a turn from Slack, a question for the owner opens in Claude Code's
+  own dialog, with choices to pick from, and a line in the thread says so. If nobody answers within 10 minutes, the dialog
+  closes and Claude asks in the thread. Other messages wait meanwhile. A question for anyone else is asked in the thread.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
 - **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
   dropped.

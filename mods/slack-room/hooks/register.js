@@ -24,6 +24,8 @@ const MAX_APP_TURNS = 10;
 // A hook may wait 10 seconds of its own time, but a call on $ is free. So the approval hook waits in calls to $.slackRoom,
 // each shorter than the limit for such a call.
 const VERDICT_WAIT_MS = 5000;
+// How long a question waits on the machine before Claude asks it in Slack instead. Other messages wait meanwhile.
+const QUESTION_WAIT_MS = 10 * 60 * 1000;
 const MAX_INPUT = 2500;
 const CHUNK = 3500;
 const MAX_CHUNKS = 5;
@@ -334,6 +336,8 @@ const submit = async ($, item) => {
     + ` The thread's id is ${item.thread}.`
     + `${item.isGuest ? ' Somebody else started it, so you get only the messages there that mention you. If you ask something, say that the answer has to mention you.' : ''}`
     + `${item.kind === 'agent' ? ` Write @${nameOf(item.user)} in it only if you need something more from that agent.` : ''}`
+    + ` A question for ${nameOf(owner)} belongs in AskUserQuestion: it opens on this machine, where only ${nameOf(owner)} can see it.`
+    + ' To ask anyone else something, end your turn with the question.'
     + `${others ? ` To ask another AI agent there for something, mention it: ${others}.` : ''}]`;
   const source = { agent: ' (an AI agent)', app: ' (posted in their name by an app, perhaps an AI agent, and not typed by them)' }[item.kind] ?? '';
   const text = item.kind === 'owner'
@@ -836,12 +840,21 @@ export const register = (on, options) => {
     return result;
   });
 
-  // A question dialog would wait on the machine, where the person in Slack cannot see it.
+  // The dialog opens on the machine. Its owner may be away, so it does not wait there for ever.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    const retval = active && e.agentId === undefined
-      ? { deny: 'This turn came from Slack, where the question dialog is not shown. End your turn with the question as your reply; the answer comes as the next message.' }
-      : await next(e);
-    return retval;
+    if (!active || e.agentId !== undefined) return next(e);
+    await tell($, active.thread, `_<@${owner}>, Claude has a question for you in the Claude app on your machine._`);
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = $.clock.after(QUESTION_WAIT_MS, () => resolve({
+        deny: `Nobody answered on the machine within ${QUESTION_WAIT_MS / 60000} minutes. End your turn with the question as your reply; the answer comes as the next message.`,
+      }));
+    });
+    try {
+      return await Promise.race([next(e), late]);
+    } finally {
+      timer.cancel();
+    }
   });
 
   // Before the permission check, so that nobody is asked to approve a post that will not be made.
@@ -868,7 +881,9 @@ export const register = (on, options) => {
     beneath.catch(() => undefined);
     if (!active) return beneath;
     const { thread } = active;
-    if (e.tool_name === 'ExitPlanMode' || e.tool_name === 'AskUserQuestion') {
+    // The dialog has been announced already.
+    if (e.tool_name === 'AskUserQuestion') return beneath;
+    if (e.tool_name === 'ExitPlanMode') {
       await tell($, thread, '_Claude is waiting for an answer that can only be given on the machine._');
       return beneath;
     }

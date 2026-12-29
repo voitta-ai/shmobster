@@ -160,6 +160,8 @@ def _withdraw(client, args, ctx):
         s = questions.get(set_id, ctx.get("channel"))
         if s is None:
             return f"no set [{set_id}] is open in this channel"
+        if s.get("stale") and slack_privacy.closed(client, s["channel"]) is None:
+            _take_down(client, s)
         if not questions.drop(set_id):
             return "NOT withdrawn: this could not be saved on this host."
         if s.get("card_ts") and slack_privacy.closed(client, s["channel"]) is None:
@@ -285,7 +287,7 @@ def _newer(client, s):
     """What came into the channel after the card: (how many messages, the ts of a copy of this
     card or None). Replies in threads do not count, and neither do the lines for who joined or left."""
     count, copy, cursor = 0, None, None
-    for _ in range(10):   # pages; a day's worth of messages fits
+    while True:   # to the end: a copy may be anywhere, and the card is there for a day at most
         resp = client.conversations_history(channel=s["channel"], oldest=s["card_ts"], limit=200, cursor=cursor)
         for m in resp.get("messages") or []:
             if m.get("ts") == s["card_ts"]:
@@ -512,6 +514,9 @@ def _pressed(body, client, kind, set_id, rest):
     if s.get("waiting") or replaced:
         _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing
+    # Whatever comes of the press, somebody is on this card, so it stays where it is (#766).
+    s = {**s, "touched": time.time()}
+    questions.save(s)
     last = len(s["items"])
     shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
     # Or the next one due: its card can be up without this process knowing,
@@ -525,6 +530,8 @@ def _pressed(body, client, kind, set_id, rest):
         if not _rewrite(client, s, body["message"]["ts"], text, blocks):
             _whisper(client, body, "I could not record that. Please press Confirm again.")
             return nothing
+        if s.get("stale"):
+            _take_down(client, s)   # the last try: once the set is gone, a press there says it is no longer open
         questions.drop(set_id)
         logging.info("questions: [%s] is confirmed", set_id)
         return (s, None)
@@ -535,7 +542,6 @@ def _pressed(body, client, kind, set_id, rest):
     note = _typed(body, set_id, shown)
     picked = _ticked(body, set_id, shown) if kind == "question_send" else [int(rest.partition(":")[2])]
     if not picked and not note:
-        questions.save({**s, "touched": time.time()})   # somebody is on this card, so it stays where it is
         _whisper(client, body, "There is no answer yet. Pick an option, or write in the box and then press Send.")
         return nothing
     s = questions.answered(s, shown, picked, note)

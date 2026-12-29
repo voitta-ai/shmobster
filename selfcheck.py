@@ -6812,6 +6812,21 @@ _chq.conversations_history = lambda **k: {
 _sq.look(_chq)
 assert len(_chq.posts) == _nq + 1
 config.BOT_USER_ID = _botq
+# a Confirm that Slack does not take counts as a press too, and one that it takes clears away what is left
+_oldenq()
+state.update("questions", lambda cur: {**cur, _six: {**cur[_six], "stale": ["7.7"], "answers": [
+    {"picked": [0], "note": ""}] * 2, "at": 2}}, default={})
+_keep63 = dict(state.get("questions"))
+_sq._rewrite = lambda *a: False
+_pressline("question_confirm", f"{_six}:", _tsq())
+assert "Please press Confirm again" in _chq.whispers[-1] and not _qs.may_move({**_qs.get(_six, "CQ"), "moved": 1})
+_sq._rewrite = _rewriteq
+_pressline("question_confirm", f"{_six}:", _tsq())
+assert _qs.get(_six, "CQ") is None and _gone[-1] == "7.7"
+state.update("questions", lambda cur: {_six: {**_keep63[_six], "stale": ["8.8"]}}, default={})
+_sq.dispatch("withdraw_questions", {"set_id": _six}, _chq, _chctx)
+assert _qs.get(_six, "CQ") is None and _gone[-1] == "8.8"
+state.update("questions", lambda cur: _keep63, default={})
 # the queue turned off: all that wait go up, and no card is sent again
 _askline("seven"), _askline("eight")
 config.CHANNEL_POLICIES = {}

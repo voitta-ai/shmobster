@@ -54,6 +54,7 @@ SWITCHES = {
     "unattended": "unattended mode",
     "show_usage": "showing usage",
     "images": "drawing images",
+    "question_queue": "queueing question cards",
     "roast": "the weekly roast",
 }
 # Named without values, a group per line.
@@ -116,6 +117,7 @@ def snapshot(channel):
             retval[key] = "#" + _digest(value)
     for key in _OWN_ONLY:
         retval[key] = bool(own.get(key)) if key == "roast" else own.get(key) is True
+    retval["question_queue"] = (pols.get(target) or {}).get("question_queue") is True
     # Digests, not ids: the state holds no user id (#583 review). Additions are
     # named from the live list in changes(); removals can only be counted.
     retval["_trusted"] = sorted(_digest(u) for u in config.trusted_in(channel))

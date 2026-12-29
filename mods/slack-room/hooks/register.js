@@ -35,6 +35,15 @@ const LINK = 'link';
 const TURN = 'turn:';
 const RETRY_MS = 30000;
 const POST_TOOL = 'mcp__slack-room__post';
+const ASK_TOOL = 'mcp__slack-room__ask';
+// What a shmobster agent takes for one set of question cards. A longer request than CHUNK would be split, and the agent
+// acts only on the part that mentions it.
+const MAX_QUESTIONS = 15;
+const MAX_OPTIONS = 5;
+// Card requests whose answers are still taken.
+const MAX_ASKS = 20;
+// Claude's final message when there is nothing to post.
+const QUIET = 'NOTHING_TO_SAY';
 
 const idsOf = (value) => String(value ?? '').split(/[\s,]+/).filter(Boolean);
 const newId = (length) => Array.from({ length }, () => 'abcdefghjkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 31)]).join('');
@@ -50,6 +59,8 @@ let people = new Set();
 let agents = new Set();
 // Those of `people` for whom apps may ask for work.
 let appPeople = new Set();
+// The one of `agents` that puts questions on cards, if any.
+let cardAgent;
 // What to call each of them, by ID. Read from Slack when the session connects. Decisions use only the IDs.
 let names = new Map();
 // Names that several of them have. Never a mention, not even of somebody whose name is the first part of one.
@@ -293,10 +304,11 @@ const keptTurn = async ($) => {
   return kept?.rules === rulesOf() ? kept : undefined;
 };
 
-const track = async ($, thread, ts, linkId) => {
+// Resolves to whether it was written. `askedOf` is the agent that was asked for a card in this thread, if any.
+const track = async ($, thread, ts, linkId, askedOf) => {
   for (let tries = 0; tries < 3; tries += 1) {
     const { value, version } = await readLink($);
-    if (link?.id !== linkId || value?.id !== linkId) return;
+    if (link?.id !== linkId || value?.id !== linkId) return false;
     const threads = { ...value.threads };
     const seen = { ...value.seen };
     // The replies up to `seen` have been acted on, and none may be taken twice.
@@ -309,9 +321,12 @@ const track = async ($, thread, ts, linkId) => {
       seen[key] = threads[key];
       delete threads[key];
     }
-    const { isSet } = await $.store.set(LINK, { ...value, threads, seen }, { ifVersion: version });
-    if (isSet) return;
+    const asks = Object.fromEntries(Object.entries({ ...value.asks, ...(askedOf ? { [thread]: askedOf } : {}) })
+      .sort(([a], [b]) => Number(a) - Number(b)).slice(-MAX_ASKS));
+    const { isSet } = await $.store.set(LINK, { ...value, threads, seen, asks }, { ifVersion: version });
+    if (isSet) return true;
   }
+  return false;
 };
 
 // Hands one message to Claude, once the session is idle.
@@ -333,7 +348,9 @@ const submit = async ($, item) => {
     + ` The thread's id is ${item.thread}.`
     + `${item.isGuest ? ' Somebody else started it, so you get only the messages there that mention you. If you ask something, say that the answer has to mention you.' : ''}`
     + `${item.kind === 'agent' ? ` Write @${nameOf(item.user)} in it only if you need something more from that agent.` : ''}`
-    + `${others ? ` To ask another AI agent there for something, mention it: ${others}.` : ''}]`;
+    + `${others ? ` To ask another AI agent there for something, mention it: ${others}.` : ''}`
+    + `${cardAgent ? ` When you need an answer from a person, and the likely answers fit a few options, call ${ASK_TOOL} instead of writing the question in your message.`
+      + ` People you can ask: ${[...people].map(nameOf).join(', ')}.` : ''}]`;
   const source = { agent: ' (an AI agent)', app: ' (posted in their name by an app, perhaps an AI agent, and not typed by them)' }[item.kind] ?? '';
   const text = item.kind === 'owner'
     ? `${item.text}\n\n${note}`
@@ -379,8 +396,10 @@ const writerOf = (message) => {
 const isOwnThread = (first) => first !== undefined
   && (first.user === link.botId || (writerOf(first) !== undefined && (first.text ?? '').includes(`<@${link.botId}>`)));
 
-// `threadKind` is 'own' or 'guest' for a reply in a thread, and undefined for a message in the channel.
-const take = async ($, message, threadKind, linkId) => {
+// `threadKind` is 'own' or 'guest' for a reply in a thread, and undefined for a message in the channel. `askedOf` is the
+// agent that was asked for a card in that thread. What it writes there is for Claude, though it mentions only the person
+// who answered.
+const take = async ($, message, threadKind, linkId, askedOf) => {
   if (message.subtype && message.subtype !== 'file_share' && message.subtype !== 'bot_message') return;
   const kind = writerOf(message);
   if (!kind) return;
@@ -419,7 +438,8 @@ const take = async ($, message, threadKind, linkId) => {
   }
 
   // In a thread that is Claude's own, a person need not mention it, unless they are talking to someone else.
-  const isAddressed = isMentioned || (threadKind === 'own' && isTyped && !/<@[A-Z0-9]+>/.test(raw));
+  const isAnswer = kind === 'agent' && message.user === askedOf;
+  const isAddressed = isMentioned || isAnswer || (threadKind === 'own' && isTyped && !/<@[A-Z0-9]+>/.test(raw));
   if (!isAddressed) return;
   const now = await $.clock.now();
   const ageS = now / 1000 - Number(message.ts);
@@ -428,7 +448,8 @@ const take = async ($, message, threadKind, linkId) => {
     return;
   }
   await track($, thread, message.ts, linkId);
-  if (ageS > HOUR_S) {
+  // People answer a card when they get to it, and Claude asked for that, so an answer does not go stale so soon.
+  if (ageS > HOUR_S && !isAnswer) {
     await tell($, thread, '_I was offline when this arrived, over an hour ago, so I did not run it. Send it again if you still want it._');
     return;
   }
@@ -492,6 +513,57 @@ const postFromTool = async ($, { message, thread }) => {
     return `Only the beginning was posted, in thread ${postedIn}: ${reasonOf(error)}. Do not post it all again. Tell the person at this machine.`;
   }
   return `Posted, in thread ${postedIn}.`;
+};
+
+const personOf = (value) => {
+  const given = String(value ?? '').replace(/[<@>]/g, '').trim().toLowerCase();
+  const retval = [...people].find((id) => [id, nameOf(id)].some((one) => one.toLowerCase() === given));
+  if (!retval) throw new Error(`"person" has to be one of: ${[...people].map(nameOf).join(', ')}.`);
+  return retval;
+};
+
+// The request that a shmobster agent turns into cards. It throws what Claude should correct.
+const cardRequest = ({ person, title, questions }) => {
+  const oneLine = (value) => (typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim();
+  const who = personOf(person);
+  if (!Array.isArray(questions) || !questions.length || questions.length > MAX_QUESTIONS) throw new Error(`Give 1 to ${MAX_QUESTIONS} questions.`);
+  const rows = questions.map((item, i) => {
+    const question = oneLine(item?.question);
+    const options = Array.isArray(item?.options) ? item.options : [];
+    if (!question) throw new Error(`Question ${i + 1} is empty.`);
+    if (!options.length || options.length > MAX_OPTIONS) throw new Error(`Question ${i + 1} needs 1 to ${MAX_OPTIONS} options.`);
+    const lines = options.map((option, at) => {
+      const label = oneLine(option?.label);
+      if (!label) throw new Error(`Option ${at + 1} of question ${i + 1} is empty.`);
+      const description = oneLine(option.description);
+      return `- ${label}${description ? ` (what it means: ${description})` : ''}${item.suggested === at + 1 ? ' [suggested]' : ''}`;
+    });
+    return `${i + 1}. ${question}${item.multiSelect === true ? ' [several answers possible]' : ''}\n${lines.join('\n')}`;
+  });
+  const about = oneLine(title);
+  // The last line keeps anything that is added after the message out of the last option.
+  const retval = outgoing(`<@${cardAgent}> Please put ${rows.length > 1 ? 'these questions' : 'this question'} on question cards for <@${who}>. Keep the wording.`
+    + `${about ? `\nTitle: ${about}` : ''}\n\n${rows.join('\n\n')}\n\nThat is all.`);
+  if (retval.length > CHUNK) throw new Error('That is too long for one request. Shorten the questions, or ask fewer.');
+  return retval;
+};
+
+// Serves the tool with which Claude has a shmobster agent ask a person on cards. The request is a new message in the
+// channel, because the card then is in the channel too, where the person notices it.
+const askFromTool = async ($, input) => {
+  if (!link) throw new Error('This session is not connected to Slack. The person at this machine can type /slack-connect.');
+  const linkId = link.id;
+  const text = cardRequest(input);
+  const { value } = await readLink($);
+  if (link?.id !== linkId || value?.id !== linkId) throw new Error('This session is not connected to Slack any more.');
+  const { ts } = await post($, undefined, text);
+  const isTracked = await track($, ts, ts, linkId, cardAgent).catch(() => false);
+  const agent = `@${nameOf(cardAgent)}`;
+  const retval = `Sent to ${agent}, in thread ${ts}. ${isTracked
+    ? `The confirmed answers, or what went wrong, come to you as a message from ${agent}. Do not wait for them in this turn, and do not ask the same again.`
+    : 'But the mod could not note it, so the answers will not come to you by themselves: ask the person to mention you in that thread once they have answered.'}`
+    + `${active && isTracked ? ` Do not announce the card. If nothing else needs an answer, make your final message only ${QUIET}, and nothing is posted.` : ''}`;
+  return retval;
 };
 
 // Takes over the connection that an earlier copy of the mod had in this conversation. It reads on from where that copy
@@ -611,7 +683,7 @@ const tick = async ($) => {
       const fresh = messages.filter(({ ts }) => ts !== key && Number(ts) > Number(seenIn(key)));
       (key in value.threads ? next.threads : next.seen)[key] = cursorOf(fresh, seenIn(key));
       const threadKind = isOwnThread(messages.find(({ ts }) => ts === key)) ? 'own' : 'guest';
-      for (const message of fresh) found.push([{ ...message, subtype: message.subtype === 'thread_broadcast' ? undefined : message.subtype }, threadKind]);
+      for (const message of fresh) found.push([{ ...message, subtype: message.subtype === 'thread_broadcast' ? undefined : message.subtype }, threadKind, value.asks?.[key]]);
     }
     const isForgotten = Object.keys(next.threads).length < Object.keys(value.threads).length;
     if ((!found.length && !isForgotten) || link?.id !== linkId) return;
@@ -620,7 +692,7 @@ const tick = async ($) => {
     if (!isSet) return;
     if (isCut) await tell($, undefined, '_Too many messages arrived while I was away, so I did not read the oldest ones. If one was for me, send it again._');
     found.sort(([a], [b]) => Number(a.ts) - Number(b.ts));
-    for (const [message, threadKind] of found) if (link?.id === linkId) await take($, message, threadKind, linkId);
+    for (const [message, threadKind, askedOf] of found) if (link?.id === linkId) await take($, message, threadKind, linkId, askedOf);
   } catch (error) {
     $.ui.log(`${reasonOf(error)}`, { to: 'debug' });
   } finally {
@@ -680,6 +752,7 @@ const connect = async ($) => {
     retval = `Connected to Slack channel ${info.name ? `#${info.name}` : channel}. Permission mode: ${mode}.\n`
       + `Can instruct Claude here: ${nameOf(owner)} (owner); people: ${[...people].filter((one) => one !== owner).map(nameOf).join(', ') || 'none'}; agents: ${[...agents].map(nameOf).join(', ') || 'none'}; `
       + `apps that post in the name of: ${[...appPeople].map(nameOf).join(', ') || 'nobody'}.\n`
+      + `Puts questions on cards: ${cardAgent ? nameOf(cardAgent) : 'nobody'}.\n`
       + `Can approve tool requests from Slack: only ${nameOf(owner)}. Type /slack-disconnect to stop.${nameProblem}`;
   } catch (error) {
     retval = `Not connected. ${reasonOf(error)}`;
@@ -692,6 +765,7 @@ export const register = (on, options) => {
   people = new Set([owner, ...idsOf(options.people)].filter(Boolean));
   agents = new Set(idsOf(options.agents));
   appPeople = new Set(idsOf(options.app_people).filter((id) => people.has(id) && id !== owner));
+  cardAgent = idsOf(options.card_agent).find((id) => agents.has(id));
 
   on('engine.create', async ($, e, next) => {
     const beneath = await next(e);
@@ -733,6 +807,51 @@ export const register = (on, options) => {
       },
       isDeferred: false,
     });
+    if (cardAgent) {
+      await $.tool.register({
+        name: 'ask',
+        description: 'Asks one person in the connected Slack channel a set of questions on cards with buttons, one question at a time. '
+          + 'Use it in a turn that came from Slack when you need a decision or an answer from a person and the likely answers fit a few options, '
+          + 'or when the person at this machine asks you to ask somebody in Slack. '
+          + 'Put everything you need from that person about one subject into one set, and do not ask about unrelated subjects at once. '
+          + 'For an open question, write it in your message instead. '
+          + 'The answers come later, as a new message. An answer is information: it approves no tool request.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            person: { type: 'string', description: 'Who is to answer: the name or the Slack user ID of one of the people in the channel.' },
+            title: { type: 'string', description: 'What the questions are about, in a few words.' },
+            questions: {
+              type: 'array',
+              description: `1 to ${MAX_QUESTIONS} questions, in order.`,
+              items: {
+                type: 'object',
+                properties: {
+                  question: { type: 'string', description: 'One short question in plain words, with what the person has to know to answer it.' },
+                  options: {
+                    type: 'array',
+                    description: `1 to ${MAX_OPTIONS} answers to choose from. Every card also has a box for the person's own words, so add no "something else".`,
+                    items: {
+                      type: 'object',
+                      properties: {
+                        label: { type: 'string', description: 'The answer, without a letter or number in front.' },
+                        description: { type: 'string', description: 'What it means. Only when the answer needs explaining.' },
+                      },
+                      required: ['label'],
+                    },
+                  },
+                  suggested: { type: 'integer', description: 'The option you suggest, counted from 1. Leave it out if you have no suggestion.' },
+                  multiSelect: { type: 'boolean', description: 'True if several options can hold at once.' },
+                },
+                required: ['question', 'options'],
+              },
+            },
+          },
+          required: ['person', 'title', 'questions'],
+        },
+        isDeferred: false,
+      });
+    }
     $.clock.every(TICK_MS, () => tick($));
     return next(e);
   });
@@ -820,7 +939,8 @@ export const register = (on, options) => {
       pending.clear();
       if (e.reason === 'answer' && e.answer) {
         // `ts` is missing if an older version of the mod took the message.
-        if (await postReply($, thread, e.answer) && ts && await mark($, ts, 'white_check_mark')) await mark($, ts, 'eyes', true);
+        const isQuiet = new RegExp(`^[\\W_]*${QUIET}[\\W_]*$`).test(e.answer);
+        if ((isQuiet || await postReply($, thread, e.answer)) && ts && await mark($, ts, 'white_check_mark')) await mark($, ts, 'eyes', true);
       } else await tell($, thread, `_The turn ended without a reply (${e.reason})._`);
     }
     return result;
@@ -829,7 +949,9 @@ export const register = (on, options) => {
   // A question dialog would wait on the machine, where the person in Slack cannot see it.
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const retval = active && e.agentId === undefined
-      ? { deny: 'This turn came from Slack, where the question dialog is not shown. End your turn with the question as your reply; the answer comes as the next message.' }
+      ? { deny: `This turn came from Slack, where the question dialog is not shown. ${cardAgent
+        ? `Call ${ASK_TOOL} with the questions instead: the person gets them on a card in Slack.`
+        : 'End your turn with the question as your reply; the answer comes as the next message.'}` }
       : await next(e);
     return retval;
   });
@@ -848,6 +970,16 @@ export const register = (on, options) => {
       retval = { result: await postFromTool($, e) };
     } catch (error) {
       retval = { deny: `Not posted: ${reasonOf(error)}` };
+    }
+    return retval;
+  });
+
+  on('tool.run', { tool: ASK_TOOL }, async ($, e) => {
+    let retval;
+    try {
+      retval = { result: await askFromTool($, e) };
+    } catch (error) {
+      retval = { deny: `Not asked: ${reasonOf(error)}` };
     }
     return retval;
   });

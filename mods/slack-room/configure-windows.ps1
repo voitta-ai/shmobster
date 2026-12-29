@@ -18,6 +18,7 @@
     people  = @('Other people who can ask for work: user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
     app_people = @('Those of them whose apps, such as Claude, can ask for work in their name: user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
     agents  = @('Agents that can ask for work: bot user IDs, with commas between', '^[UW][A-Z0-9]+(\s*,\s*[UW][A-Z0-9]+)*$')
+    card_agent = @('The one of those agents that puts questions on cards, a shmobster agent: its bot user ID', '^[UW][A-Z0-9]+$')
   }
   foreach ($key in $questions.Keys) {
     $answer = "$(Read-Host $questions[$key][0])".Trim()

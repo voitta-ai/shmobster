@@ -95,6 +95,24 @@ You need Claude Code 2.1.339 or later (`/status` shows it).
 
 To remove it, uninstall the plugin, and delete the app at <https://api.slack.com/apps>.
 
+## Questions on cards
+
+If a [shmobster](../../README.md#question-cards-742) agent (0.116.0 or later) is in the channel, Claude can have it ask
+people on cards with buttons, instead of writing the choices in a reply. Put its bot user ID in `agents` and in
+`card_agent`. A new value counts after a restart of Claude Code, and does not end the connection.
+
+- **How it goes.** Claude calls the mod's `ask` tool with the person, a title and the questions. The mod posts them as a new
+  message in the channel that mentions the agent, and the agent puts up the card there. In Manual mode, Claude Code asks
+  before each use of the tool.
+- **Who can be asked:** the owner and `people`. The agent lets only that person answer.
+- **The answers** are posted by the agent in the thread of the request. The mod passes on what that agent writes there,
+  also without a mention and up to a day late, and Claude goes on in that thread. An answer approves no tool request.
+- **It counts as an agent's message**, so after 5 in a row a person has to write something in the channel first.
+- **If the agent does not react**, the questions can still be read in the request, and a person can answer in its thread.
+- **After a new `/slack-connect`**, answers to cards from before it are not passed on. Mention the bot in that thread.
+
+Without `card_agent`, Claude writes its questions in its replies.
+
 ## What ends the connection
 
 - `/slack-disconnect`, `/clear`, or going to another conversation.

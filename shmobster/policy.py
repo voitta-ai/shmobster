@@ -18,7 +18,7 @@ from . import config, gitcfg, spine
 def resolve(channel, user_id=None):
     # A gateway conversation linked to a Slack channel shares that channel's
     # policy (#336): one capability envelope, set in one place.
-    # `link`, `mirror` and `room` are routing, not envelope. A `link` is followed
+    # `link`, `mirror`, `room` and `question_queue` are not envelope. A `link` is followed
     # first, to the linked channel's policy; an entry left with nothing else (mirror
     # only) has no policy of its own and falls back to default_policy, as an
     # absent one does. Read truthily, `{"mirror": false}` would be an empty
@@ -92,7 +92,14 @@ def for_user(policy, user_id):
     return retval
 
 
-ROUTING_KEYS = ("link", "mirror", "room")
+ROUTING_KEYS = ("link", "mirror", "room", "question_queue")
+
+
+def question_queue(channel):
+    """Whether this channel itself allows one open question card at a time (#760).
+    Not part of the envelope: an entry that sets only this keeps default_policy."""
+    retval = (config.CHANNEL_POLICIES.get(channel) or {}).get("question_queue") is True
+    return retval
 
 
 def linked(channel):

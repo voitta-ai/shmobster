@@ -25,6 +25,7 @@ from . import redact, state
 
 _KEY = "questions"
 _KEEP = 30 * 86400          # an open set nobody finished is dropped after this
+ASK_AGAIN = 86400           # in a channel with a queue (#760), a card without an answer is sent again after this
 MAX_QUESTIONS = 15          # with MAX_*, keeps the summary under Slack's 50 blocks
 MAX_OPTIONS = 5
 MAX_QUESTION = 500
@@ -85,6 +86,8 @@ TOOLS = [
                         "True when more than one option can hold at once, so the person may pick several. "
                         "Omit when they exclude each other.")},
                 }, "required": ["question", "options"]}},
+            "urgent": {"type": "boolean", "description": (
+                "Only when the asker says it is urgent: in a channel that queues its cards, this set goes next.")},
             "session": {"type": "string", "description": (
                 "Only when a Claude session this channel may message asked for these questions: its "
                 "name. The answers then go to that session instead of starting a turn here.")},
@@ -98,6 +101,14 @@ TOOLS = [
             "set_id": {"type": "string", "description": (
                 "The id ask_questions returned. Omit it when you do not have it: the set open in this "
                 "thread is taken, or you are told which are open.")},
+        }}}},
+    {"type": "function", "function": {
+        "name": "question_queue",
+        "description": (
+            "List the sets of questions in this channel: the one whose card is open, and the ones waiting for it, "
+            "in order. With `next`, first move a waiting set to the front. To take one out, use withdraw_questions."),
+        "parameters": {"type": "object", "properties": {
+            "next": {"type": "string", "description": "The id of the waiting set that is to go next."},
         }}}},
 ]
 NAMES = {t["function"]["name"] for t in TOOLS}
@@ -191,6 +202,47 @@ def open_in(channel, thread_ts):
     return retval
 
 
+def shown(channel):
+    """The sets whose card is up in this channel, oldest first."""
+    now = time.time()
+    retval = sorted((s for s in _all().values() if s.get("channel") == channel and not s.get("waiting")
+                     and now - s.get("created", 0) < _KEEP), key=lambda s: s.get("created", 0))
+    return retval
+
+
+def waiting(channel):
+    """The sets that wait for their card in this channel (#760), in the order they are due."""
+    now = time.time()
+    retval = sorted((s for s in _all().values() if s.get("channel") == channel and s.get("waiting")
+                     and now - s.get("created", 0) < _KEEP), key=lambda s: s.get("place", 0))
+    return retval
+
+
+def channels():
+    retval = sorted({s.get("channel") for s in _all().values() if s.get("channel")})
+    return retval
+
+
+def queued(s, first=False):
+    """The set as one that waits, at the back of its channel's queue or in front of it."""
+    now = time.time()
+    place = min([now] + [w.get("place", now) for w in waiting(s["channel"]) if w["id"] != s["id"]]) - 1 if first else now
+    retval = {**s, "waiting": True, "place": place, "card_ts": None}
+    return retval
+
+
+def due(s):
+    """The waiting set as one whose card goes up now, where the person left off."""
+    retval = {**s, "waiting": False, "at": next_at(s), "touched": time.time()}
+    return retval
+
+
+def is_overdue(s):
+    """Whether the card has been up for a day, and nobody answered on it in that time."""
+    retval = time.time() - (s.get("touched") or s.get("created", 0)) >= ASK_AGAIN
+    return retval
+
+
 def save(s):
     """Whether the set is on disk. Sets past `_KEEP` are dropped on the way."""
     now = time.time()
@@ -233,7 +285,7 @@ def answered(s, at, picked, note):
     """The set with question `at` answered: the options picked, their own words, or both."""
     answers = list(s["answers"])
     answers[at] = {"picked": sorted(picked), "note": redact.scrub(note).strip()[:MAX_NOTE]}
-    retval = {**s, "answers": answers}
+    retval = {**s, "answers": answers, "touched": time.time()}
     return retval
 
 

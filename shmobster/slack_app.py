@@ -1506,6 +1506,7 @@ def main():
 
     slack_catchup.start(socket_mode.client, app.client, _found,
                         lambda event, age: _ask_again(event, app.client, age))
+    slack_questions.start(app.client)   # question cards that wait for their turn (#760)
     # Last, so nothing above can still stop the boot once a card is up.
     reissue.deliver(lambda channel: ":" not in channel,
                     lambda channel, thread_ts: _post_pending(app.client, channel, thread_ts),

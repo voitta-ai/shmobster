@@ -8,6 +8,8 @@ Only the person who was asked may press, trusted or not: an answer approves
 nothing. Every post here reads the channel's privacy first (#524)."""
 import logging
 import re
+import threading
+import time
 
 from . import config, peers, policy as policy_mod, questions, slack_blocks, slack_privacy
 
@@ -81,6 +83,10 @@ def _ask(client, args, ctx):
     slot = f"{channel}:{thread_ts}:{person}"
     if not questions.hold(slot):
         return "NOT asked: another set for this person is being posted in this thread right now."
+    line = _line(channel) if policy_mod.question_queue(channel) else None
+    if line and not questions.hold(line, _WAIT):
+        questions.release(slot)
+        return "NOT asked: another card is being posted in this channel right now. Try again."
     try:
         already = questions.open_for(channel, thread_ts, person)
         if already:
@@ -89,6 +95,15 @@ def _ask(client, args, ctx):
         why = slack_privacy.closed(client, channel)
         if why is not None:
             return f"NOT asked: {channel} is not served ({'; '.join(why)})."
+        if line and (questions.shown(channel) or questions.waiting(channel)):
+            s = questions.queued(s, first=args.get("urgent") is True)
+            if not questions.save(s):
+                return "NOT asked: the questions could not be saved on this host."
+            logging.info("questions: queued [%s] in %s, %d question(s)", s["id"], channel, len(items))
+            retval = (f"Queued for <@{person}>, set [{s['id']}]: this channel shows one card at a time. The queue "
+                      f"now:\n{_queue_rows(channel)}\nThe card goes up by itself when it is due, so do not ask again. "
+                      "Tell the asker in one short line that it is queued, and after how many others.")
+            return retval
         # Saved before the card is up: a press on a card whose set is unknown goes nowhere.
         if not questions.save(s):
             return "NOT asked: the questions could not be saved on this host."
@@ -100,6 +115,8 @@ def _ask(client, args, ctx):
             return f"NOT asked: Slack did not take the card ({exc.__class__.__name__})."
         questions.save(s)
     finally:
+        if line:
+            questions.release(line)
         questions.release(slot)
     logging.info("questions: asked [%s] in %s, %d question(s)", s["id"], channel, len(items))
     where = f"go to session '{session}'" if session else "arrive in this thread as a new turn"
@@ -134,14 +151,143 @@ def _withdraw(client, args, ctx):
                 s, "These questions were withdrawn. Nothing more is needed here."))
     finally:
         questions.release(set_id)
+    advance(client, s["channel"])
     retval = f"Withdrawn. The answers so far:\n{questions.as_text(s)}"
     return retval
+
+
+def _line(channel):
+    """The name under which a channel's queue is held."""
+    retval = f"queue:{channel}"
+    return retval
+
+
+def _queue_rows(channel):
+    rows = []
+    for s in questions.shown(channel) + questions.waiting(channel):
+        given = sum(a is not None for a in s["answers"])
+        rows.append(f"- {'waiting' if s.get('waiting') else 'open'} [{s['id']}] for <@{s['person']}>: "
+                    f"{s['title'] or s['items'][0]['question']} ({given} of {len(s['items'])} answered)")
+    retval = "\n".join(rows)
+    return retval
+
+
+def _queue(client, args, ctx):
+    channel, first = ctx.get("channel"), str(args.get("next") or "").strip().strip("[]")
+    if first:
+        if not questions.hold(first, _WAIT):
+            return "Not moved: that set is being posted or changed right now."
+        try:
+            s = questions.get(first, channel)
+            if s is None or not s.get("waiting"):
+                return f"Not moved: no set [{first}] is waiting in this channel."
+            if not questions.save(questions.queued(s, first=True)):
+                return "Not moved: this could not be saved on this host."
+        finally:
+            questions.release(first)
+    head = ("One card at a time in this channel." if policy_mod.question_queue(channel) else
+            "This channel has no queue: every card goes up at once.")
+    retval = f"{head}\n{_queue_rows(channel) or 'No questions are open or waiting.'}"
+    return retval
+
+
+def _post_waiting(client, set_id, channel):
+    """Put up the card of a set that waits. Whether it is up."""
+    if not questions.hold(set_id):
+        return False
+    try:
+        s = questions.get(set_id, channel)
+        if s is None or not s.get("waiting"):
+            return False
+        up = questions.due(s)
+        # Saved first, as in _ask: were it the other way round, a failed save would post it again and again.
+        if not questions.save(up):
+            return False
+        try:
+            up["card_ts"] = _post_card(client, up)
+        except Exception as exc:  # noqa: BLE001 -- tried again by the next look
+            logging.warning("questions: could not post the queued card of [%s]: %s", set_id, type(exc).__name__)
+            questions.save(s)
+            return False
+        questions.save(up)
+    finally:
+        questions.release(set_id)
+    logging.info("questions: the queued set [%s] is up in %s", set_id, channel)
+    return True
+
+
+def advance(client, channel):
+    """Put up the next waiting card, if no card is open in the channel (#760). Where the
+    queue was turned off meanwhile, all of them. Never raises: whoever calls it has
+    done its own work, and `_loop` looks again."""
+    try:
+        if not questions.waiting(channel) or slack_privacy.closed(client, channel) is not None:
+            return
+        if not questions.hold(_line(channel), _WAIT):
+            return
+        try:
+            for s in questions.waiting(channel):
+                if policy_mod.question_queue(channel) and questions.shown(channel):
+                    break
+                # One that cannot be posted does not hold up the ones behind it.
+                _post_waiting(client, s["id"], channel)
+        finally:
+            questions.release(_line(channel))
+    except Exception:  # noqa: BLE001
+        logging.exception("questions: could not go on with the queue of %s", channel)
+
+
+def _ask_again(client, set_id, channel):
+    """Take down a card that nobody answered for a day, and put its set at the back of the
+    queue. The answers given so far stay."""
+    if not questions.hold(set_id):
+        return
+    try:
+        s = questions.get(set_id, channel)
+        if s is None or s.get("waiting") or not questions.is_overdue(s):
+            return
+        if not questions.save(questions.queued(s)):
+            return
+        logging.info("questions: no answer to [%s] for a day, so it is asked again", set_id)
+        if s.get("card_ts"):
+            _rewrite(client, s, s["card_ts"], *slack_blocks.question_note(
+                s, "No answer for a day, so this card is closed. The questions come again on a new card, "
+                   "with the answers given so far."))
+    finally:
+        questions.release(set_id)
+
+
+def look(client):
+    """One look at every channel's queue: cards that are overdue, and the next one due."""
+    for channel in questions.channels():
+        try:
+            if policy_mod.question_queue(channel) and slack_privacy.closed(client, channel) is None:
+                for s in questions.shown(channel):
+                    if questions.is_overdue(s):
+                        _ask_again(client, s["id"], channel)
+        except Exception:  # noqa: BLE001 -- one channel must not cost the others
+            logging.exception("questions: could not look at the queue of %s", channel)
+        advance(client, channel)
+
+
+_LOOK = 60      # seconds between looks; a confirmed or withdrawn card goes on at once
+
+
+def _loop(client):
+    while True:
+        look(client)
+        time.sleep(_LOOK)
+
+
+def start(client):
+    """Keep the queues going in the background, from what the state file holds."""
+    threading.Thread(target=_loop, args=(client,), name="questions", daemon=True).start()
 
 
 def dispatch(name, args, client, ctx):
     if client is None:
         return "question cards are only available in Slack"
-    retval = _ask(client, args, ctx) if name == "ask_questions" else _withdraw(client, args, ctx)
+    retval = {"ask_questions": _ask, "withdraw_questions": _withdraw, "question_queue": _queue}[name](client, args, ctx)
     return retval
 
 
@@ -225,6 +371,8 @@ def press(body, client, action):
                                    "the button again.")
     if confirmed is not None and confirmed.get("in_channel"):
         _list_in_thread(client, confirmed)
+    if confirmed is not None:
+        advance(client, channel)
     return confirmed
 
 
@@ -249,6 +397,11 @@ def _pressed(body, client, kind, set_id, rest):
     if body["user"]["id"] != s["person"]:
         _whisper(client, body, f"These questions are for <@{s['person']}>, so your press changed nothing. "
                                "You can write in the thread instead.")
+        return nothing
+    # A card that was taken down after a day, but that Slack would not change.
+    replaced = s.get("in_channel") and s.get("place") and s.get("card_ts") not in (None, body["message"]["ts"])
+    if s.get("waiting") or replaced:
+        _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing
     last = len(s["items"])
     shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])

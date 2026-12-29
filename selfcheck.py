@@ -6588,6 +6588,104 @@ assert _qs.QUIET in _qs.turn_text(_doneq, "x")
 _srcq = open("shmobster/slack_app.py").read()
 assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client), answers_turn=" in _srcq
 assert "SlackSurface(client, in_channel=not in_thread)" in _srcq
+# #760: a channel that queues its cards has one up at a time. The next goes up by itself,
+# and one without an answer for a day is sent again, behind the others, with its answers.
+_savedpolq = config.CHANNEL_POLICIES
+config.CHANNEL_POLICIES = {"CQ": {"question_queue": True}}
+import importlib.util as _ilu  # noqa: E402 -- policy.resolve is a stand-in here, so read the real one
+_polspec = _ilu.spec_from_file_location("shmobster._policy_real", policy.__file__)
+_polreal = _ilu.module_from_spec(_polspec)
+_polspec.loader.exec_module(_polreal)
+assert _polreal.resolve("CQ") == _polreal.resolve("CNONE"), "the setting alone is no envelope"
+_chq = _SlackQ()
+
+
+def _lineq(which):
+    retval = [s["title"] for s in which("CQ")]
+    return retval
+
+
+def _askline(title, **k):
+    retval = _sq.dispatch("ask_questions", {**_askq, "title": title, **k}, _chq, {**_chctx, "thread_ts": title})
+    return retval
+
+
+def _idline(title):
+    retval = next(k for k, v in state.get("questions").items() if v["title"] == title)
+    return retval
+
+
+def _agoq(title, secs):
+    _i = _idline(title)
+    state.update("questions", lambda cur: {**cur, _i: {**cur[_i], "touched": time.time() - secs}}, default={})
+
+
+def _pressline(action_id, value, ts):
+    retval = _sq.press({"channel": {"id": "CQ"}, "user": {"id": "UASKED"}, "state": {"values": {}},
+                        "message": {"ts": ts}}, _chq, {"action_id": action_id, "value": value})
+    return retval
+
+
+assert _askline("one").startswith("Asked ")
+_rq = _askline("two")
+assert _rq.startswith("Queued ") and "open [" in _rq and len(_chq.posts) == 1, _rq
+assert _askline("three").startswith("Queued ") and _askline("four", urgent=True).startswith("Queued ")
+assert _lineq(_qs.shown) == ["one"] and _lineq(_qs.waiting) == ["four", "two", "three"]
+_rq = _sq.dispatch("question_queue", {"next": _idline("three")}, _chq, _chctx)
+assert _lineq(_qs.waiting) == ["three", "four", "two"] and _rq.index("one") < _rq.index("three"), _rq
+assert "Not moved" in _sq.dispatch("question_queue", {"next": _idline("one")}, _chq, _chctx)
+# a waiting one is taken back and nothing else moves; the open one, and the next is up
+assert _sq.dispatch("withdraw_questions", {"set_id": _idline("four")}, _chq, _chctx).startswith("Withdrawn")
+assert len(_chq.posts) == 1 and not _chq.updates
+_sq.dispatch("withdraw_questions", {"set_id": _idline("one")}, _chq, _chctx)
+assert _lineq(_qs.shown) == ["three"] and "three" in _chq.posts[-1]["text"] and len(_chq.posts) == 2
+# half a day is not a day; after one, the next has its turn
+_pressline("question_pick_0", f"{_idline('three')}:0:0", "2.0")
+_agoq("three", _qs.ASK_AGAIN / 2)
+_sq.look(_chq)
+assert _lineq(_qs.shown) == ["three"]
+_agoq("three", _qs.ASK_AGAIN + 1)
+_sq.look(_chq)
+assert _lineq(_qs.shown) == ["two"] and _lineq(_qs.waiting) == ["three"]
+assert "No answer for a day" in _chq.updates[-1]["text"] and _chq.updates[-1]["ts"] == "2.0"
+_pressline("question_pick_0", f"{_idline('three')}:0:0", "2.0")
+assert "This card is closed" in _chq.whispers[-1]
+# confirmed: the next one is up at once, at the question it had got to
+for _a, _v in (("question_pick_0", ":0:0"), ("question_pick_0", ":1:0"), ("question_confirm", ":")):
+    _doneq = _pressline(_a, _idline("two") + _v, "3.0")
+assert _doneq["title"] == "two" and _lineq(_qs.shown) == ["three"] and not _qs.waiting("CQ")
+assert "Question 2 of 2" in _chq.posts[-1]["text"] and "<@UASKED>" in _chq.posts[-1]["text"]
+# alone in the queue, it is sent again right away; the card it had before counts no more
+_nq = len(_chq.posts)
+_agoq("three", _qs.ASK_AGAIN + 1)
+_sq.look(_chq)
+assert _lineq(_qs.shown) == ["three"] and len(_chq.posts) == _nq + 1
+_pressline("question_pick_0", f"{_idline('three')}:1:0", f"{_nq}.0")
+assert "This card is closed" in _chq.whispers[-1] and _qs.shown("CQ")[0]["answers"][1] is None
+# nothing goes into an open channel, and what Slack does not take waits for the next look
+_askline("five")
+_sq.dispatch("withdraw_questions", {"set_id": _idline("three")}, _SlackQ(), _chctx)   # its own client posts it
+assert _lineq(_qs.shown) == ["five"]
+_askline("six")
+_chq.down = True
+_sq.dispatch("withdraw_questions", {"set_id": _idline("five")}, _chq, _chctx)
+assert not _qs.shown("CQ") and _lineq(_qs.waiting) == ["six"]
+_chq.down, _chq.private, _nq = False, False, len(_chq.posts)
+_sq.look(_chq)
+assert len(_chq.posts) == _nq and not _qs.shown("CQ")
+_chq.private = True
+_sq.look(_chq)
+assert _lineq(_qs.shown) == ["six"]
+# the queue turned off: all that wait go up, and no card is sent again
+_askline("seven"), _askline("eight")
+config.CHANNEL_POLICIES = {}
+_agoq("six", _qs.ASK_AGAIN + 1)
+_sq.look(_chq)
+assert sorted(_lineq(_qs.shown)) == ["eight", "seven", "six"] and "No answer" not in _chq.updates[-1]["text"]
+assert _askline("nine").startswith("Asked ")
+state.update("questions", lambda cur: {}, default={})
+config.CHANNEL_POLICIES = _savedpolq
+assert "slack_questions.start(app.client)" in _srcq
 state._PATH, config.TRUSTED_USERS = _saved_q
 
 print(f"selfcheck OK -- shmobster {_b}")

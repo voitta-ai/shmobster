@@ -1021,6 +1021,10 @@ machine's channel layout is versioned separately from the token/key config:
     message; a task resumed after an approval reports each turn on its own.
     Off by default.
 
+  - `question_queue` -- `true` allows one open [question card](#question-cards-742) at a time in this
+    channel; the others wait (#760). Slack only. Only the channel's own entry counts, never `default_policy`,
+    and an entry that sets nothing else keeps `default_policy`.
+
   - `fresh_thread_after` -- the thread length, in messages, at which the
     agent suggests continuing in a fresh thread (#606), with a short summary
     to paste as the new thread's first message. Default 20; 0 or `null` turns
@@ -1494,6 +1498,12 @@ instead of in a sentence:
   a trusted user.
 - **A restart does not lose them.** Open questions are in the state file, credentials removed, for up to 30
   days. One person has at most one open set in a thread; the agent can take a set back.
+- **One card at a time, if you want (#760).** With `"question_queue": true` in a channel's own policy entry, a new
+  set waits while a card is open there, in a thread or in the channel, and the asker is told that it is queued.
+  - The next card goes up by itself once the open one is confirmed or withdrawn.
+  - A card without an answer for a day is closed and sent again, behind the ones that wait, with the answers
+    given so far.
+  - Ask the agent to list the queue, to take a set back, or to have an urgent one go next.
 
 This needs no setup beyond **Interactivity** on the Slack app, as for the approval buttons, and works in Slack
 only. The agent knows when to use a card. Other agents have to be told. Paste this into the instructions
@@ -3152,7 +3162,7 @@ What a notice may say is an allowlist, by exact key:
 
 - **Shown with values:** `max_usd_per_day`, `max_subscription_calls_per_day`,
   `fresh_thread_after`; on or off for `claude_sessions`, `agents_as_users`,
-  `unattended`, `show_usage`, `roast` and `images` ("image settings changed" for a
+  `unattended`, `show_usage`, `question_queue`, `roast` and `images` ("image settings changed" for a
   change inside the `images` block); trusted users added, as mentions
   in their own transport and a count elsewhere, and removed, as a count, never
   an id; and the waterfall by model name, or only "changed" when a name is a

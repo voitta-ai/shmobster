@@ -9,7 +9,7 @@ import logging
 import re
 import time
 
-from . import admin_tools, approvals, attachments as attachments_mod, build, busy, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, questions, redact, rooms, skills, slack_questions, slack_tools, spend, spine, state, tools, trajectory
+from . import admin_tools, approvals, attachments as attachments_mod, build, busy, checkouts, config, cost, grant, identity, learning, llm, mcp, memory, network, peers, policy as policy_mod, policy_notice, projectdocs, questions, redact, roast, rooms, skills, slack_questions, slack_tools, spend, spine, state, tools, trajectory
 from .surface import Surface
 
 # A turn with no surface (a script, the self-check) still says where it is.
@@ -414,6 +414,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
     # comes back as a turn the Slack ingest runs there.
     if policy_mod.claude_sessions(channel) and surface is not None and surface.client is not None:
         tool_schemas += peers.TOOLS
+    # A roast asked for here (the weekly roast's on-demand form), where it is on.
+    if roast.offered(channel):
+        tool_schemas += roast.TOOLS
     system = _system_prompt()
     if skill_menu:
         system += "\n\n" + skill_menu
@@ -648,6 +651,9 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # here, and a call made anyway is refused by the key's name,
                     # so the agent has the policy's answer to repeat.
                     result = peers.OFF
+                elif name in roast.NAMES:
+                    result = roast.dispatch(name, args, {"user_id": user_id, "channel": channel,
+                                                         "via_app": via_app or bool(resumed_by) or bool(old)})
                 elif name in learning.NAMES:
                     ctx = {"user_id": user_id, "channel": channel, "thread_ts": thread_ts, "surface": surface}
                     result = learning.dispatch(name, args, ctx)

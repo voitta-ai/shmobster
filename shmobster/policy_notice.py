@@ -188,11 +188,13 @@ def changes(old, new, channel=None):
             lines.append("the model waterfall changed")
         else:
             lines.append("the model waterfall is now " + ", ".join(_show(m) for m in models))
+    # A key that a snapshot lacks is off: a key that a release adds or retires is not a
+    # change in any channel where it was never set (#773).
     for name, keys in GROUPS.items():
-        if any(old.get(k) != new.get(k) for k in keys):
+        if any(old.get(k, False) != new.get(k, False) for k in keys):
             lines.append(f"{name} changed")
     other = {k for k in set(old) | set(new) if k not in _SHOWN and not k.startswith("_")}
-    n = sum(1 for k in other if old.get(k) != new.get(k))
+    n = sum(1 for k in other if old.get(k, False) != new.get(k, False))
     if n:
         lines.append(f"{n} other setting{'s' if n > 1 else ''} changed")
     retval = lines

@@ -59,6 +59,7 @@ SWITCHES = {
 # Named without values, a group per line.
 GROUPS = {
     "app people": ("app_people",),
+    "which channels may ask for question cards here": ("question_requests_from",),
     "shell rules": ("github_repos", "github_write", "github_write_free", "allow_read",
                     "allow_write", "allow_domains", "read_domains", "exclude", "vercel",
                     "aws_profile"),
@@ -124,6 +125,9 @@ def snapshot(channel):
         else:
             retval[key] = own.get(key) is True
     retval["question_queue"] = (pols.get(target) or {}).get("question_queue") is True
+    asking = (pols.get(target) or {}).get("question_requests_from")
+    if asking:   # ids of other channels, so a digest (#774); left out when unset, as before the key existed
+        retval["question_requests_from"] = "#" + _digest(asking)
     # Digests, not ids: the state holds no user id (#583 review). Additions are
     # named from the live list in changes(); removals can only be counted.
     retval["_trusted"] = sorted(_digest(u) for u in config.trusted_in(channel))

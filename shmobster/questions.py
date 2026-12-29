@@ -90,6 +90,10 @@ TOOLS = [
                 }, "required": ["question", "options"]}},
             "urgent": {"type": "boolean", "description": (
                 "Only when the asker says it is urgent: in a channel that queues its cards, this set goes next.")},
+            "channel": {"type": "string", "description": (
+                "Only when the request names another channel for the card: its Slack channel id (C... or G...). "
+                "That channel has to allow requests from this one. The answers still arrive here. Omit it for a "
+                "card in this conversation.")},
             "session": {"type": "string", "description": (
                 "Only when a Claude session this channel may message asked for these questions: its "
                 "name. The answers then go to that session instead of starting a turn here.")},
@@ -97,8 +101,8 @@ TOOLS = [
     {"type": "function", "function": {
         "name": "withdraw_questions",
         "description": (
-            "Take back a set of questions that is still open in this channel, because it is out of date "
-            "or was answered another way. Returns the answers given so far."),
+            "Take back a set of questions that is still open in this channel or was asked for here, because "
+            "it is out of date or was answered another way. Returns the answers given so far."),
         "parameters": {"type": "object", "properties": {
             "set_id": {"type": "string", "description": (
                 "The id ask_questions returned. Omit it when you do not have it: the set open in this "
@@ -108,7 +112,8 @@ TOOLS = [
         "name": "question_queue",
         "description": (
             "List the sets of questions in this channel: the one whose card is open, and the ones waiting for it, "
-            "in order. With `next`, first move a waiting set to the front. To take one out, use withdraw_questions."),
+            "in order. Sets asked for here whose card is in another channel are listed too. "
+            "With `next`, first move a waiting set to the front. To take one out, use withdraw_questions."),
         "parameters": {"type": "object", "properties": {
             "next": {"type": "string", "description": "The id of the waiting set that is to go next."},
         }}}},
@@ -163,13 +168,15 @@ def parse(raw):
     return retval
 
 
-def new(items, channel, thread_ts, person, title="", session=None, in_channel=False):
+def new(items, channel, thread_ts, person, title="", session=None, in_channel=False, asked_in=None):
     """A set, not yet saved: the caller saves it once its first card is up. `in_channel`:
     its one card is in the channel itself, and moves from question to question; else each
-    question is a card of its own in the thread. `thread_ts` is where it was asked either way."""
+    question is a card of its own in the thread. `thread_ts` is where it was asked either way.
+    `asked_in`: the channel of that thread, when the card goes in another one (#774)."""
     retval = {"id": secrets.token_hex(6), "channel": channel, "thread_ts": thread_ts, "person": person,
               "title": title, "session": session, "items": items, "answers": [None] * len(items),
-              "at": 0, "card_ts": None, "created": time.time(), "in_channel": in_channel}
+              "at": 0, "card_ts": None, "created": time.time(), "in_channel": in_channel,
+              "asked_in": asked_in}
     return retval
 
 
@@ -179,10 +186,29 @@ def _all():
     return retval
 
 
+def home(s):
+    """The channel of the thread the set was asked in, which is where its answers go."""
+    retval = s.get("asked_in") or s.get("channel")
+    return retval
+
+
 def get(set_id, channel):
-    """The open set, only in the conversation it was asked in."""
+    """The open set, only in the channel its card is in."""
     found = _all().get(set_id)
     retval = found if isinstance(found, dict) and found.get("channel") == channel else None
+    return retval
+
+
+def find(set_id, channel):
+    """The open set, in the channel its card is in or the one it was asked in."""
+    found = _all().get(set_id)
+    retval = found if isinstance(found, dict) and channel in (found.get("channel"), home(found)) else None
+    return retval
+
+
+def asked_from(channel):
+    """The other channels that hold a set asked for in this one."""
+    retval = {s.get("channel") for s in _all().values() if home(s) == channel and s.get("channel") != channel}
     return retval
 
 
@@ -199,8 +225,9 @@ def open_in(channel, thread_ts):
     """The sets still open in this thread, or, when it has none, in the whole channel:
     a card that is out in the channel (#749) is not tied to one thread."""
     now = time.time()
-    here = [s for s in _all().values() if s.get("channel") == channel and now - s.get("created", 0) < _KEEP]
-    retval = [s for s in here if s.get("thread_ts") == thread_ts] or here
+    here = [s for s in _all().values() if channel in (s.get("channel"), home(s))
+            and now - s.get("created", 0) < _KEEP]
+    retval = [s for s in here if home(s) == channel and s.get("thread_ts") == thread_ts] or here
     return retval
 
 

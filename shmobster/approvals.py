@@ -860,7 +860,9 @@ def withdraw(key, channel=None, thread_ts=None, why="its card could not be poste
         if req is not None and channel is not None and (
                 req.get("channel") != channel or req.get("thread_ts") is None
                 or req.get("thread_ts") != thread_ts
-                or (requester is not None and req.get("requester") != requester)
+                # The person, not the app marker (#748): their own typing may withdraw what
+                # their app parked; the app's own turn is refused before it gets here.
+                or (requester is not None and requester_of(req.get("requester"))[0] != requester)
                 or _answered(req)):
             req = None
         if req is None:

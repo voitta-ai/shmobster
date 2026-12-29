@@ -475,6 +475,9 @@ def start(post):
     """Look now and every few minutes, in the background. `post(channel, text)`
     returns whether it went out."""
     def safe(channel, text):
+        # Every post of this module passes here, so every one is marked (#732 review).
+        if not text.startswith(_FIRE):
+            text = f"{_FIRE} {text}"
         try:
             retval = bool(post(channel, text))
         except Exception as exc:  # noqa: BLE001

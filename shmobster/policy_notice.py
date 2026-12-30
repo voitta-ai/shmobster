@@ -182,7 +182,7 @@ def changes(old, new, channel=None):
     removed = len(before - after)
     if removed:
         lines.append(f"{removed} trusted user{'s' if removed > 1 else ''} removed")
-    if old.get("_waterfall") != new.get("_waterfall"):
+    if list(old.get("_waterfall") or ()) != list(new.get("_waterfall") or ()):
         models = new.get("_waterfall") or ()
         if any(str(m).startswith("#") for m in models):
             lines.append("the model waterfall changed")

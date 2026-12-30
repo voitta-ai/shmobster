@@ -35,6 +35,9 @@ const LINK = 'link';
 // With the session's id: the Slack message that Claude has been given there and not answered yet,
 // { ref, thread, ts, isOwners, isLate, turnId, rules }.
 const TURN = 'turn:';
+// With the session's id: true while the running turn can only read. Apart from the turn above, as that one goes with the
+// connection, and this one must not.
+const READ_ONLY = 'read-only:';
 // With the session's id: the old requests that Claude has not done but asked about, as { thread: { texts, left } }. They come
 // back with the next `left` messages in the thread, as the first one need not be the answer.
 const LATE = 'late:';
@@ -309,6 +312,12 @@ const forget = async ($, endedId) => {
 };
 
 const keepTurn = async ($, turn) => $.store.set(TURN + await $.session.id(), { ...turn, rules: rulesOf() });
+
+const setReadOnly = async ($, isOn) => {
+  isReadOnlyTurn = isOn;
+  const key = READ_ONLY + await $.session.id();
+  await (isOn ? $.store.set(key, true) : $.store.delete(key));
+};
 
 const dropTurn = async ($) => $.store.delete(TURN + await $.session.id());
 
@@ -887,16 +896,15 @@ export const register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       active = undefined;
-      isReadOnlyTurn = false;
       // The mod can have been loaded again since it handed the message over.
       const given = submitted ?? (e.text.includes('[slack-room ') ? await keptTurn($).catch(() => undefined) : undefined);
       if (given && e.text.includes(`[slack-room ${given.ref}:`)) {
         active = { turnId: e.turnId, thread: given.thread, ts: given.ts, isOwners: given.isOwners, isLate: given.isLate };
         submitted = undefined;
-        isReadOnlyTurn = Boolean(given.isLate);
         await keepTurn($, { ref: given.ref, thread: given.thread, ts: given.ts, turnId: e.turnId, isOwners: given.isOwners, isLate: given.isLate })
           .catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
       }
+      await setReadOnly($, Boolean(active?.isLate)).catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
       const stale = [...revoked].find((ref) => e.text.includes(`[slack-room ${ref}:`));
       if (stale) {
         revoked.delete(stale);
@@ -956,7 +964,7 @@ export const register = (on, options) => {
   // What an old message asks for may be out of date, so its turn cannot change anything, whatever Claude makes of it.
   on('tool.check', async ($, e, next) => {
     // The mod can have been loaded again during the turn.
-    isReadOnlyTurn ??= Boolean((await $.store.get(TURN + await $.session.id()))?.isLate);
+    isReadOnlyTurn ??= Boolean(await $.store.get(READ_ONLY + await $.session.id()));
     if (!isReadOnlyTurn || (e.isReadOnly && !DELEGATES.has(e.tool))) return next(e);
     return {
       decision: 'deny',

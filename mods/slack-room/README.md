@@ -127,7 +127,8 @@ No message is run twice. So one that was still waiting behind another when the m
    that began with a message to the bot, or from it, can you leave the mention out.
 3. If it answers again as soon as you open the session in the desktop app, the app had paused it. Ask Claude there which
    scheduled jobs it has. One should start with `Keep-alive for the Slack connection`. The mod looks for it every 5 minutes,
-   and needs Claude Code's scheduled jobs to be on.
+   and needs Claude Code's scheduled jobs to be on. Every job that starts like that counts as the mod's own, also one that
+   you added, and is removed when you disconnect.
 4. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
 
 ## Check a machine first

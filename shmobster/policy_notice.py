@@ -182,17 +182,24 @@ def changes(old, new, channel=None):
     removed = len(before - after)
     if removed:
         lines.append(f"{removed} trusted user{'s' if removed > 1 else ''} removed")
-    if old.get("_waterfall") != new.get("_waterfall"):
+    if list(old.get("_waterfall") or ()) != list(new.get("_waterfall") or ()):
         models = new.get("_waterfall") or ()
         if any(str(m).startswith("#") for m in models):
             lines.append("the model waterfall changed")
         else:
             lines.append("the model waterfall is now " + ", ".join(_show(m) for m in models))
+    # A key that a snapshot lacks is off: a key that a release adds or retires is not a
+    # change in any channel where it was never set (#773). Nor is one set to false or
+    # null, whose digest a snapshot keeps when the release does not know the key.
+    def _v(snap, k):
+        retval = snap.get(k, False)
+        return False if retval in (None, _OFF_FALSE, _OFF_NULL) else retval
+
     for name, keys in GROUPS.items():
-        if any(old.get(k) != new.get(k) for k in keys):
+        if any(_v(old, k) != _v(new, k) for k in keys):
             lines.append(f"{name} changed")
     other = {k for k in set(old) | set(new) if k not in _SHOWN and not k.startswith("_")}
-    n = sum(1 for k in other if old.get(k) != new.get(k))
+    n = sum(1 for k in other if _v(old, k) != _v(new, k))
     if n:
         lines.append(f"{n} other setting{'s' if n > 1 else ''} changed")
     retval = lines
@@ -324,3 +331,8 @@ def prompt_block(channel, max_age_sec=14 * 86400):
               "said earlier in this thread about what you can or cannot do here may predate "
               "that; go by your current rules and tools.")
     return retval
+
+
+# The digests a snapshot keeps for a key set to false or null (#773 review).
+_OFF_FALSE = "#" + _digest(False)
+_OFF_NULL = "#" + _digest(None)

@@ -707,7 +707,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     result = slack_questions.dispatch(
                         name, args, surface.client if surface is not None else None,
                         {"channel": channel, "thread_ts": thread_ts, "user_id": user_id,
-                         "in_channel": getattr(surface, "in_channel", False)})
+                         "in_channel": getattr(surface, "in_channel", False), "via_app": via_app})
                     if result.startswith("Asked "):
                         asked.append(True)
                 elif name == "withdraw_request" and via_app:

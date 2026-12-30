@@ -11,7 +11,7 @@ import re
 import threading
 import time
 
-from . import config, peers, policy as policy_mod, questions, slack_blocks, slack_privacy
+from . import config, peers, policy as policy_mod, questions, redact, slack_blocks, slack_privacy
 
 _CHANNEL = re.compile(r"^(?:<#)?([CG][A-Z0-9]+)(?:\|[^>]*)?>?$")
 _USER = re.compile(r"^(?:<@)?([UW][A-Z0-9]+)(?:\|[^>]*)?>?$")
@@ -112,8 +112,11 @@ def _ask(client, args, ctx):
         return peers.OFF
     if session and session not in peers.grants(here):
         return f"REFUSED: this channel has no grant for session '{session}'."
+    # An app's post is a person's agent asking on their behalf: it reads the answers itself (#777).
+    then = args.get("then") if isinstance(args.get("then"), str) and not ctx.get("via_app") and not session else ""
+    then = redact.scrub(then).strip()[:questions.MAX_THEN]
     s = questions.new(items, channel, thread_ts, person, title, session, away or bool(ctx.get("in_channel")),
-                      here if away else None)
+                      here if away else None, then or None)
     for at in range(len(items)):
         if not slack_blocks.question_fits({**s, "at": at}):
             return f"NOT asked: question {at + 1} is too long for a card once Slack encodes it. Shorten it."
@@ -157,7 +160,8 @@ def _ask(client, args, ctx):
             questions.release(line)
         questions.release(slot)
     logging.info("questions: asked [%s] in %s, %d question(s)", s["id"], channel, len(items))
-    where = f"go to session '{session}'" if session else "arrive in this thread as a new turn"
+    where = (f"go to session '{session}'" if session else "arrive in this thread as a new turn" if then else
+             "are posted in this thread for whoever asked, and you do nothing with them")
     place = f"in <#{channel}>" if away else "in the channel" if s["in_channel"] else "in this thread"
     retval = (f"Asked <@{person}>, set [{s['id']}]: the first card is up {place}. Once they confirm, the answers {where}. "
               "The card says it all and the request gets a check mark, so do not announce it: unless something "

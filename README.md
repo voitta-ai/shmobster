@@ -1518,11 +1518,15 @@ instead of in a sentence:
 - **One option or several.** The asker says for each question whether several options can hold at once
   (`multiSelect`). Then the card has checkboxes and one Send button instead of the letter buttons.
 - **All answers at the end.** The person can change one, then confirms. The list is posted in the thread of
-  the request, and the answers start a turn there. If a Claude session asked for them, they go to that session instead.
+  the request. If a Claude session asked for them, they go to that session.
+- **Answers start no work (#777).** They are for whoever asked, and by default the agent does nothing with them.
+  Only when it needs them for a task it was given itself does it say so while asking, and what for. Then they start a
+  turn in that thread, told to do that alone. A request that an app posted in a person's name ("Sent using
+  Claude") never starts one: that person's agent reads the answers itself.
 - **No extra lines.** The agent does not announce a card or its answers: the request gets :eyes: when it is
   seen and :white_check_mark: when the card is up. What goes wrong is said in words.
 - **Only the person who was asked can press,** whether they are a trusted user or not. An answer is
-  information: it approves no command, and the turn it starts has no asker, so it can use nothing that needs
+  information: it approves no command, and a turn it starts has no asker, so it can use nothing that needs
   a trusted user.
 - **A restart does not lose them.** Open questions are in the state file, credentials removed, for up to 30
   days. One person has at most one open set in a thread; the agent can take a set back.
@@ -1548,7 +1552,7 @@ instead of in a sentence:
   ```
 
   The agent has to be in both, and the person in the channel with the card. The card goes in that channel itself
-  and waits in its queue. The confirmed list, and the turn or the session's message that follows, go to the thread
+  and waits in its queue. The confirmed list, and a turn or a session's message that follows, go to the thread
   of the request. Seen from there, sets that others asked for are counted in the queue but not described. Taking a
   channel off the list stops new requests; a set that is already open or waiting goes on.
 

@@ -895,8 +895,9 @@ def _data_turn(client, channel, thread_ts, context, text, what, answers_turn=Fal
 
 def _questions_answered(client, s):
     """Confirmed answers (#742) go to whoever asked: the Claude session named
-    when they were asked, else this agent, as a turn in the thread. The list is
-    there already, so what fails here loses no answer."""
+    when they were asked, else this agent, as a turn in the thread, but only if
+    it said what it needs them for (#777). Otherwise the list, which is there
+    already, is all: answers are not work to start on. What fails here loses no answer."""
     channel, thread_ts, who = questions.home(s), s["thread_ts"], f"<@{s['person']}>"
     if s.get("session"):
         agent = config.AGENT_LABEL or "shmobster"
@@ -906,6 +907,9 @@ def _questions_answered(client, s):
                 f":warning: The answers did not reach session '{s['session']}': {out}")
         if slack_privacy.closed(client, channel) is None:   # not the channel the press was in, maybe (#774)
             SlackSurface(client).post(channel, thread_ts, slack_blocks.escape(line))
+        return
+    if not s.get("then"):
+        logging.info("slack: the answers of [%s] start no turn", s["id"])
         return
     why = _closed(client, channel, time.time() + handler.FRESH_SEC)
     if why is not None:

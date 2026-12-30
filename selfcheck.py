@@ -6584,10 +6584,34 @@ assert "failed" in _turnq(_askq, f"{_qs.QUIET}: the second part failed."), "word
 assert _turnq({**_askq, "person": "UOTHER"}, _qs.QUIET), "nothing went up, so silence would hide it"
 assert _turnq(None, _qs.QUIET) and _turnq(None, _qs.QUIET, answers_turn=True) == ""
 assert _qs.QUIET in _qs.turn_text(_doneq, "x")
+# #777: answers start a turn only for what the agent said it needs them for, and never for an app's post
+_thens = []
+_savednew = _qs.new
+_qs.new = lambda *a: _thens.append(_savednew(*a)) or _thens[-1]
+for _args, _k in ((_askq, {}), ({**_askq, "then": " "}, {}), ({**_askq, "then": ["x"]}, {}),
+                  ({**_askq, "then": "write the plan"}, {"via_app": True, "user_id": "UASKED"}),
+                  ({**_askq, "then": "write the plan"}, {"via_app": True}),
+                  ({**_askq, "then": "write the plan"}, {})):
+    _turnq(_args, _qs.QUIET, **_k)
+_qs.new = _savednew
+assert [s["then"] for s in _thens] == [None] * 5 + ["write the plan"], _thens
+_toldq = _qs.turn_text(_thens[-1], "x")
+assert "write the plan" in _toldq and "nothing else" in _toldq and "Continue the task" not in _toldq
 # the ingest gives the turn no asker
 _srcq = open("shmobster/slack_app.py").read()
 assert "slack_questions.press(" in _srcq and "user_id=None, surface=SlackSurface(client), answers_turn=" in _srcq
 assert "SlackSurface(client, in_channel=not in_thread)" in _srcq
+_bodyq = _srcq[_srcq.index("def _questions_answered("):]
+_bodyq = _bodyq[:_bodyq.index("@app.action(")]
+_answeredq = []
+_nsq = {"questions": _qs, "logging": logging, "config": config, "time": time, "handler": handler,
+        "_closed": lambda *a: None, "_thread_context": lambda *a: "", "_data_turn": lambda *a, **k: _answeredq.append(a)}
+exec(_bodyq, _nsq)  # slack_app cannot be imported offline
+for _s in ({k: v for k, v in _thens[0].items() if k != "then"}, _thens[0]):   # one from before the key too
+    _nsq["_questions_answered"](None, _s)
+assert not _answeredq, "answers nobody here needs start nothing"
+_nsq["_questions_answered"](None, _thens[-1])
+assert len(_answeredq) == 1 and "write the plan" in _answeredq[0][4]
 # #763: a card stands out while it waits, and is calm once that is over. Slack refuses a
 # whole card for a picture it cannot fetch, so then the card goes out without it.
 def _loudq(blocks):

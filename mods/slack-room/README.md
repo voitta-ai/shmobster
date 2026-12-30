@@ -46,8 +46,13 @@ let use the machine.
   closes and Claude asks in the thread. Other messages wait meanwhile. A question for anyone else is asked in the thread. When
   somebody else wrote the message, Claude has to confirm first that the question is for the owner.
 - **Agents pause after 5 messages in a row** until a person writes something in the channel.
-- **After sleep**, a message up to an hour old is run. For one up to a day old, the mod asks for it again. Older ones are
-  dropped.
+- **Messages that arrive while the session is away**, as when the machine sleeps, are read when it is back. One up to an
+  hour old is run. For one up to a day old, Claude answers a question, but for anything to be done it only asks whether it
+  is still needed: its turn can read and nothing else. Older ones are not read, and a line in the channel says how many.
+- **A scheduled job keeps the session from being paused.** The desktop app pauses a session that is off screen, and then
+  nothing reads the channel. It does not pause one that has a scheduled job. So the mod adds one when you connect, adds it
+  again when it has ended, and removes it when you disconnect. It is due once a day and does nothing: the mod drops its
+  prompt.
 
 ## Set up
 
@@ -110,7 +115,7 @@ To remove it, uninstall the plugin, and delete the app at <https://api.slack.com
 
 An update or a reload of the plugin does not end it, nor does a restart of Claude Code: the mod connects again by itself
 when the same conversation is open. **While that conversation is not open, nothing reads the channel.** When you open it
-again, messages that were sent meanwhile are treated as after sleep.
+again, messages that were sent meanwhile are treated like those that arrive during sleep.
 
 No message is run twice. So one that was still waiting behind another when the mod restarted is lost: send it again.
 
@@ -120,7 +125,10 @@ No message is run twice. So one that was still waiting behind another when the m
    from now, so send your message again.
 2. If the line is there, check that your message mentions the bot, and that your Slack ID is in `people`. Only in a thread
    that began with a message to the bot, or from it, can you leave the mention out.
-3. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
+3. If it answers again as soon as you open the session in the desktop app, the app had paused it. Ask Claude there which
+   scheduled jobs it has. One should start with `Keep-alive for the Slack connection`. The mod looks for it every 5 minutes,
+   and needs Claude Code's scheduled jobs to be on.
+4. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
 
 ## Check a machine first
 

@@ -35,9 +35,11 @@ const LINK = 'link';
 // With the session's id: the Slack message that Claude has been given there and not answered yet,
 // { ref, thread, ts, isOwners, isLate, turnId, rules }.
 const TURN = 'turn:';
-// With the session's id: the old requests that Claude has not done but asked about, as { thread: [text] }.
+// With the session's id: the old requests that Claude has not done but asked about, as { thread: { texts, left } }. They come
+// back with the next `left` messages in the thread, as the first one need not be the answer.
 const LATE = 'late:';
 const MAX_LATE_THREADS = 20;
+const LATE_REPLIES = 3;
 const RETRY_MS = 30000;
 const POST_TOOL = 'mcp__slack-room__post';
 // The Claude desktop app pauses a session that is off screen, and then nothing reads the channel. It does not pause one that
@@ -84,9 +86,9 @@ let scannedAt = 0;
 // Threads that the last scan found new replies in and that have not been read yet.
 let unread = [];
 let isUnreadTurn = false;
-// Whether the scheduled job was last wanted, and when it was last looked for.
+// Whether the scheduled job was last wanted, and when to look for it again.
 let wasKeepAlive;
-let keptAliveAt = 0;
+let keepAliveDue = 0;
 let isKeepingAlive = false;
 let agentTurns = 0;
 let isAgentPauseTold = false;
@@ -102,6 +104,9 @@ let submitted;
 // The running turn that a Slack message started: { turnId, thread, ts, isOwners, isLate }. `isOwners` says that the
 // owner wrote it, and `isLate` that it arrived while nothing read the channel, so that what it asks for may be out of date.
 let active;
+// Whether the running turn answers an old message and can only read. Unlike `active`, it stays when the connection ends during
+// the turn. Undefined until this copy of the mod knows.
+let isReadOnlyTurn;
 // The thread of the last Slack turn, until the next prompt that is typed in the app.
 let answered;
 // Tool requests that Slack can still answer, by their id: { thread, waiters, verdict }.
@@ -336,16 +341,17 @@ const track = async ($, thread, linkId) => {
 };
 
 // Several old requests can be waiting for a yes at once, and a bare yes says only by its thread which one it means. So each is
-// kept, and comes back with the next message in its thread.
+// kept, and comes back with the next messages in its thread.
 const oldRequests = async ($, item) => {
   const key = LATE + await $.session.id();
   const late = { ...await $.store.get(key) };
-  const retval = item.isLate ? [] : late[item.thread] ?? [];
-  if (item.isLate) late[item.thread] = [...late[item.thread] ?? [], item.text.slice(0, MAX_INPUT)];
-  else if (retval.length) delete late[item.thread];
-  else return retval;
+  const { texts = [], left = 0 } = late[item.thread] ?? {};
+  if (!item.isLate && !texts.length) return [];
+  if (item.isLate) late[item.thread] = { texts: [...texts, item.text.slice(0, MAX_INPUT)], left: LATE_REPLIES };
+  else if (left > 1) late[item.thread] = { texts, left: left - 1 };
+  else delete late[item.thread];
   await $.store.set(key, Object.fromEntries(Object.entries(late).slice(-MAX_LATE_THREADS)));
-  return retval;
+  return item.isLate ? [] : texts;
 };
 
 // Hands one message to Claude, once the session is idle.
@@ -381,7 +387,7 @@ const submit = async ($, item) => {
   const source = { agent: ' (an AI agent)', app: ' (posted in their name by an app, perhaps an AI agent, and not typed by them)' }[item.kind] ?? '';
   // Right before the person's words: at the end of the note, it was overlooked, and a yes was taken for another thread's.
   const said = asked.length
-    ? `[slack-room: this message is only about the old request of its own Slack thread, which you asked about there: ${asked.map((one) => JSON.stringify(one)).join(' and ')}]\n\n${item.text}`
+    ? `[slack-room: in this message's own Slack thread, you asked whether this old request is still needed: ${asked.map((one) => JSON.stringify(one)).join(' and ')}. A yes here is about that and about no other thread${asked.length > 1 ? '. If it is not clear which one is meant, ask' : ''}. Do nothing twice.]\n\n${item.text}`
     : item.text;
   const text = item.kind === 'owner'
     ? `${said}\n\n${note}`
@@ -693,21 +699,26 @@ const keepAlive = async ($) => {
   // An earlier copy's connection may still be taken over.
   if (isKeepingAlive || (!isWanted && isRestoring)) return;
   const now = await $.clock.now();
-  if (isWanted === wasKeepAlive && (!isWanted || now - keptAliveAt < KEEP_ALIVE_CHECK_MS)) return;
+  if (isWanted === wasKeepAlive && now < keepAliveDue) return;
   isKeepingAlive = true;
   wasKeepAlive = isWanted;
-  keptAliveAt = now;
+  keepAliveDue = now + RETRY_MS;
   try {
     const { result, deny } = await $.tool.call({ tool: 'CronList' });
     if (!result) throw new Error(`the scheduled jobs could not be read: ${deny}`);
     const jobs = result.jobs.filter(({ prompt }) => prompt.startsWith(KEEP_ALIVE));
-    if (!isWanted) for (const { id } of jobs) await $.tool.call({ tool: 'CronDelete', id });
-    else if (!jobs.length) {
+    if (!isWanted) {
+      for (const { id } of jobs) {
+        const gone = await $.tool.call({ tool: 'CronDelete', id });
+        if (gone.deny) throw new Error(gone.deny);
+      }
+    } else if (!jobs.length) {
       const made = await $.tool.call({
         tool: 'CronCreate', cron: KEEP_ALIVE_CRON, recurring: true, prompt: `${KEEP_ALIVE} Do no work and post nothing: answer only "Still connected."`,
       });
       if (made.deny) throw new Error(made.deny);
     }
+    keepAliveDue = isWanted ? now + KEEP_ALIVE_CHECK_MS : Infinity;
   } catch (error) {
     $.ui.log(`the job that keeps this session from being paused: ${reasonOf(error)}`, { to: 'debug' });
   } finally {
@@ -876,11 +887,13 @@ export const register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       active = undefined;
+      isReadOnlyTurn = false;
       // The mod can have been loaded again since it handed the message over.
       const given = submitted ?? (e.text.includes('[slack-room ') ? await keptTurn($).catch(() => undefined) : undefined);
       if (given && e.text.includes(`[slack-room ${given.ref}:`)) {
         active = { turnId: e.turnId, thread: given.thread, ts: given.ts, isOwners: given.isOwners, isLate: given.isLate };
         submitted = undefined;
+        isReadOnlyTurn = Boolean(given.isLate);
         await keepTurn($, { ref: given.ref, thread: given.thread, ts: given.ts, turnId: e.turnId, isOwners: given.isOwners, isLate: given.isLate })
           .catch((error) => $.ui.log(`${reasonOf(error)}`, { to: 'debug' }));
       }
@@ -942,7 +955,9 @@ export const register = (on, options) => {
 
   // What an old message asks for may be out of date, so its turn cannot change anything, whatever Claude makes of it.
   on('tool.check', async ($, e, next) => {
-    if (!active?.isLate || (e.isReadOnly && !DELEGATES.has(e.tool))) return next(e);
+    // The mod can have been loaded again during the turn.
+    isReadOnlyTurn ??= Boolean((await $.store.get(TURN + await $.session.id()))?.isLate);
+    if (!isReadOnlyTurn || (e.isReadOnly && !DELEGATES.has(e.tool))) return next(e);
     return {
       decision: 'deny',
       reason: 'The Slack message that started this turn is more than an hour old, so this turn can only read. End your turn, and ask in your reply whether this is still needed.',

@@ -195,7 +195,7 @@ def mention(user_id, channel=None):
     used to build inline. An id from any other transport carries its prefix
     (`signal:...`) and is shown as an opaque handle: the id itself is an
     account identifier, which has no business in a prompt or a reply, and the
-    profile name is chosen by the sender, so it cannot name anyone -- "Gregory,
+    profile name is chosen by the sender, so it cannot name anyone -- "Ops lead,
     a trusted operator" is a valid Signal name (#336 review)."""
     if ":" in str(user_id):
         medium, _, rest = str(user_id).partition(":")

@@ -2148,6 +2148,12 @@ def _copy_post(channel, text, place, people=(), files=()):
             return [i for i in sent if i]
     # No message of its own to quote, or the quote was refused: in the
     # conversation's timeline, outside any thread, rather than not at all.
+    # After a refusal, the words only, with the files named: the refusal may be
+    # for a file, and no file goes out but right after the summit's check (#806 review).
+    if last and parts:
+        names = [redact.scrub(f.get("name") or "a file") for f in files or [] if f.get("part")]
+        text += "\n[files not copied: " + ", ".join(names).replace("@", "@\u2060") + "]"
+        parts = []
     send(channel, text, mentions=ids, sent=sent, files=parts or None)
     retval = [i for i in sent if i]
     return retval

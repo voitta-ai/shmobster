@@ -7133,6 +7133,20 @@ _f781c = [{"name": "a.png", "part": {"type": "file", "attachment_id": "g1"}, "fe
 assert _gw566._copy_parts(_f781c) == ([{"type": "file", "attachment_id": "g1"}, {"type": "file", "attachment_id": "up1"}],
                                       ["c.zip", "d.mov"]), _f781c
 assert _gw566._copy_parts(_f781c)[0][1] == {"type": "file", "attachment_id": "up1"} and len(_up781c) == 1, "stored once"
+_calls806 = []
+_savedsend806 = _gw566.send
+def _send806(channel, text, reply_to=None, sent=None, files=None, **kw):
+    _calls806.append((reply_to, files, text))
+    if reply_to:
+        return "rejected"
+    sent.append("g2")
+    return "ok"
+_gw566.send = _send806
+_saved_cr806 = _gw566._copy_rendered
+_gw566._copy_rendered = lambda channel, text, people: (text, [])
+assert _gw566._copy_post("signal:acme", "t", {"last": "m1"}, [], [{"name": "a.png", "part": {"type": "file", "attachment_id": "g1"}}]) == ["g2"]
+assert _calls806[1][1] is None and _calls806[1][2].endswith("[files not copied: a.png]"), "the retry after a refusal carries no file"
+_gw566.send, _gw566._copy_rendered = _savedsend806, _saved_cr806
 _gw566._upload = _savedup781c
 assert slack_tools.files_line([{"name": "a<b>.png"}]) == "\n[files, not copied here: a&lt;b&gt;.png]"
 assert slack_tools.files_line([]) == ""

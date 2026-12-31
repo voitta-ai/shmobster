@@ -500,13 +500,13 @@ const take = async ($, message, threadKind, linkId) => {
     await tell($, thread, '_I am here. Write what you need after the mention._');
     return;
   }
+  // The connection can have ended during the calls above.
+  if (link?.id !== linkId) return;
   // Answered by the mod, with no turn: which version of it this session runs.
   if (isTyped && /^version[?.!]?$/i.test(text)) {
     await tell($, thread, `_slack-room ${version}_`);
     return;
   }
-  // The connection can have ended during the calls above.
-  if (link?.id !== linkId) return;
   if (waiting >= MAX_WAITING) {
     await tell($, thread, '_Not run: too many messages are waiting already._');
     return;

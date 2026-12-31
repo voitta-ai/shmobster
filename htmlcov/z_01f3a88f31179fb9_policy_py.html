@@ -65,7 +65,7 @@
             <a id="nextFileLink" class="nav" href="z_01f3a88f31179fb9_policy_notice_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-31 10:32 +0000
+            created at 2026-12-31 18:24 +0000
         </p>
         <aside class="hidden">
             <button type="button" class="button_next_chunk" data-shortcut="j"></button>
@@ -234,7 +234,7 @@
     <p class="pln"><span class="n"><a id="t152" href="#t152">152</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t153" href="#t153">153</a></span><span class="t">&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t154" href="#t154">154</a></span><span class="t"><span class="key">def</span> <span class="nam">cwd_for</span><span class="op">(</span><span class="nam">policy</span><span class="op">)</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t155" href="#t155">155</a></span><span class="t">    <span class="com"># Expand ~ and $VARS at use-time (#54): a policy cwd like &quot;~/g/git.voitta&quot;</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t155" href="#t155">155</a></span><span class="t">    <span class="com"># Expand ~ and $VARS at use-time (#54): a policy cwd like &quot;~/src/myproject&quot;</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t156" href="#t156">156</a></span><span class="t">    <span class="com"># is stored verbatim (set via chat, JSON, etc.), but subprocess needs a real</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t157" href="#t157">157</a></span><span class="t">    <span class="com"># absolute path -- an unexpanded &quot;~&quot; makes every command fail with ENOENT</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t158" href="#t158">158</a></span><span class="t">    <span class="com"># before it runs.</span>&nbsp;</span><span class="r"></span></p>
@@ -1323,7 +1323,7 @@
     <p class="pln"><span class="n"><a id="t1241" href="#t1241">1241</a></span><span class="t"><span class="str">    Not the containment -- that is the sandbox (#116, sandbox.py), which denies</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t1242" href="#t1242">1242</a></span><span class="t"><span class="str">    the same paths in the kernel and so also catches a symlink or a path the</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t1243" href="#t1243">1243</a></span><span class="t"><span class="str">    shell resolves at runtime. This runs first to block the obvious textual</span>&nbsp;</span><span class="r"></span></p>
-    <p class="pln"><span class="n"><a id="t1244" href="#t1244">1244</a></span><span class="t"><span class="str">    cases (`cat ~/g/OneDrive/x`, `cd &lt;excluded&gt;`) with a reason the agent can</span>&nbsp;</span><span class="r"></span></p>
+    <p class="pln"><span class="n"><a id="t1244" href="#t1244">1244</a></span><span class="t"><span class="str">    cases (`cat ~/src/myproject/private/x`, `cd &lt;excluded&gt;`) with a reason the agent can</span>&nbsp;</span><span class="r"></span></p>
     <p class="pln"><span class="n"><a id="t1245" href="#t1245">1245</a></span><span class="t"><span class="str">    read, instead of a bare &quot;Operation not permitted&quot; from the shell.&quot;&quot;&quot;</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t1246" href="#t1246">1246</a></span><span class="t">    <span class="nam">excludes</span> <span class="op">=</span> <span class="nam">policy</span><span class="op">.</span><span class="nam">get</span><span class="op">(</span><span class="str">&quot;exclude&quot;</span><span class="op">)</span> <span class="key">or</span> <span class="op">[</span><span class="op">]</span>&nbsp;</span><span class="r"></span></p>
     <p class="run"><span class="n"><a id="t1247" href="#t1247">1247</a></span><span class="t">    <span class="key">if</span> <span class="key">not</span> <span class="nam">excludes</span><span class="op">:</span>&nbsp;</span><span class="r"></span></p>
@@ -1448,7 +1448,7 @@
             <a class="nav" href="z_01f3a88f31179fb9_policy_notice_py.html">&#xbb; next</a>
             &nbsp; &nbsp; &nbsp;
             <a class="nav" href="https://coverage.readthedocs.io/en/7.18.0">coverage.py v7.18.0</a>,
-            created at 2026-12-31 10:32 +0000
+            created at 2026-12-31 18:24 +0000
         </p>
     </div>
 </footer>

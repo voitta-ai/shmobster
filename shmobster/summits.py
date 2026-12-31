@@ -54,7 +54,7 @@ _STOPPED = (
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="summit-read")
 _READERS = {}             # medium -> fn(channel, asker), set by that transport
 _CHECKERS = {}            # medium -> fn(channel): None when closed, else the reasons
-_POSTERS = {}             # medium -> fn(channel, text, place, people): the ids posted
+_POSTERS = {}             # medium -> fn(channel, text, place, people, files): the ids posted
 _PEOPLE = []              # [fn(channels) -> {person id: {medium: [addresses]}}], set by the gateway
 # Where a copy's text had a real mention of a person (#781 b2): the poster puts a
 # mention there, or the person's name. Each comes with its person id, in order.
@@ -85,7 +85,9 @@ def set_poster(medium, fn):
     order, and [] when nothing went out. `place` is the exchange's record in
     that conversation, or None for a new one: `thread`, a thread to post in,
     and `last`, this agent's newest message of the exchange there, which is the
-    only message a copy may quote."""
+    only message a copy may quote. `files` are the copy's files (#781 b3), each
+    {"name", "mime", "part": a gateway file part or None, "fetch": a function
+    giving its bytes or None}: a poster that cannot post a file names it."""
     _POSTERS[medium] = fn
 
 
@@ -301,7 +303,8 @@ def _note(record_id, channel, thread, ids, theirs=()):
     state.update(_RECORD, fn, [])
 
 
-def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=(), mentioned=()):
+def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=(), mentioned=(),
+         files=(), answer_files=()):
     """The question put to the agent in `channel` and its answer, posted into
     every other member of its summit (#781), each marked as a copy so that no
     history reads it as said there. Nothing while the summit is stopped.
@@ -310,9 +313,11 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     posted: they place a follow-up in the same exchange. `who` None is an answer
     after an approval, which has no question of its own. Each MENTION in the
     question, then in the answer, is a real mention of the person id at that
-    place in `mentioned`; each poster makes it one where it may (#781 b2)."""
+    place in `mentioned`; each poster makes it one where it may (#781 b2).
+    `files` came with the question and `answer_files` are the ones the answer
+    sent, such as an image (#781 b3): each goes with its own copy."""
     name, others = _members(channel)
-    if not others or not answer:
+    if not others or not (answer or answer_files):
         return
     why = _stopped([channel] + others)
     if why:
@@ -328,6 +333,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
            + redact.scrub(answer)]
     # Each text with the person ids of its own mentions; a count that does not match
     # (a scrub that took one) gives names only, never a mention of the wrong person.
+    files_of = ([list(files)] if who is not None else []) + [list(answer_files)]
     mentioned, split = list(mentioned), []
     for text in texts:
         n = text.count(MENTION)
@@ -341,7 +347,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     for c in others:
         place = places.get(c)
         try:
-            for text, who_ids in zip(texts, split):
+            for text, who_ids, its_files in zip(texts, split, files_of):
                 # Checked again before each post after the first, membership too: a
                 # member may have opened, or left, while the ones before were posted (#796 review).
                 if not first:
@@ -352,7 +358,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                         logging.warning("summit %s: stopped copying from %s: %s", name, channel, why)
                         return
                 first = False
-                ids = _POSTERS[_medium(c)](c, text, place, who_ids) or []
+                ids = _POSTERS[_medium(c)](c, text, place, who_ids, its_files) or []
                 _note(record_id, c, None, ids)
                 # On Slack, the first copy into a channel starts the exchange's thread
                 # there. Elsewhere the answer's copy does not quote the question's: it may

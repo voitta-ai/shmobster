@@ -90,6 +90,9 @@ let scannedAt = 0;
 let unread = [];
 let isUnreadTurn = false;
 // Whether the scheduled job was last wanted, and when to look for it again.
+// The version of the code that is loaded: read from the plugin's own directory when it loads (session.start runs again on
+// every load and reload), never later, so a newer copy that was downloaded and is not running yet cannot change it.
+let version = 'unknown';
 let wasKeepAlive;
 let keepAliveDue = 0;
 let isKeepingAlive = false;
@@ -499,6 +502,11 @@ const take = async ($, message, threadKind, linkId) => {
   }
   // The connection can have ended during the calls above.
   if (link?.id !== linkId) return;
+  // Answered by the mod, with no turn: which version of it this session runs.
+  if (isTyped && /^version[?.!]?$/i.test(text)) {
+    await tell($, thread, `_slack-room ${version}_`);
+    return;
+  }
   if (waiting >= MAX_WAITING) {
     await tell($, thread, '_Not run: too many messages are waiting already._');
     return;
@@ -784,7 +792,7 @@ const connect = async ($) => {
     agentTurns = 0;
     $.ui.invalidate('ui.render');
     await dropTurn($);
-    retval = `Connected to Slack channel ${info.name ? `#${info.name}` : channel}. Permission mode: ${mode}.\n`
+    retval = `slack-room ${version}. Connected to Slack channel ${info.name ? `#${info.name}` : channel}. Permission mode: ${mode}.\n`
       + `Can instruct Claude here: ${nameOf(owner)} (owner); people: ${[...people].filter((one) => one !== owner).map(nameOf).join(', ') || 'none'}; agents: ${[...agents].map(nameOf).join(', ') || 'none'}; `
       + `apps that post in the name of: ${[...appPeople].map(nameOf).join(', ') || 'nobody'}.\n`
       + `Can approve tool requests from Slack: only ${nameOf(owner)}. Type /slack-disconnect to stop.${nameProblem}`;
@@ -821,6 +829,11 @@ export const register = (on, options) => {
   });
 
   on('session.start', async ($, e, next) => {
+    try {
+      version = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)).version ?? 'unknown';
+    } catch (error) {
+      $.ui.log(`could not read the mod's own version: ${reasonOf(error)}`, { to: 'debug' });
+    }
     await $.command.register({ name: 'slack-connect', description: 'Let the Slack channel talk to this session' });
     await $.command.register({ name: 'slack-disconnect', description: 'Stop the Slack channel from talking to this session' });
     await $.tool.register({
@@ -859,7 +872,7 @@ export const register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (!link) return next(e);
     const { Text } = $.ui.resolve(e);
-    return h(Text, { dimColor: true }, 'Slack can message this session. /slack-disconnect stops it.');
+    return h(Text, { dimColor: true }, `Slack can message this session (slack-room ${version}). /slack-disconnect stops it.`);
   });
 
   // A switch to a mode that skips the permission checks ends the connection, and the turn that Slack started.

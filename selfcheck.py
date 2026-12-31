@@ -7302,6 +7302,12 @@ _log781d.clear()
 _sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
 _sm.delete("CS1", "M-none")
 assert _log781d == [("delete", "CS2", "p50")] and state.get("summit_undeleted") == [], _log781d
+# an edit made while the turn ran is the text its copy goes out with (#810 review)
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)), ["p70"])[1])
+_sm.edit("CS1", "M89", "Al", "as edited")
+_sm.copy("CS1", "Al", "as first typed", "ok", thread="T89", message="M89")
+assert "Al asked (edited):_ as edited" in _log781d[0][2] and "first typed" not in _log781d[0][2], _log781d
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

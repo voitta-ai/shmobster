@@ -60,6 +60,7 @@ _EDITORS = {}             # medium -> fn(channel, id, text, people): True when t
 _DELETERS = {}            # medium -> fn(channel, id): deletes this agent's own message there
 _GONE = {}                # (channel, message) -> True: a question deleted before its copy went (#781 c)
 _GONE_MAX = 500
+_EDITED = {}              # (channel, message) -> (text, mentioned): an edit made before its copy went (#810 review)
 _UNDELETED = "summit_undeleted"   # [[member, id]]: copies whose deletion failed, tried again (#808 review)
 _UNDELETED_MAX = 200
 _PREPARERS = {}           # medium -> fn(files): makes the files ready to post, before the check that lets them go
@@ -378,6 +379,11 @@ def edit(channel, message, who, question, mentioned=()):
     name, others = _members(channel)
     _retry_deletes()
     e, copies = _copies_of(channel, message)
+    if others and e is None:
+        # No copy yet: the turn may still run. Its copy goes out as edited.
+        _EDITED[(channel, message)] = (question, list(mentioned))
+        while len(_EDITED) > _GONE_MAX:
+            del _EDITED[next(iter(_EDITED))]
     if not others or e is None:
         return
     why = _stopped([channel] + others)
@@ -483,7 +489,11 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     # The question is someone else's message: found by, never quoted (#796 review).
     _note(record_id, channel, thread, list(answer_ids), theirs=[message] if message else [])
     # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
-    texts = ([_asked(where, who, question)] if who is not None else []) \
+    edited = _EDITED.pop((channel, message), None) if message else None
+    if edited and who is not None:       # edited while its turn ran: the copy reads as it does now
+        # Its answer carries no mentions on either transport: only the question's count.
+        question, mentioned = edited[0], list(edited[1])
+    texts = ([_asked(where, who, question, edited=bool(edited))] if who is not None else []) \
         + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else f", after {after}: ")
            + redact.scrub(answer)]
     # Each text with the person ids of its own mentions; a count that does not match

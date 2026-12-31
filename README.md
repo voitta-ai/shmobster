@@ -785,11 +785,12 @@ machine's channel layout is versioned separately from the token/key config:
     the argument. This is #149's shape rather than a card's: whether a channel
     may reach outside itself at all is an operator's decision made once, not a
     question asked per message.
-  - `room` -- a name. Conversations whose entries name the same room are one
-    room for the agent (#636): a turn in one of them also gets what was said
-    recently in the others. It moves content between them, so read
-    [One room across Slack, Signal and Matrix](#one-room-across-slack-signal-and-matrix-636)
-    first. Policy file only; `set_policy` cannot write it.
+  - `summit` -- a name. Conversations whose entries name the same summit are
+    one (#781): each question put to the agent in one, and its answer, are
+    posted into the others, and a turn in one also gets what was said recently
+    in the others. It moves content between them, so read
+    [Summits](#summits-one-conversation-across-slack-signal-and-matrix-781) first. Policy file only; `set_policy` cannot write it.
+    `room`, its name before v0.126.0, is retired.
   - `env_passthrough` -- names of *host* variables a channel's commands may
     inherit from shmobster's own environment, for the rare tool that needs one
     (`["SSH_AUTH_SOCK"]`, a corporate `HTTPS_PROXY`). Values are not written
@@ -1428,33 +1429,42 @@ Signal (#336) and Matrix (#566) reach the agent through
 and hands over only the messages addressed to this agent. Setup and behaviour are in
 [docs/signal.md](docs/signal.md) and [docs/matrix.md](docs/matrix.md).
 
-#### One room across Slack, Signal and Matrix (#636)
+#### Summits: one conversation across Slack, Signal and Matrix (#781)
 
 A team may talk in a Slack channel, a Signal group and a Matrix room at once. By
 default the agent sees each one alone, so a question in one about something said in
-another gets "I cannot see that". Give each conversation the same `room` in the policy
-file and restart, and they are one room for the agent:
+another gets "I cannot see that". Give each conversation the same `summit` in the policy
+file and restart, and they are one summit:
 
 ```json
 "channel_policies": {
-  "C0123456789": {"cwd": "~/g/project", "room": "studio"},
-  "signal:team": {"link": "C0123456789", "room": "studio"},
-  "matrix:team": {"cwd": "~/g/project", "room": "studio"}
+  "C0123456789": {"cwd": "~/g/project", "summit": "studio"},
+  "signal:team": {"link": "C0123456789", "summit": "studio"},
+  "matrix:team": {"cwd": "~/g/project", "summit": "studio"}
 }
 ```
 
-**Content moves between the members, and the members may have different people in
-them.** What is said in one can be told in any other. Nothing in a conversation shows
-that it is in a room, and a settings notice does not say it, so tell the people in each
-one. The `notice` key can do that, but only in an entry with limits of its own: an entry
-that holds more than `link`, `mirror` and `room` no longer falls back to
-`default_policy`, so `room` and `notice` alone leave a conversation without any.
+Two things then cross between the members:
 
-A turn in a member then also gets the newest messages of each other member, with the
-place, the time and the speaker. For each member that is at most 25 messages, 1500
-characters of any one, and about 12000 characters together. The answer goes only to the
-conversation that the question came from. What a member gives is what its medium already
-records:
+- **Each question put to the agent in one member, and its answer, are posted into the
+  others**, marked `↪ mirrored from Slack #studio` (or `Signal "team"`, or
+  `Matrix "team"`), with who asked. Nothing else said in a member is posted elsewhere. A
+  turn that failed is not copied, and nor is a turn for an edited message. Copies are
+  plain text: mentions become names and links show their address. They are posted at the
+  top level, not in a thread.
+- **A turn in one member also sees the newest messages of the others**, with the place,
+  the time and the speaker. For each member that is at most 25 messages, 1500 characters
+  of any one, and about 12000 characters together. Copies are left out of what is read,
+  since their originals are where they were said.
+
+**Content moves between the members, and the members may have different people in
+them.** Nothing in a conversation shows that it is in a summit until the first copy, and
+a settings notice does not say it, so tell the people in each one. The `notice` key can
+do that, but only in an entry with limits of its own: an entry that holds more than
+`link`, `mirror` and `summit` no longer falls back to `default_policy`, so `summit` and
+`notice` alone leave a conversation without any.
+
+What a member gives a turn elsewhere is what its medium already records:
 
 - **Slack** -- the channel's newest messages, replies in its threads included: those of
   the five threads that were active last, when they started among the channel's last 200
@@ -1464,28 +1474,31 @@ records:
 - **Matrix** -- the room's newest messages, everyone's, as a turn in that room gets
   them. They are read from the server for each turn and not stored here.
 
-Files are named, not shown. Copies that `mirror` made are left out: a member's words come
-from where they were said, and a conversation outside the room gives nothing. One limit:
-a long answer copied to Signal or Matrix may be split, and only its first part is marked
-as a copy, so the other parts show as the agent's own words there. An answer given in a
-member is not mirrored into a conversation outside the room, since it can quote the other
-members; a `mirror` between two members still works.
+Files are named, not shown. One limit: a long copy into Signal or Matrix may be split,
+and only its first part is marked as a copy, so the other parts show as the agent's own
+words there.
 
-- **Every member must be private**, by the check that a turn there has to pass
-  ([Trust model](#trust-model)). It is made for each read; on Signal and Matrix its answer
-  may be up to a minute old, as for a turn. A member that is open, or that cannot be
-  checked or read, gives nothing, and the agent is told that it was left out and why. A
-  member in `allow_open_channels` neither gives nor gets, and nor does a DM.
+- **While any member is open, the whole summit stops.** Every member is checked, for
+  each turn and for each copy, by the check a turn there has to pass
+  ([Trust model](#trust-model)); on Signal and Matrix the gateway is asked again each
+  time, not answered from the minute-long cache a turn uses. A member that is open, that cannot be checked within 10 seconds,
+  that is in `allow_open_channels`, that is a DM, or that gives nothing when it is read stops all of them: no member is shown
+  the others, nothing is copied, and a turn is told that the summit is stopped and why.
 - **Only the operator sets it, in the policy file.** It counts in a conversation's own
   entry only: not through a `link`, and not from `default_policy`. The log names the
-  members of each room at boot.
+  members of each summit at boot. `set_policy` cannot write it.
 - **Each member keeps its own policy** (`cwd`, grants, credentials), unless it has a
   `link`. An approval card is decided only where it was posted.
+- **`mirror` does nothing in a member of a summit**: inside the summit the copies cover
+  it, and outside it an answer could quote the other members to people in none of them.
 - **Signal and Matrix members need voitta-gateway 0.6.6 or newer**: its members report
   names the conversation it describes, so the privacy check and the read go by one
-  answer. With an older gateway those members are left out, and the agent is told why.
-- **Every turn in a room costs more**: up to about 3000 tokens for each other member,
-  and the time to read them, which is cut off at 10 seconds.
+  answer.
+- **Every turn in a summit costs more**: up to about 3000 tokens for each other member,
+  and the time to check and read them, which is cut off at 10 seconds.
+- **`room` is retired.** It was this key before v0.126.0, without the copies. It does
+  nothing now, and the log says so at boot for each entry that still has it: rename it
+  `summit`.
 
 ### A Claude Code session in the channel
 
@@ -1762,12 +1775,12 @@ about it. Neither replaces a separate folder.
 The `trusted_users` gate protects **config changes and approvals**, not general
 use.
 
-**A room joins the audiences of its members (#636).** With
-[`room`](#one-room-across-slack-signal-and-matrix-636) set, what is said in one member
-is in the agent's prompt in the others. So everyone who can speak in one member can put
-words before the agent in all of them, and the policy that applies is the one of the
-member where it answers. Compare the widest policy in the room (`unattended` first) with
-the people in every member.
+**A summit joins the audiences of its members (#781).** With
+[`summit`](#summits-one-conversation-across-slack-signal-and-matrix-781) set, what is said in one member is in the agent's prompt in the others,
+and each question and answer is posted in all of them. So everyone who can speak in one
+member can put words before the agent in all of them, and read its answers there; the
+policy that applies is the one of the member where it answers. Compare the widest policy
+in the summit (`unattended` first) with the people in every member.
 
 Reporting something that gets past the gates: [SECURITY.md](SECURITY.md). It
 lists what counts (a mutating command classifying as read-only, a fetch off the

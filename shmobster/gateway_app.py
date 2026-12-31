@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, roast, rooms, sandbox, spine, state
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, roast, sandbox, spine, state, summits
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -1371,16 +1371,17 @@ for _m in _CHECKED_MEDIA:
 _UNREADABLE = "I could not check who is in it"
 
 
-def _closed(channel):
+def _closed(channel, fresh=False):
     """None when this conversation may be served, else the reasons it may not.
     DMs pass; a group must be closed, unless the operator listed it in
-    `allow_open_channels` (#524), which also skips the check itself."""
+    `allow_open_channels` (#524), which also skips the check itself. `fresh`
+    asks the gateway again, and the answer replaces the cached one."""
     if _group(channel) is None or channel in config.ALLOW_OPEN_CHANNELS:
         return None
     medium = str(channel).partition(":")[0]
     if medium not in _CHECKED_MEDIA:
         return [f"I cannot check who can join a {medium.title()} conversation"]
-    info = members(channel)
+    info = members(channel, fresh=fresh)
     if info is None:
         return [_UNREADABLE]
     retval = (info.get("reasons") or ["it is open"]) if info.get("open") else None
@@ -1898,7 +1899,7 @@ def _history(conversation_id, current, channel=None, limit=_HISTORY, since=None,
 
 def _room_rows(channel, asker):
     """A listed conversation as another one's turn sees it (#636): rows for
-    rooms.set_reader. What is recorded, and nothing more: on Signal the messages
+    summits.set_reader. What is recorded, and nothing more: on Signal the messages
     addressed to an agent and the agents' own, on Matrix the room's recent ones,
     as a turn there is given them.
 
@@ -1952,7 +1953,11 @@ def _room_rows(channel, asker):
 
 
 for _m in _CHECKED_MEDIA:
-    rooms.set_reader(_m, _room_rows)
+    summits.set_reader(_m, _room_rows)
+    # Fresh (#785 review): what crosses into a summit is checked by the gateway's
+    # answer of now, and the copies posted after it go by that answer too.
+    summits.set_checker(_m, lambda channel: _closed(channel, fresh=True))
+    summits.set_poster(_m, lambda channel, text: send(channel, text))
 
 
 def _people(channel):
@@ -2116,7 +2121,10 @@ def _turn(data):
     user = f"{medium}:{sender.get('id')}"
     surface = GatewaySurface(medium)
     text = _text(data, files=False)
+    # As typed, for a copy into its summit (#781). Not an edit's: its copy would
+    # be a second question there.
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
+    said = None if edit else text
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
     elif data.get("followup_of"):         # files sent a moment after their message (#473)
@@ -2152,7 +2160,7 @@ def _turn(data):
                                    data, channel, thread=data["message_id"] if thread != _THREAD else None))
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
-        reply = handler.failure_line(exc)
+        reply, said = handler.failure_line(exc), None
     if reply is None:    # past the spending cap, and told so this hour (#496)
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
@@ -2161,6 +2169,8 @@ def _turn(data):
     _post_pending(channel, surface, thread)
     if reply:
         mirror_out(channel, identity.handle(user), text, reply)
+    if reply and said is not None:
+        summits.copy(channel, identity.handle(user) if user else "an app", said, reply)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):
@@ -3033,7 +3043,7 @@ def mirror_out(channel, who, question, answer):
     conv = config.CHANNEL_POLICIES.get(channel) or {}
     if not (conv.get("mirror") and conv.get("link") and _slack_post):
         return
-    if not rooms.may_mirror(channel, conv["link"]):
+    if not summits.may_mirror(channel, conv["link"]):
         logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
                         channel, conv["link"], conv["link"])
         return
@@ -3060,7 +3070,7 @@ def mirror_in(slack_channel, question, answer):
         return
     question = redact.scrub(re.sub(r"<@\w+>", "", question or "").strip())
     for channel in targets:
-        if not rooms.may_mirror(slack_channel, channel):
+        if not summits.may_mirror(slack_channel, channel):
             logging.warning("gateway: not mirroring %s into %s: the answer may quote its room, and %s is not in it",
                             slack_channel, channel, channel)
             continue

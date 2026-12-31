@@ -1532,6 +1532,12 @@ def main():
         channel=channel, text=slack_tools.mention_in_copy(app.client, channel, text, people)
         + slack_tools.files_line(files), mrkdwn=False,
         **({"thread_ts": place["thread"]} if (place or {}).get("thread") else {}))["ts"]])
+    # An edit or deletion of a question follows into its copy here (#781 c):
+    # the copy is this app's own message, so this needs no other scope.
+    summits.set_editor("slack", lambda channel, ts, text, people: bool(app.client.chat_update(
+        channel=channel, ts=ts, text=slack_tools.mention_in_copy(app.client, channel, text, people),
+        mrkdwn=False).get("ok")))
+    summits.set_deleter("slack", lambda channel, ts: app.client.chat_delete(channel=channel, ts=ts))
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:

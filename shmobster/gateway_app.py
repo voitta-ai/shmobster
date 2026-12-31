@@ -2099,8 +2099,41 @@ def _ready_files(files):
     _copy_parts(files)
 
 
+def _copy_edit(channel, message_id, text, people=()):
+    """summits.set_editor: rewrite one of this agent's copies in place (#781 c).
+    False when it cannot be one message, or the gateway would not edit it: the
+    copy is then posted again. Withheld like any post while the group is not closed."""
+    if not _READY or (_group(channel) is not None and not _may_post(channel)):
+        return False
+    rendered, ids = _copy_rendered(channel, text, people)
+    plain = unsigned(for_signal(rendered.replace(_MARK, summits.MENTION))).replace(_MARK, "")
+    marked = plain.replace(summits.MENTION, _MARK)
+    if marked.count(_MARK) != len(ids):      # never a mention of the wrong person
+        marked, ids = plain.replace(summits.MENTION, "@\u2060someone"), []
+    pieces = gateway_text.parts(marked, _text_limit(channel))
+    if len(pieces) != 1:
+        return False
+    if sum(p.get("text", "").count(_MARK) for p in pieces[0]) != len(ids):
+        pieces, ids = gateway_text.parts(plain.replace(summits.MENTION, "@\u2060someone"), _text_limit(channel)), []
+    parts = _attach_mentions(pieces, ids)[0]
+    try:
+        _call("POST", f"/v1/messages/{message_id}/edit", {"parts": parts})
+    except Exception as exc:  # noqa: BLE001 -- the copy is posted again instead
+        logging.warning("gateway: could not edit a summit copy in %s: %s", channel, type(exc).__name__)
+        return False
+    return True
+
+
+def _copy_delete(channel, message_id):
+    """summits.set_deleter: delete one of this agent's copies (#781 c). Not
+    withheld in an open group: a deletion shows nobody anything."""
+    _call("POST", f"/v1/messages/{message_id}/delete", {})
+
+
 for _m in _CHECKED_MEDIA:
     summits.set_preparer(_m, _ready_files)
+    summits.set_editor(_m, _copy_edit)
+    summits.set_deleter(_m, _copy_delete)
 
 
 def _copy_parts(files):
@@ -2323,11 +2356,12 @@ def _turn(data):
     user = f"{medium}:{sender.get('id')}"
     surface = GatewaySurface(medium)
     text = _text(data, files=False)
-    # As typed, for a copy into its summit (#781). Not an edit's: its copy would
-    # be a second question there.
+    # As typed, for a copy into its summit (#781). An edit's rewrites the copy
+    # the question already has there instead of making a second one (#781 c).
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
     mentioned = []                        # the people its real mentions name, for its copy (#781 b2)
-    said = None if edit else _text(data, files=False, people=mentioned)
+    said = _text(data, files=False, people=mentioned)
+    edited, said = (said, None) if edit else (None, said)
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
     elif data.get("followup_of"):         # files sent a moment after their message (#473)
@@ -2355,6 +2389,7 @@ def _turn(data):
     context = _history(data["conversation_id"], data["message_id"], channel=channel,
                        unaddressed=data.get("unaddressed_context"),
                        thread=data["message_id"] if thread != _THREAD else None)
+    failed = False
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
         reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
@@ -2363,7 +2398,7 @@ def _turn(data):
                                    data, channel, thread=data["message_id"] if thread != _THREAD else None))
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
-        reply, said = handler.failure_line(exc), None
+        reply, said, failed = handler.failure_line(exc), None, True
     # Taken whatever the turn's outcome, so none is left to a later turn's copy.
     sent_files = _take_sent(channel, thread)
     if reply is None:    # past the spending cap, and told so this hour (#496)
@@ -2381,6 +2416,12 @@ def _turn(data):
     # What the answer sent as files, an image say, goes with its copy, the
     # captions as its words when it said nothing else (#781 b3).
     answer = reply or "\n".join(f["caption"] for f in sent_files if f["caption"])
+    if edited is not None:
+        summits.edit(channel, data["message_id"], who, edited, mentioned=mentioned)
+        if (reply or sent_files) and not failed:
+            summits.copy(channel, None, None, answer.replace(summits.MENTION, ""),
+                         thread=None if thread == _THREAD else thread, quoted=data["message_id"],
+                         answer_ids=answer_ids, answer_files=sent_files, after="an edit")
     if (reply or sent_files) and said is not None:
         # Sent on only when the gateway says how large it is, within a turn's cap (#806 review).
         asked_files = [{"name": p.get("filename") or "a file", "mime": p.get("content_type"),
@@ -3015,6 +3056,16 @@ def _edited(e, started):
     return retval
 
 
+def _deleted(e):
+    """A `message.deleted` event: a question's copies in its summit go too (#781 c)."""
+    medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"   # source is /gateway/<medium>
+    data = {**e["data"], "channel": e["data"].get("channel") or medium}
+    try:
+        summits.delete(channel_of(data), data["message_id"])
+    except Exception:  # noqa: BLE001 -- the poll goes on
+        logging.exception("gateway: could not follow a deletion (%s)", e.get("id"))
+
+
 def _gateway_version():
     """The gateway's version as (major, minor, patch); None when it reports none.
     Raises when it cannot be asked."""
@@ -3084,7 +3135,7 @@ def _loop():
             if acked != state.get(_CURSOR):
                 state.put(_CURSOR, acked)     # persisting the cursor is the ack (gateway README)
             q = urllib.parse.urlencode({"after": fetched, "wait": 25,
-                                        "types": "message.received,message.edited"})
+                                        "types": "message.received,message.edited,message.deleted"})
             body = _call("GET", f"/v1/events/poll?{q}", timeout=40)
             if not isinstance(body, dict):
                 raise ValueError("poll answered with something other than an object")
@@ -3123,6 +3174,9 @@ def _loop():
                     fut = _approvals_pool.submit(_guarded, _interrupted, data, mid, mid)
                 elif e.get("type") == "ai.voitta.message.edited.v1":
                     fut = folded_into.get(e.get("id")) or _edited(e, started)
+                elif (e.get("type") == "ai.voitta.message.deleted.v1" and isinstance(mid, str)
+                        and isinstance(e.get("id"), str) and _first_time(e["id"])):
+                    fut = _approvals_pool.submit(_deleted, e)
                 if isinstance(e.get("id"), str):
                     inflight.append((e["id"], fut))
             if isinstance(body.get("next"), str):

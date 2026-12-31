@@ -7003,4 +7003,15 @@ for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:])
     _reg.clear()
     _reg.update(_was)
 
+# 789) A roast target found by the name the conversation shows, with or without its @
+from shmobster import roast as _ro789  # noqa: E402
+identity.set_namer("acme789", lambda ch, rest: {"j1": "julien", "j2": "Ana", "j3": "ana"}.get(rest))
+_p789 = ["acme789:j1", "acme789:j2", "acme789:j3", "acme789:me"]
+assert _ro789._pick("acme789:g", "acme789:me", "julien", _p789) == ("acme789:j1", None)
+assert _ro789._pick("acme789:g", "acme789:me", "@Julien", _p789) == ("acme789:j1", None)
+assert _ro789._pick("acme789:g", "acme789:me", "ana", _p789)[0] is None, "a shared name names neither"
+assert _ro789._pick("acme789:g", "acme789:me", "@Ana", _p789)[0] is None, "not even as an exact mention"
+assert _ro789._pick("acme789:g", "acme789:me", "nobody", _p789)[0] is None
+identity._NAMERS.pop("acme789")
+
 print(f"selfcheck OK -- shmobster {_b}")

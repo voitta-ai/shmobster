@@ -7315,6 +7315,19 @@ _sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.appen
 _sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
 _sm.copy("CS1", "Al", "early words", "ok", thread="T90", message="M90")
 assert ("edit", "CS2", "p71") == _log781d[-1][:3] and "late words" in _log781d[-1][3], _log781d
+# an edit while a later member's copy is going out reaches every member (#810 review)
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "CS3": {"summit": "acme"}}
+_log781d.clear()
+_n781e = iter(range(100))
+def _post781e(c, t, place, people=(), files=()):
+    _log781d.append(("post", c, t))
+    if c == "CS3" and "asked" in t:
+        _sm.edit("CS1", "M91", "Al", "mid fan-out")
+    return [f"q{next(_n781e)}"]
+_sm.set_poster("slack", _post781e)
+_sm.copy("CS1", "Al", "before", "ok", thread="T91", message="M91")
+assert sorted(x[1] for x in _log781d if x[0] == "edit" and "mid fan-out" in x[3]) == ["CS2", "CS3"], _log781d
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

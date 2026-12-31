@@ -61,6 +61,7 @@ _DELETERS = {}            # medium -> fn(channel, id): deletes this agent's own 
 _GONE = {}                # (channel, message) -> True: a question deleted before its copy went (#781 c)
 _GONE_MAX = 500
 _EDITED = {}              # (channel, message) -> (text, mentioned): an edit made before its copy went (#810 review)
+_COPYING = set()          # (channel, message) whose copies are going out now: an edit waits for all of them
 _UNDELETED = "summit_undeleted"   # [[member, id]]: copies whose deletion failed, tried again (#808 review)
 _UNDELETED_MAX = 200
 _PREPARERS = {}           # medium -> fn(files): makes the files ready to post, before the check that lets them go
@@ -379,12 +380,12 @@ def edit(channel, message, who, question, mentioned=()):
     name, others = _members(channel)
     _retry_deletes()
     e, copies = _copies_of(channel, message)
-    if others and e is None:
+    if others and (e is None or (channel, message) in _COPYING):
         # No copy yet: the turn may still run. Its copy goes out as edited.
         _EDITED[(channel, message)] = (question, list(mentioned))
         while len(_EDITED) > _GONE_MAX:
             del _EDITED[next(iter(_EDITED))]
-    if not others or e is None:
+    if not others or e is None or (channel, message) in _COPYING:
         return
     why = _stopped([channel] + others)
     if why:
@@ -489,6 +490,23 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     # The question is someone else's message: found by, never quoted (#796 review).
     _note(record_id, channel, thread, list(answer_ids), theirs=[message] if message else [])
     # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
+    if message and who is not None:
+        _COPYING.add((channel, message))
+    try:
+        _copy(channel, who, question, answer, thread, message, quoted, answer_ids, mentioned, files,
+              answer_files, after, name, others, where, record_id, places)
+    finally:
+        _COPYING.discard((channel, message))
+    # An edit that came while the copies were readied or posted: they follow it now,
+    # every member's recorded by then (#810 review).
+    late = _EDITED.pop((channel, message), None) if message and who is not None else None
+    if late:
+        edit(channel, message, who, late[0], mentioned=late[1])
+
+
+def _copy(channel, who, question, answer, thread, message, quoted, answer_ids, mentioned, files,
+          answer_files, after, name, others, where, record_id, places):
+    """copy(), once its members are known and the summit is running."""
     edited = _EDITED.pop((channel, message), None) if message else None
     if edited and who is not None:       # edited while its turn ran: the copy reads as it does now
         # Its answer carries no mentions on either transport: only the question's count.
@@ -548,11 +566,6 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                     _note(record_id, c, ids[0], [])
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others their copy
             logging.exception("summit %s: could not copy into %s", name, c)
-    # An edit that came while the copies were readied or posted: they follow it now,
-    # every member's recorded by then (#810 review).
-    late = _EDITED.pop((channel, message), None) if message and who is not None else None
-    if late:
-        edit(channel, message, who, late[0], mentioned=late[1])
 
 
 def may_mirror(source, target):

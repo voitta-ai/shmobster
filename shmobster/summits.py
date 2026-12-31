@@ -257,10 +257,11 @@ def _place(channel, thread, quoted, name):
     return retval
 
 
-def _note(record_id, channel, thread, ids):
-    """Add `ids` posted into `channel` to the exchange's record; `thread`, when
-    given, is the one it goes on in there."""
-    if not ids and not thread:
+def _note(record_id, channel, thread, ids, theirs=()):
+    """Add `ids`, this agent's own messages in `channel`, to the exchange's
+    record, and `theirs`, others' messages of it, which are only looked up and
+    never quoted; `thread`, when given, is the one it goes on in there."""
+    if not ids and not theirs and not thread:
         return
 
     def fn(entries):
@@ -269,7 +270,7 @@ def _note(record_id, channel, thread, ids):
             if isinstance(e, dict) and e.get("id") == record_id:
                 place = e["places"].setdefault(channel, {"thread": None, "ids": []})
                 place["thread"] = place.get("thread") or thread
-                place["ids"] = (place.get("ids", []) + [i for i in ids if i])[-_IDS_MAX:]
+                place["ids"] = (place.get("ids", []) + [i for i in (*theirs, *ids) if i])[-_IDS_MAX:]
                 place["last"] = ids[-1] if ids else place.get("last")
         return entries
 
@@ -293,7 +294,8 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
         return
     where = _label(channel)
     record_id, places = _place(channel, thread, quoted, name)
-    _note(record_id, channel, thread, [i for i in (message, *answer_ids) if i])
+    # The question is someone else's message: found by, never quoted (#796 review).
+    _note(record_id, channel, thread, list(answer_ids), theirs=[message] if message else [])
     # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
     texts = ([f"{identity.MIRRORED} from {where}: _{who} asked:_ {redact.scrub(question)}"] if who is not None else []) \
         + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")

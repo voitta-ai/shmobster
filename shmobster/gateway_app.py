@@ -1981,10 +1981,12 @@ def _copy_post(channel, text, place):
     thread = (place or {}).get("thread") or _THREAD
     if last:
         outcome = send(channel, text, reply_to=last, thread=thread, mentions=False, sent=sent)
-        if outcome in ("ok", "withheld") or sent:
+        # Posted again only on a refusal with nothing out: a failure that may have
+        # gone through ("retry") would post it twice (#796 review).
+        if outcome != "rejected" or sent:
             return sent
-    # No message of its own to quote, or the quote failed: in the conversation's
-    # timeline, outside any thread, rather than not at all.
+    # No message of its own to quote, or the quote was refused: in the
+    # conversation's timeline, outside any thread, rather than not at all.
     send(channel, text, mentions=False, sent=sent)
     return sent
 

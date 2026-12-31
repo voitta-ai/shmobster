@@ -7055,7 +7055,17 @@ _gw566.send = _gwfake781
 assert _gw566._copy_post("signal:acme", "t", {"last": "m10", "thread": None}) == ["g1"] and _gwcalls781 == ["m10", None]
 _gwcalls781.clear()
 assert _gw566._copy_post("signal:acme", "t", None) == ["g1"] and _gwcalls781 == [None]
+_gwcalls781.clear()
+_gw566.send = lambda channel, text, reply_to=None, sent=None, **kw: (_gwcalls781.append(reply_to), "retry")[1]
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10"}) == [] and _gwcalls781 == ["m10"], "a maybe-sent copy is not sent again"
 _gw566.send = _gwsend781
+# an answer that never went out leaves the asker's message unquotable
+_placesm.clear()
+_sm.copy("signal:acme", "Bob", "q", "a", message="m20", answer_ids=[])
+_t20 = [p for c, _, p in _placesm if c == "CS1"][1]["thread"]
+_placesm.clear()
+_sm.copy("CS1", "Alice", "q2", "a2", thread=_t20, message="z")
+assert [p for c, _, p in _placesm if c == "signal:acme"] == [{"thread": None, "ids": ["m20"], "last": None}] * 2, _placesm
 assert "summits.copy(channel, None, None, slack_tools.plain(reply), thread=thread_ts)" in open("shmobster/slack_app.py").read()
 
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]

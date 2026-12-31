@@ -584,9 +584,9 @@ for why that matters.
 
 **macOS launchd caveat:** launchd does **not** read `~/.bash_profile`, so a
 service-run shmobster won't see your shell's exports and `${VAR}` expansion fails
-loudly at boot. Put the vars in the launchctl environment (`launchctl setenv VAR
-value`, or a sync tool such as osx-env-sync) or in the plist's
-`EnvironmentVariables`. Four things about that are easy to get wrong, and each
+loudly at boot. Put the vars in the launchctl environment (`deploy/service.sh
+secrets` asks for each one and sets it there, or `launchctl setenv VAR value`) or in
+the plist's `EnvironmentVariables`. Four things about that are easy to get wrong, and each
 one looks like a missing variable:
 
 - **A running service does not see a later `setenv`.** Its environment is a

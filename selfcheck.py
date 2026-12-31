@@ -6999,7 +6999,7 @@ assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <htt
 assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
 assert "summits.copy(channel, who, said, reply)" in open("shmobster/gateway_app.py").read()
 assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
-assert "send(channel, text, mentions=False)" in open("shmobster/gateway_app.py").read(), "a copy wakes nobody"
+
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
 for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
     _reg.clear()
@@ -7015,5 +7015,13 @@ assert _ro789._pick("acme789:g", "acme789:me", "ana", _p789)[0] is None, "a shar
 assert _ro789._pick("acme789:g", "acme789:me", "@Ana", _p789)[0] is None, "not even as an exact mention"
 assert _ro789._pick("acme789:g", "acme789:me", "nobody", _p789)[0] is None
 identity._NAMERS.pop("acme789")
+# 791) a summit copy into the gateway mentions nobody, and no @name in it addresses an agent
+_gwsent791 = []
+_gwsend791 = _gw566.send
+_gw566.send = lambda channel, text, **kw: _gwsent791.append((text, kw))
+_sm791 = __import__("shmobster.summits", fromlist=["_POSTERS"])
+_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or mail a@b.test")
+_gw566.send = _gwsend791
+assert _gwsent791 == [("ask @\u2060ada or mail a@b.test", {"mentions": False})], _gwsent791
 
 print(f"selfcheck OK -- shmobster {_b}")

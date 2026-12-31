@@ -1960,7 +1960,11 @@ for _m in _CHECKED_MEDIA:
     # Fresh (#785 review): what crosses into a summit is checked by the gateway's
     # answer of now, and the copies posted after it go by that answer too.
     summits.set_checker(_m, lambda channel: _closed(channel, fresh=True))
-    summits.set_poster(_m, lambda channel, text: send(channel, text, mentions=False))
+    # No mention, and no @name in plain text either: another gateway's Matrix
+    # adapter addresses its agent by `@localpart` typed as text (#791 review), so
+    # a word joiner after each such @ keeps it readable and addressed to nobody.
+    summits.set_poster(_m, lambda channel, text: send(
+        channel, re.sub(r"(?<!\w)@(?=\w)", "@\u2060", text), mentions=False))
 
 
 def _people(channel):

@@ -2390,6 +2390,11 @@ def _turn(data):
                        unaddressed=data.get("unaddressed_context"),
                        thread=data["message_id"] if thread != _THREAD else None)
     failed = False
+    if edited is not None:
+        # Before the answer, and whatever becomes of it: past the spending cap
+        # the turn ends early, and the copies must still read as the question does (#808 review).
+        summits.edit(channel, data["message_id"], identity.mention(user, channel).lstrip("@") if user else "an app",
+                     edited, mentioned=mentioned)
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
         reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
@@ -2417,7 +2422,6 @@ def _turn(data):
     # captions as its words when it said nothing else (#781 b3).
     answer = reply or "\n".join(f["caption"] for f in sent_files if f["caption"])
     if edited is not None:
-        summits.edit(channel, data["message_id"], who, edited, mentioned=mentioned)
         if (reply or sent_files) and not failed:
             summits.copy(channel, None, None, answer.replace(summits.MENTION, ""),
                          thread=None if thread == _THREAD else thread, quoted=data["message_id"],

@@ -7272,6 +7272,14 @@ _sm.copy("CS1", "Al", "gone", "ok", thread="T86", message="M86")
 assert _log781d == [], "a question deleted before its copy went is not copied"
 _sm.edit("CS1", "M999", "Al", "never copied")
 assert _log781d == [], "an edit of a question with no copy posts nothing"
+# a question deleted while its new copy was going out loses that copy too (#808 review)
+_sm.copy("CS1", "Al", "x", "ok", thread="T87", message="M87")
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_sm.gone("CS1", "M87"), _log781d.append(("post", c, t)), ["p99"])[2])
+_log781d.clear()
+_sm.edit("CS1", "M87", "Al", "y")
+assert [x[0] for x in _log781d] == ["delete", "post", "delete"] and _log781d[-1][2] == "p99", _log781d
+assert "summits.edit(channel" in open("shmobster/gateway_app.py").read().split("asked = (handler.BARE_ADDRESS")[0][-900:], \
+    "an edit follows before the turn, which the spending cap can end"
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

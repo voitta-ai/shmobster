@@ -385,25 +385,38 @@ def edit(channel, message, who, question, mentioned=()):
     people = list(mentioned) if text.count(MENTION) == len(mentioned) else []
     if not people:
         text = text.replace(MENTION, "@someone")
+    def still(c):
+        """Checked right before each post: a member may have opened or left
+        while the one before was slow (#808 review), and the question may be gone."""
+        now, members = _members(channel)
+        retval = (now == name and c in members and not _stopped([channel] + members)
+                  and (channel, message) not in _GONE)
+        if not retval:
+            logging.warning("summit %s: stopped following an edit from %s", name, channel)
+        return retval
+
     for c in others:
         ids = copies.get(c) or []
         if not ids:
             continue
         try:
             medium = _medium(c)
+            if not still(c):
+                return
             if len(ids) == 1 and medium in _EDITORS and _EDITORS[medium](c, ids[0], text, people):
                 continue
-            # Rechecked: the edit before may have been slow, and this one posts.
-            now, members = _members(channel)
-            if now != name or c not in members or _stopped([channel] + members):
-                logging.warning("summit %s: stopped following an edit from %s", name, channel)
-                return
             for i in ids:
                 _DELETERS.get(medium, lambda *_: None)(c, i)
+            if not still(c):
+                return
             place = (e.get("places") or {}).get(c)
             new = _POSTERS[medium](c, text, place, people, []) or []
             _note(e["id"], c, None, new)
             _note_copy(e["id"], channel, message, c, new)
+            if (channel, message) in _GONE:   # deleted while the new copy was going out
+                for i in new:
+                    _DELETERS.get(medium, lambda *_: None)(c, i)
+                return
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others
             logging.exception("summit %s: could not follow an edit into %s", name, c)
 

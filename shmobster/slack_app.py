@@ -1518,9 +1518,10 @@ def main():
     network.use(app.client)
     summits.set_reader("slack", lambda channel, asker: slack_tools.room_rows(app.client, channel, asker))
     summits.set_checker("slack", lambda channel: slack_privacy.closed(app.client, channel))
-    # Escaped: a copy's words are not this agent's, so they may not @channel or disguise a link.
+    # Escaped and unformatted: a copy's words are not this agent's, so they may not
+    # @channel or disguise a link, in Slack's markup or in Markdown (#785 review).
     summits.set_poster("slack", lambda channel, text: app.client.chat_postMessage(
-        channel=channel, **_reply_payload(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))))
+        channel=channel, text=text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), mrkdwn=False))
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:

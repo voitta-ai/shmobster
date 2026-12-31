@@ -6952,6 +6952,12 @@ assert not _sm.may_mirror("signal:acme", "CS9") and _sm.may_mirror("CS9", "signa
 _postsm.clear()
 _sm.copy("CS1", "Alice", "q", "")
 assert not _postsm, "an empty answer copies nothing"
+# a member whose read gives nothing (its fresher check found it open) hides all of them
+_sm.set_reader("matrix", lambda c, asker: (None, "it is open"))
+_blocksm = _sm.prompt_block("CS1")
+assert "is stopped" in _blocksm and "said in" not in _blocksm, _blocksm
+_sm.set_reader("matrix", lambda c, asker: ([(1.0, "Bob", "said in " + c, [])], None))
+assert "mrkdwn=False" in open("shmobster/slack_app.py").read()
 # one member open: the whole summit stops, both ways, and says why
 _opensm["matrix:acme"] = ["a group link is on"]
 _readsm.clear()

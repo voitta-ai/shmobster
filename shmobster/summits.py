@@ -194,6 +194,14 @@ def prompt_block(channel):
     reads = {c: _pool.submit(_READERS[_medium(c)], c, channel) for c in others}
     wait(reads.values(), timeout=_DEADLINE)
     found = {c: _outcome(c, reads[c]) for c in others}
+    # A reader checks again, and more freshly than the gate above: a member that
+    # gives nothing may have opened since, so nobody is shown anything (#785 review).
+    missing = next((c for c in others if found[c][1]), None)
+    if missing:
+        why = f"{_label(missing)} gave nothing: {found[missing][1]}"
+        logging.warning("summit %s: stopped: %s", name, why)
+        retval = _STOPPED.format(name=name, others=", ".join(_label(c) for c in others), why=why)
+        return retval
     retval = "\n\n".join([_HEADER.format(name=name, tz=f"{datetime.datetime.now().astimezone():%Z}")]
                          + [_section(c, *found[c]) for c in others])
     return retval

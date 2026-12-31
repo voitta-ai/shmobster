@@ -2016,7 +2016,9 @@ def _identity(pid):
             found = got.get("addresses") if isinstance(got, dict) and isinstance(got.get("addresses"), dict) else {}
         except Exception as exc:  # noqa: BLE001 -- a mention is worth less than the copy
             logging.warning("gateway: could not read a person's addresses (%s)", type(exc).__name__)
-            found = found or {}
+            # Not the old answer: the operator may have taken an address away (#804 review).
+            _IDENTITIES.pop(pid, None)
+            return {}
         _IDENTITIES[pid] = (time.time(), found)
     return found
 

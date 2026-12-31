@@ -7143,6 +7143,11 @@ _txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "ask \ue781 and \ue781
 assert _txt781b == "ask \ufffc and @\u2060zed, @\u2060ann typed" and _ids781b == ["@ann:x.test"], (_txt781b, _ids781b)
 _txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "for \ue781", ["botty"])
 assert _ids781b == [] and _txt781b == "for @\u2060botty", "an agent is named, never mentioned"
+_savedcall781b = _gw566._call
+_gw566._IDENTITIES["ann"] = (0, {"slack": ["UA1"]})
+_gw566._call = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+assert _gw566._identity("ann") == {} and "ann" not in _gw566._IDENTITIES, "a failed read keeps no stale address"
+_gw566._call = _savedcall781b
 _gw566.members, _gw566._group = _saved781b
 assert _sm.people([]) == {} or isinstance(_sm.people([]), dict)
 # Slack: a mention of a mapped person crosses; anyone else is a name

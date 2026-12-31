@@ -1548,7 +1548,7 @@ assert f'(subpath "{_home}/data")' in _one, _one
 assert '/data' not in sandbox.profile({"cwd": _sb_tree}), "an allowance is per channel"
 # and no built-in allowance holds a secret: ~/.ssh and ~/.aws are never granted
 assert '.ssh' not in _prof and '.aws' not in _prof, _prof
-# git needs no ~/.ssh because it runs over https with gh's keychain token,
+# git needs no ~/.ssh because it runs over https with the token gh has,
 # through config injected into the command's environment (gitcfg.py)
 from shmobster import gitcfg  # noqa: E402
 _genv = gitcfg.env()

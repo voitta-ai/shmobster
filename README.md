@@ -702,12 +702,17 @@ machine's channel layout is versioned separately from the token/key config:
 
     It grants nothing either. `gh`, and git over https through gh's credential
     helper, authenticate with `GH_TOKEN` from the channel's `env` or
-    `user_env`, or else with the host's own keychain `gh` login. A channel
-    with `github_repos` set, no `GH_TOKEN`, on a host where `gh` is not logged
-    in, fails every `gh` call with exit 4 ("not logged into any GitHub
-    hosts"), and private repos read as not found. Give such a channel
-    `"env": {"GH_TOKEN": "${GH_TOKEN}"}`. git over ssh is no substitute: it
-    reaches code only, never issues or pull requests.
+    `user_env`. Do not count on the host's own keychain `gh` login: the
+    sandbox denies reads under the home directory, and on macOS 27 that hides
+    the keychain from `gh` (#799). A channel without `GH_TOKEN` then runs `gh`
+    anonymous: a public repository reads, every other call answers 401,
+    private repos read as not found, and `gh auth status` says "The token in
+    default is invalid" about a login that is fine outside the sandbox. On a
+    host where `gh` is not logged in at all, every `gh` call fails with exit 4
+    ("not logged into any GitHub hosts"). Give the channel
+    `"env": {"GH_TOKEN": "${GH_TOKEN}"}`; `describe_capabilities` says when it
+    has none. git over ssh is no substitute: it reaches code only, never
+    issues or pull requests.
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
     overriding to another profile is blocked. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.
@@ -2093,9 +2098,11 @@ symlink's target. Two things prevent it:
 
 Allowances are **per channel**, in the policy (`allow_read` / `allow_write`),
 never global. The rule behind the built-in list: **a secret never enters a
-channel through a readable file** -- it comes from the keychain, an agent, or
-the channel's own `env`. So `~/.ssh` is never granted, and does not need to
-be: every channel's git talks to GitHub over https with `gh`'s keychain token,
+channel through a readable file** -- it comes from an agent or the channel's
+own `env`. So `~/.ssh` is never granted, and does not need to be: every
+channel's git talks to GitHub over https with the token `gh` has (`GH_TOKEN`
+from the channel's `env`; the keychain login is out of reach inside the
+sandbox on macOS 27, #799),
 through four config entries injected into the command's environment
 (`GIT_CONFIG_KEY_n`, per process, your own `~/.gitconfig` and remotes
 untouched -- see `gitcfg.py`). A remote written as `git@github.com:` is used

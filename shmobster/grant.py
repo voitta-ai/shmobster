@@ -2241,7 +2241,12 @@ class _Walker:
             # Asked for the reason a card shows. This layer vouches by its own
             # rules, so a segment none of them covers parks.
             if retval is None:
-                retval = (False, shadowed or (f"no grant rule: {verb}" if decision == "safe" else reason))
+                # Only an objection is the classifier's to state. Its other
+                # verdicts describe its own ruleset (`no objection: builtin:
+                # printf`, `no rule: x`), and on a card they read as a reason
+                # to wait that is none (#799).
+                objects = decision in ("unsafe", "deny", "reject")
+                retval = (False, shadowed or (reason if objects else f"no grant rule: {verb}"))
         if retval[0] and self.reads_only and not _read_grant(verb, retval[1]):
             # Checked on the grant this layer gave, never on a classifier
             # verdict, which cannot reach here as a grant anyway (#373).

@@ -24,8 +24,9 @@ per channel from its policy:
 
 Allowances are per channel, in the policy, never global, and never for a
 credential: a file a channel can read, a read-only `cat` posts into Slack
-without a card. Secrets reach a channel through the keychain (gh), the
-channel's own `env`, or not at all -- git runs over https so ~/.ssh is never
+without a card. Secrets reach a channel through the channel's own `env`, or
+not at all (gh's keychain login was to be a second way; on macOS 27 the read
+deny on /Users hides it from gh, #799) -- git runs over https so ~/.ssh is never
 granted (gitcfg.py). Relative entries in `exclude`, `allow_read` and
 `allow_write` resolve against the channel cwd, the way policy._norm_path does.
 

@@ -324,8 +324,8 @@ TOOLS = [{"type": "function", "function": {
                     "week, and one requested roast of the same person a week. The roast is written and posted "
                     "here by itself, in a minute or two; do not write one yourself or repeat it."),
     "parameters": {"type": "object", "properties": {"target": {"type": "string", "description": (
-        "\"me\" for the asker, \"random\" for a random member, or the member's @mention or id as it "
-        "appears in the conversation.")}}, "required": ["target"]}}}]
+        "\"me\" for the asker, \"random\" for a random member, or the member's @mention, id or name as "
+        "it appears in the conversation.")}}, "required": ["target"]}}}]
 NAMES = {"roast"}
 
 
@@ -347,6 +347,14 @@ def _pick(channel, asker, target, people):
     for m in people:
         if t == m or bare == m or t == identity.mention(m, channel):
             return (m, None)
+    # By the name the conversation shows them under, with or without its @, in
+    # any case (#789): the model writes `julien` where the mention is `@julien`.
+    # Those names are the operator's or a Matrix id, never a profile name, and a
+    # name that two members share names neither.
+    key = t.lstrip("@").casefold()
+    found = [m for m in people if key and identity.mention(m, channel).lstrip("@").casefold() == key]
+    if len(found) == 1:
+        return (found[0], None)
     return (None, "that person is not a member of this conversation (agents never are)")
 
 

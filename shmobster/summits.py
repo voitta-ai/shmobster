@@ -56,6 +56,12 @@ _READERS = {}             # medium -> fn(channel, asker), set by that transport
 _CHECKERS = {}            # medium -> fn(channel): None when closed, else the reasons
 _POSTERS = {}             # medium -> fn(channel, text, place, people, files): the ids posted
 _PEOPLE = []              # [fn(channels) -> {person id: {medium: [addresses]}}], set by the gateway
+_EDITORS = {}             # medium -> fn(channel, id, text, people): True when that copy now reads `text`
+_DELETERS = {}            # medium -> fn(channel, id): deletes this agent's own message there
+_GONE = {}                # (channel, message) -> True: a question deleted before its copy went (#781 c)
+_GONE_MAX = 500
+_UNDELETED = "summit_undeleted"   # [[member, id]]: copies whose deletion failed, tried again (#808 review)
+_UNDELETED_MAX = 200
 _PREPARERS = {}           # medium -> fn(files): makes the files ready to post, before the check that lets them go
 # Where a copy's text had a real mention of a person (#781 b2): the poster puts a
 # mention there, or the person's name. Each comes with its person id, in order.
@@ -97,6 +103,18 @@ def set_preparer(medium, fn):
     and stores what it must. It runs before the summit is checked again, so the
     check that lets a file go is the one right before its post."""
     _PREPARERS[medium] = fn
+
+
+def set_editor(medium, fn):
+    """How a transport rewrites one of its copies (#781 c): `fn(channel, id,
+    text, people)` True when the copy now reads `text`, False when it cannot
+    (too long for one message, a platform that cannot edit)."""
+    _EDITORS[medium] = fn
+
+
+def set_deleter(medium, fn):
+    """How a transport deletes one of its copies (#781 c): `fn(channel, id)`."""
+    _DELETERS[medium] = fn
 
 
 def set_people(fn):
@@ -311,20 +329,149 @@ def _note(record_id, channel, thread, ids, theirs=()):
     state.update(_RECORD, fn, [])
 
 
+def _asked(where, who, question, edited=False):
+    """A question's copy, as every member gets it."""
+    retval = (f"{identity.MIRRORED} from {where}: _{who} asked" + (" (edited)" if edited else "")
+              + f":_ {redact.scrub(question)}")
+    return retval
+
+
+def _note_copy(record_id, channel, message, member, ids):
+    """Which of `member`'s messages are the copy of question `message` of
+    `channel`, so that its edit or deletion can follow there (#781 c)."""
+    key = f"{channel} {message}"
+
+    def fn(entries):
+        for e in entries or []:
+            if isinstance(e, dict) and e.get("id") == record_id:
+                copies = e.setdefault("copies", {})
+                copies.setdefault(key, {})[member] = [i for i in ids if i][:_IDS_MAX]
+                # The oldest questions of a long exchange stop following first.
+                while len(copies) > _IDS_MAX:
+                    del copies[next(iter(copies))]
+        return entries
+
+    state.update(_RECORD, fn, [])
+
+
+def _copies_of(channel, message):
+    """(record entry, {member: [ids]}) of question `message` of `channel`, or (None, {})."""
+    key = f"{channel} {message}"
+    for e in reversed(state.get(_RECORD) or []):
+        if isinstance(e, dict) and key in (e.get("copies") or {}):
+            return e, dict(e["copies"][key])
+    return None, {}
+
+
+def gone(channel, message):
+    """Note that question `message` of `channel` was deleted: a copy not posted yet is not posted."""
+    _GONE[(channel, message)] = True
+    while len(_GONE) > _GONE_MAX:
+        del _GONE[next(iter(_GONE))]
+
+
+def edit(channel, message, who, question, mentioned=()):
+    """Question `message` of `channel` was edited to read `question`: every
+    member's copy of it says so (#781 c). Edited in place where the transport
+    can; otherwise that copy is deleted and posted again. Nothing while the
+    summit is stopped: an edit is a post."""
+    name, others = _members(channel)
+    _retry_deletes()
+    e, copies = _copies_of(channel, message)
+    if not others or e is None:
+        return
+    why = _stopped([channel] + others)
+    if why:
+        logging.warning("summit %s: not following an edit from %s: %s", name, channel, why)
+        return
+    text = _asked(_label(channel), who, question, edited=True)
+    people = list(mentioned) if text.count(MENTION) == len(mentioned) else []
+    if not people:
+        text = text.replace(MENTION, "@someone")
+    def still(c):
+        """Checked right before each post: a member may have opened or left
+        while the one before was slow (#808 review), and the question may be gone."""
+        now, members = _members(channel)
+        retval = (now == name and c in members and not _stopped([channel] + members)
+                  and (channel, message) not in _GONE)
+        if not retval:
+            logging.warning("summit %s: stopped following an edit from %s", name, channel)
+        return retval
+
+    for c in others:
+        ids = copies.get(c) or []
+        if not ids:
+            continue
+        try:
+            medium = _medium(c)
+            if not still(c):
+                return
+            if len(ids) == 1 and medium in _EDITORS and _EDITORS[medium](c, ids[0], text, people):
+                continue
+            place = (e.get("places") or {}).get(c)
+            new = _POSTERS[medium](c, text, place, people, []) or []
+            if not new:       # posted nothing: the old copy stays, and the next edit tries again (#808 review)
+                continue
+            for i in ids:
+                _delete_copy(c, i)
+            _note(e["id"], c, None, new)
+            _note_copy(e["id"], channel, message, c, new)
+            if (channel, message) in _GONE:   # deleted while the new copy was going out
+                for i in new:
+                    _delete_copy(c, i)
+                return
+        except Exception:  # noqa: BLE001 -- one member's failure must not cost the others
+            logging.exception("summit %s: could not follow an edit into %s", name, c)
+
+
+def _delete_copy(c, i):
+    """Delete copy `i` in `c`; one that fails is kept, and tried again at the next summit event."""
+    if _medium(c) not in _DELETERS:
+        return
+    try:
+        _DELETERS[_medium(c)](c, i)
+        state.update(_UNDELETED, lambda rows: [r for r in (rows or []) if r != [c, i]], [])
+    except Exception:  # noqa: BLE001 -- kept for the next try
+        logging.warning("summit: could not delete a copy in %s; will try again", c, exc_info=True)
+        state.update(_UNDELETED, lambda rows: ([r for r in (rows or []) if r != [c, i]] + [[c, i]])[-_UNDELETED_MAX:], [])
+
+
+def _retry_deletes():
+    """The copies whose deletion failed before, tried once more each."""
+    # Each stays recorded until its deletion goes through (#808 review).
+    for c, i in list(state.get(_UNDELETED) or []):
+        if _medium(c) in _DELETERS:
+            _delete_copy(c, i)
+
+
+def delete(channel, message):
+    """Question `message` of `channel` was deleted: so is every member's copy
+    of it (#781 c). Done while the summit is stopped too: a deletion shows
+    nobody anything, and a copy left behind is the question kept."""
+    gone(channel, message)
+    name, _ = _members(channel)
+    _retry_deletes()
+    e, copies = _copies_of(channel, message)
+    for c, ids in copies.items():
+        for i in ids:
+            _delete_copy(c, i)
+
+
 def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=(), mentioned=(),
-         files=(), answer_files=()):
+         files=(), answer_files=(), after="an approval"):
     """The question put to the agent in `channel` and its answer, posted into
     every other member of its summit (#781), each marked as a copy so that no
     history reads it as said there. Nothing while the summit is stopped.
     `thread` is the thread the turn ran in, `message` the question's own id,
     `quoted` the message it quotes, and `answer_ids` the ids of the answer as
     posted: they place a follow-up in the same exchange. `who` None is an answer
-    after an approval, which has no question of its own. Each MENTION in the
+    after `after` (an approval, an edit), which has no question of its own. Each MENTION in the
     question, then in the answer, is a real mention of the person id at that
     place in `mentioned`; each poster makes it one where it may (#781 b2).
     `files` came with the question and `answer_files` are the ones the answer
     sent, such as an image (#781 b3): each goes with its own copy."""
     name, others = _members(channel)
+    _retry_deletes()
     if not others or not (answer or answer_files):
         return
     why = _stopped([channel] + others)
@@ -336,8 +483,8 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     # The question is someone else's message: found by, never quoted (#796 review).
     _note(record_id, channel, thread, list(answer_ids), theirs=[message] if message else [])
     # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
-    texts = ([f"{identity.MIRRORED} from {where}: _{who} asked:_ {redact.scrub(question)}"] if who is not None else []) \
-        + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")
+    texts = ([_asked(where, who, question)] if who is not None else []) \
+        + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else f", after {after}: ")
            + redact.scrub(answer)]
     # Each text with the person ids of its own mentions; a count that does not match
     # (a scrub that took one) gives names only, never a mention of the wrong person.
@@ -355,7 +502,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     for c in others:
         place = places.get(c)
         try:
-            for text, who_ids, its_files in zip(texts, split, files_of):
+            for n, (text, who_ids, its_files) in enumerate(zip(texts, split, files_of)):
                 # Checked again before each post after the first, membership too: a
                 # member may have opened, or left, while the ones before were posted (#796 review).
                 if its_files and _medium(c) in _PREPARERS:
@@ -363,6 +510,10 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                         _PREPARERS[_medium(c)](its_files)
                     except Exception:  # noqa: BLE001 -- the poster names what is not ready
                         logging.exception("summit %s: could not ready the files for %s", name, c)
+                asking = who is not None and n == 0
+                if asking and message and (channel, message) in _GONE:
+                    logging.info("summit %s: not copying a question deleted in %s", name, channel)
+                    return
                 if not first or its_files:
                     now, members = _members(channel)
                     why = (f"the summit changed: {c} is no longer in it" if now != name or c not in members
@@ -373,6 +524,12 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                 first = False
                 ids = _POSTERS[_medium(c)](c, text, place, who_ids, its_files) or []
                 _note(record_id, c, None, ids)
+                if asking and message:
+                    _note_copy(record_id, channel, message, c, ids)
+                    if (channel, message) in _GONE:   # deleted while this copy was going out
+                        for i in ids:
+                            _delete_copy(c, i)
+                        return
                 # On Slack, the first copy into a channel starts the exchange's thread
                 # there. Elsewhere the answer's copy does not quote the question's: it may
                 # not have reached the platform yet, and a quote needs its platform id.

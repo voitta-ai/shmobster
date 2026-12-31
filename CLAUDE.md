@@ -131,7 +131,10 @@ does:
   who is in its conversation. Pass the question's files as `files=` and what the
   answer sent as `answer_files=` (`{"name", "mime", "part", "fetch"}`); a poster
   that cannot post a file names it. The poster returns every id it posted and quotes
-  only this agent's own messages. Skipping it does not look broken: the mode's
+  only this agent's own messages. Register `summits.set_editor` and
+  `set_deleter` for its own messages, and when a question of the mode is edited
+  or deleted, call `summits.edit(channel, message, who, text)` or
+  `summits.delete(channel, message)`. Skipping it does not look broken: the mode's
   conversations simply never join a summit, or a follow-up lands outside its
   exchange. `summits` owns the closed check and the record; do not repeat either.
 - **Identity** -- resolve the agent label and self id before serving, so history

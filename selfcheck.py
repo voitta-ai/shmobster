@@ -7240,6 +7240,58 @@ _sm.copy("CS1", "Al", "see", "ok", thread="T84", message="T84", files=[{"name": 
 assert _order806 == ["check", "check", "ready", "check", "check", "post", "check", "check", "post"], _order806
 _sm._PREPARERS.pop("slack", None)
 _sm.set_checker("slack", lambda c: None)
+# 781 c) an edit of a question follows to its copy: in place, else deleted and posted again
+_log781d, _n781d = [], iter(range(100))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)), [f"p{next(_n781d)}"])[1])
+_sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
+_sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
+_sm.copy("CS1", "Al", "first words", "ok", thread="T85", message="M85")
+_q781d = _log781d[0]
+_log781d.clear()
+_sm.edit("CS1", "M85", "Al", "second words")
+assert _log781d == [("edit", "CS2", "p0", _q781d[2].replace("Al asked:", "Al asked (edited):").replace("first", "second"))], _log781d
+_log781d.clear()
+_sm.set_editor("slack", lambda c, i, t, people: False)
+_sm.edit("CS1", "M85", "Al", "third words")
+assert [x[0] for x in _log781d] == ["post", "delete"] and _log781d[1][2] == "p0" and "third words" in _log781d[0][2], _log781d
+_log781d.clear()
+_sm.edit("CS1", "M85", "Al", "fourth")
+assert _log781d[1] == ("delete", "CS2", "p2"), "the copy posted again is the one an edit finds next"
+_log781d.clear()
+# nothing follows while the summit is stopped
+_sm.set_checker("slack", lambda c: ["not private"])
+_sm.edit("CS1", "M85", "Al", "fifth")
+assert _log781d == [], _log781d
+_sm.set_checker("slack", lambda c: None)
+# a deletion takes every copy, and a question deleted first is never copied
+_sm.delete("CS1", "M85")
+assert _log781d == [("delete", "CS2", "p3")], _log781d
+_log781d.clear()
+_sm.delete("CS1", "M86")
+_sm.copy("CS1", "Al", "gone", "ok", thread="T86", message="M86")
+assert _log781d == [], "a question deleted before its copy went is not copied"
+_sm.edit("CS1", "M999", "Al", "never copied")
+assert _log781d == [], "an edit of a question with no copy posts nothing"
+# a question deleted while its new copy was going out loses that copy too (#808 review)
+_sm.copy("CS1", "Al", "x", "ok", thread="T87", message="M87")
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_sm.gone("CS1", "M87"), _log781d.append(("post", c, t)), ["p99"])[2])
+_log781d.clear()
+_sm.edit("CS1", "M87", "Al", "y")
+assert [x[0] for x in _log781d] == ["post", "delete", "delete"] and _log781d[-1][2] == "p99", _log781d
+assert "summits.edit(channel" in open("shmobster/gateway_app.py").read().split("asked = (handler.BARE_ADDRESS")[0][-900:], \
+    "an edit follows before the turn, which the spending cap can end"
+# a deletion that fails is tried again at the next summit event (#808 review)
+_sm.set_deleter("slack", lambda c, i: (_ for _ in ()).throw(RuntimeError("503")))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): ["p50"])
+_sm.copy("CS1", "Al", "z", "ok", thread="T88", message="M88")
+_sm.delete("CS1", "M88")
+assert state.get("summit_undeleted") == [["CS2", "p50"]], state.get("summit_undeleted")
+_log781d.clear()
+_sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
+_sm.delete("CS1", "M-none")
+assert _log781d == [("delete", "CS2", "p50")] and state.get("summit_undeleted") == [], _log781d
+_sm._EDITORS.pop("slack", None)
+_sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2
 for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _saved781c[:3]):
     _reg.clear()

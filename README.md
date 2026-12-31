@@ -1494,6 +1494,13 @@ Two things then cross between the members:
   cannot be had is named instead. Slack copies name the files and do not post them:
   this app has no `files:write`, on purpose. A file from Matrix is copied only when
   the gateway downloaded it, which it does up to its own size cap.
+- **An edit or a deletion follows.** When a question asked in Signal or Matrix is
+  edited, every member's copy of it is rewritten, marked `(edited)`, and the answer
+  to the edit is copied too; a copy that cannot be edited is deleted and posted
+  again. When it is deleted, every copy of it is deleted, and one not posted yet is
+  not posted. A deletion follows while the summit is stopped too; an edit does not.
+  Edits and deletions in Slack do not follow yet. Questions copied before v0.133.0
+  have no record of their copies, so theirs do not follow either.
 - **A conversation goes on in the same place in every member.** A follow-up in the
   thread of a question, or in the thread of a copy, or on Signal and Matrix a reply that
   quotes a copy or the agent's answer, is copied where that exchange is in each member:

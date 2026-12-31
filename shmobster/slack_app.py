@@ -13,7 +13,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, questions, redact, reissue, releases, roast, rooms, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_questions, slack_tools, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, questions, redact, reissue, releases, roast, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_questions, slack_tools, summits, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -1137,6 +1137,10 @@ def _serve(event, say, client, logger, late):
     # mirror this channel (#336). Off unless configured.
     if reply:
         gateway_app.mirror_in(channel, event.get("text", ""), reply)
+    # And into the other members of its summit (#781), as plain words.
+    if reply and not failed:
+        who = identity.handle(f"slack:{asker}") if asker else "an app"
+        summits.copy(channel, who, slack_tools.plain(event.get("text", "")), slack_tools.plain(reply))
 
 
 def _ask_again(event, client, age):
@@ -1512,8 +1516,12 @@ def main():
     reissue.take_over()
     # Before anything can run a turn or watch for a wedge (#676).
     network.use(app.client)
-    rooms.set_reader("slack", lambda channel, asker: slack_tools.room_rows(app.client, channel, asker))
-    rooms.report()
+    summits.set_reader("slack", lambda channel, asker: slack_tools.room_rows(app.client, channel, asker))
+    summits.set_checker("slack", lambda channel: slack_privacy.closed(app.client, channel))
+    # Escaped: a copy's words are not this agent's, so they may not @channel or disguise a link.
+    summits.set_poster("slack", lambda channel, text: app.client.chat_postMessage(
+        channel=channel, **_reply_payload(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))))
+    summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:
         logging.info("owner: set; only the owner may grant a Claude session or approve an MCP card")

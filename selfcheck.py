@@ -6927,4 +6927,60 @@ config.CHANNEL_POLICIES = _savedpolq
 assert "slack_questions.start(app.client)" in _srcq
 state._PATH, config.TRUSTED_USERS = _saved_q
 
+# 781) Summits: a question put to the agent in one member, and its answer, are copied
+# into the others, marked; while any member is open, or cannot be checked, nothing
+# crosses either way and the turn is told why. `room` is retired.
+from shmobster import summits as _sm  # noqa: E402
+_savedsm = (config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS, dict(_sm._READERS), dict(_sm._CHECKERS),
+            dict(_sm._POSTERS))
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": " acme "},
+                           "matrix:acme": {"summit": "acme"}, "CS9": {"room": "acme"}}
+config.ALLOW_OPEN_CHANNELS = []
+_postsm, _readsm, _opensm = [], [], {}
+for _med in ("slack", "signal", "matrix"):
+    _sm.set_reader(_med, lambda c, asker: (_readsm.append(c), ([(1.0, "Bob", "said in " + c, [])], None))[1])
+    _sm.set_checker(_med, lambda c: _opensm.get(c))
+    _sm.set_poster(_med, lambda c, t: _postsm.append((c, t)))
+assert policy.summit("signal:acme") == "acme" and policy.summit("CS9") is None, "room is read by nothing"
+_sm.copy("CS1", "Alice", "what broke?", "the build")
+assert sorted({c for c, _ in _postsm}) == ["matrix:acme", "signal:acme"] and len(_postsm) == 4, _postsm
+assert all(t.startswith(identity.MIRRORED + " from Slack") for _, t in _postsm), _postsm
+assert "_Alice asked:_ what broke?" in _postsm[0][1] and _postsm[1][1].endswith("the build")
+_blocksm = _sm.prompt_block("signal:acme")
+assert "said in CS1" in _blocksm and "said in matrix:acme" in _blocksm and "copied into the others" in _blocksm
+assert not _sm.may_mirror("signal:acme", "CS9") and _sm.may_mirror("CS9", "signal:acme")
+_postsm.clear()
+_sm.copy("CS1", "Alice", "q", "")
+assert not _postsm, "an empty answer copies nothing"
+# one member open: the whole summit stops, both ways, and says why
+_opensm["matrix:acme"] = ["a group link is on"]
+_readsm.clear()
+_sm.copy("CS1", "Alice", "q", "a")
+_blocksm = _sm.prompt_block("CS1")
+assert not _postsm and not _readsm, (_postsm, _readsm)
+assert "is stopped" in _blocksm and "a group link is on" in _blocksm and "said in" not in _blocksm, _blocksm
+# a check that fails, or a member listed as open, stops it as well
+_opensm.clear()
+_sm.set_checker("matrix", lambda c: 1 / 0)
+assert "could not be checked" in _sm.prompt_block("CS1")
+_sm.set_checker("matrix", lambda c: None)
+config.ALLOW_OPEN_CHANNELS = ["signal:acme"]
+_sm.copy("matrix:acme", "Alice", "q", "a")
+assert not _postsm and "allow_open_channels" in _sm.prompt_block("matrix:acme")
+config.ALLOW_OPEN_CHANNELS = []
+_logsm = io.StringIO()
+_hsm = logging.StreamHandler(_logsm)
+logging.getLogger().addHandler(_hsm)
+_sm.report()
+logging.getLogger().removeHandler(_hsm)
+assert "`room` is retired in CS9" in _logsm.getvalue() and "are one" in _logsm.getvalue(), _logsm.getvalue()
+assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <https://y.test>") == \
+    "see the doc (https://x.test/a) in #ops & https://y.test"
+assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
+assert "summits.copy(channel, identity.handle(user)" in open("shmobster/gateway_app.py").read()
+config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
+    _reg.clear()
+    _reg.update(_was)
+
 print(f"selfcheck OK -- shmobster {_b}")

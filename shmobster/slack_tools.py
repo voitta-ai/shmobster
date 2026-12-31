@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity, redact, rooms, slack_privacy
+from . import config, identity, redact, slack_privacy, summits
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -157,7 +157,7 @@ def _name_elsewhere(uid):
 
 def room_rows(client, channel, asker):
     """A Slack channel as another conversation's turn sees it (#636): rows for
-    rooms.set_reader. The newest messages, replies in threads included: this
+    summits.set_reader. The newest messages, replies in threads included: this
     agent answers in threads, and conversations.history leaves replies out.
 
     shortcut: misses a thread whose first message is not among the channel's
@@ -172,7 +172,7 @@ def room_rows(client, channel, asker):
     latest = {m["ts"]: m["latest_reply"] for m in top if m.get("latest_reply")}
     # As many messages as are shown are known to be this new, so no older one can be.
     times = sorted({m["ts"] for m in top if not _mirrored(m)} | set(latest.values()), reverse=True)
-    oldest = times[rooms.MESSAGES - 1] if len(times) >= rooms.MESSAGES else "0"
+    oldest = times[summits.MESSAGES - 1] if len(times) >= summits.MESSAGES else "0"
     active = sorted((t for t in latest if latest[t] >= oldest), key=latest.get, reverse=True)
     for parent in active[:_ROOM_THREADS]:
         pages = client.conversations_replies(channel=channel, ts=parent, oldest=oldest, inclusive=True, limit=_PAGE)
@@ -188,9 +188,23 @@ def room_rows(client, channel, asker):
             who = who.replace(f"user {uid}", uid).replace(uid, _name_elsewhere(uid))
             text = _USER.sub(lambda u: "@" + _name_elsewhere(u.group(1)), text)
         if m.get("thread_ts", ts) != ts:
-            who += f", in the thread started {rooms.stamp(float(m['thread_ts']))}"
+            who += f", in the thread started {summits.stamp(float(m['thread_ts']))}"
         rows.append((float(ts), who, text, [f.get("name") or "a file" for f in m.get("files") or []]))
     retval = (rows, None)
+    return retval
+
+
+_LINK = re.compile(r"<([^@#!|>][^|>]*)(?:\|([^>]*))?>")
+_CHANNEL = re.compile(r"<#\w+(?:\|([^>]*))?>")
+
+
+def plain(text):
+    """Slack's markup as plain words, for a copy into another conversation
+    (#781): people by name, links as their text and address, entities undone."""
+    retval = _USER.sub(lambda u: "@" + _name_elsewhere(u.group(1)), text or "")
+    retval = _CHANNEL.sub(lambda c: "#" + (c.group(1) or "a channel"), retval)
+    retval = _LINK.sub(lambda l: f"{l.group(2)} ({l.group(1)})" if l.group(2) else l.group(1), retval)
+    retval = retval.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     return retval
 
 

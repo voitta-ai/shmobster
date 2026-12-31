@@ -105,7 +105,7 @@ def for_user(policy, user_id):
     return retval
 
 
-ROUTING_KEYS = ("link", "mirror", "room", "question_queue", "question_requests_from")
+ROUTING_KEYS = ("link", "mirror", "room", "summit", "question_queue", "question_requests_from")
 
 
 def question_queue(channel):
@@ -140,12 +140,13 @@ def linked(channel):
     return retval
 
 
-def room(channel):
-    """The name of the room this conversation is a member of (#636), or None.
+def summit(channel):
+    """The name of the summit this conversation is a member of (#781), or None.
 
     From its own entry only: through a `link`, or from default_policy, a
-    conversation would show its messages elsewhere without being named for it."""
-    name = (config.CHANNEL_POLICIES.get(channel) or {}).get("room")
+    conversation would show its messages elsewhere without being named for it.
+    `room`, its name before, is retired and read by nothing."""
+    name = (config.CHANNEL_POLICIES.get(channel) or {}).get("summit")
     retval = (name.strip() or None) if isinstance(name, str) else None
     return retval
 

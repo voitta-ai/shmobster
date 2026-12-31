@@ -96,7 +96,7 @@ files:
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
   state:        shmobster-state.json        # $SHMOBSTER_STATE        gitignored, chmod 600
   trajectories: trajectories/<channel>/<date>.jsonl   # $SHMOBSTER_TRAJECTORIES
-  logs:         logs/shmobster.{out,err}.log
+  logs:         logging.path (the example sets logs/shmobster.log); logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
   - voitta-ai/voitta-yolt, at the tag YOLT_PIN names in shmobster/yolt_gate.py   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
@@ -262,7 +262,7 @@ someone who has done it before.
     cp examples/shmobster-policies-example.json shmobster-policies.json
     chmod 600 shmobster-config.json shmobster-policies.json
     # create the Slack app from deploy/slack-app-manifest.yaml, then fill both files
-    .venv/bin/python selfcheck.py                  # offline sanity
+    .venv/bin/python selfcheck.py                  # offline; ends with "selfcheck OK", exit 0
     .venv/bin/python -m shmobster.slack_app        # foreground; launchd for real use
 
 ### Talking to it
@@ -339,7 +339,10 @@ One instance per machine (each its own Slack app + config):
    `exec.yolt_classifier` (path to voitta-yolt's `hooks/grammar_classifier.py`).
    Then `chmod 600 shmobster-config.json`. For per-channel policy,
    `cp examples/shmobster-policies-example.json shmobster-policies.json` and fill.
-5. `.venv/bin/python selfcheck.py` (offline sanity).
+5. `.venv/bin/python selfcheck.py` (offline sanity). A pass prints
+   `selfcheck OK -- shmobster`, with the version and commit, as the last line on stdout,
+   and exits 0. Warning lines on stderr are expected. A traceback or a non-zero exit is a
+   failure, whatever else it printed.
 6. Run under launchd (see below), after `deploy/service.sh secrets` has given
    launchd every `${VAR}` the two config files reference.
 
@@ -1274,8 +1277,13 @@ Then:
     deploy/service.sh restart       # after `git pull`, to load new code (kickstart)
     deploy/service.sh update        # after editing the plist, re-copy + full reload
     deploy/service.sh status        # pid / state
-    deploy/service.sh logs          # tail logs/shmobster.err.log
+    deploy/service.sh logs          # tail logs/shmobster.err.log (launchd's stderr)
     deploy/service.sh uninstall     # stop + remove
+
+`logs` shows launchd's stderr. When `logging.path` is set, as the example config sets it
+(`logs/shmobster.log`), the agent writes its own log to that file, and the boot banner is
+there rather than in `logs/shmobster.err.log`. An error that stops startup before logging
+is set up goes to stderr, so to see whether the agent started, read both files.
 
 #### An always-on machine, or a laptop (#676)
 
@@ -1878,7 +1886,8 @@ consumed the request. Unlike the
 own, because a button press can only have come from a human. Note that a click
 bypasses the model entirely: the command output is posted raw, not summarized.
 
-Every command's disposition is logged to `logs/shmobster.err.log` (#97), so a
+Every command's disposition is logged (#97), to the agent's own log when `logging.path`
+is set and to `logs/shmobster.err.log` otherwise, so a
 parked command survives the loss of its card and "did it try that and get
 blocked, or never try?" has an answer:
 

@@ -24,13 +24,17 @@ Follow **New instance setup** in the README. The parts worth knowing before you
 get there:
 
 - `gh` must be logged in **with a working keychain**, not a token in
-  `~/.config/gh/hosts.yml`. Every channel's git runs over https using `gh auth
-  git-credential`; a file-backed token is denied to every channel on purpose
-  (the sandbox would otherwise let a read-only `cat` post it into Slack), and
-  startup warns when it finds one.
-- `gh auth status` reports a broken token when run **inside** a channel's
-  sandbox on some hosts. Ignore it: test `git ls-remote` instead, which is the
-  path that actually matters.
+  `~/.config/gh/hosts.yml`. The agent's own `gh` calls use that login (the pull
+  request for a learned skill, #129). A file-backed token is denied to every
+  channel on purpose (the sandbox would otherwise let a read-only `cat` post it
+  into Slack), and startup warns when it finds one.
+- That login does not reach a channel's commands on macOS 27 (#799). The sandbox
+  denies reads under the home directory, and that hides the keychain from `gh`.
+  A channel that needs GitHub gets `GH_TOKEN` in its policy `env`. Without it
+  `gh` runs anonymous there: a public repository reads, every other call
+  answers 401, and `gh auth status` says "The token in default is invalid".
+  That message means the missing `GH_TOKEN`, not a broken token. `git ls-remote`
+  on a public repository passes without a login, so it is no test.
 - Secrets in both config files are `${VAR}` references, never literals, and an
   unset one fails startup loudly. Under launchd that means `launchctl setenv`
   (or the plist's `EnvironmentVariables`) -- launchd does not read
@@ -71,13 +75,12 @@ Recorded from the first install on a machine that was not the maintainer's
   agent, never at the operator's own working checkout (#540). The agent
   commits, switches branches and leaves files in its tree, and a checkout
   someone is working in gets those changes underneath them.
-- **GitHub access for a channel.** Either `gh auth login` on the host, kept
-  in the keychain (see Install above), or a token for the channel: the
-  policy's `env` passing `GH_TOKEN` as a `${VAR}` reference. Use the token
-  when the channel must not act as the host's login, or when the host has
-  none. Add the reference only with the token at hand, and run
-  `deploy/service.sh secrets` after: an unset reference stops startup. Either
-  way the repo must also be in the channel's `github_repos`.
+- **GitHub access for a channel.** A token for the channel: the policy's `env`
+  passing `GH_TOKEN` as a `${VAR}` reference. Do not count on `gh auth login`
+  on the host for this, because on macOS 27 it does not reach a channel's
+  commands (see Install above). Add the reference only with the token at hand,
+  and run `deploy/service.sh secrets` after: an unset reference stops startup.
+  The repo must also be in the channel's `github_repos`.
 - **The install itself.** `pip install --require-hashes -r requirements.txt`
   into `.venv`, and voitta-yolt checked out detached at the tag that `YOLT_PIN`
   names in `shmobster/yolt_gate.py`.
@@ -137,7 +140,7 @@ If instead you see any of these, stop and fix before using it:
 | `yolt called 'rm -rf ...' ... rather than unsafe` | yolt predates `--cwd` (2.0.1). It classified the flag, not the command; every command will park |
 | `yolt exited <n>: <message>` | the classifier refused its arguments. The message is its own, from stderr |
 | `yolt does not report allow_patterns` | yolt predates 1.2.0; the opt-out cannot be confirmed |
-| `git preflight: gh is not logged in` | every channel's `git push` will fail |
+| `git preflight: gh is not logged in` | the host has no `gh` login, so the agent's own `gh` calls fail; a channel's commands need `GH_TOKEN` in its `env` in any case on macOS 27 |
 | `gh keeps its token in ~/.config/gh/hosts.yml` | re-run `gh auth login` on a host with a working keychain |
 | `skills: <channel> ignores its skills entry` | that path resolves under a writable root; point it at the catalog clone |
 | `yolt: the classifier clone is at ..., but this release is tested against ...` | a warning, so startup goes on; check out the tag `YOLT_PIN` names, as the line says |

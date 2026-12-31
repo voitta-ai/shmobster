@@ -1606,7 +1606,8 @@ def _mentioned(text, mentions, channel=None, people=None):
     With `people`, a list, a mention of one of the operator's people (a member
     with a `persons` id who is not an agent) is summits.MENTION instead, and
     their id is put in `people`, in order (#781 b2)."""
-    units = text.replace(summits.MENTION, "").encode("utf-16-le")
+    # A typed MENTION is replaced one unit for one, so every offset still holds (#804 review).
+    units = text.replace(summits.MENTION, "\ufffd").encode("utf-16-le")
     found = []
     valid = [m for m in mentions if isinstance(m, dict) and type(m.get("start")) is int and m["start"] >= 0]
     for m in sorted(valid, key=lambda m: m["start"], reverse=True):

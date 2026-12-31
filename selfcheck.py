@@ -7134,7 +7134,11 @@ _got = []
 _said781b = _gw566._mentioned("hi \ufffc and \ufffc and \ue781", [{"start": 3, "id": "@ann:x.test"},
                                                                      {"start": 9, "id": "@bot:x.test"}],
                                 "matrix:acme", _got)
-assert _said781b == "hi \ue781 and @botty and " and _got == ["ann"], (_said781b, _got)
+assert _said781b == "hi \ue781 and @botty and \ufffd" and _got == ["ann"], (_said781b, _got)
+_got = []
+_said781b = _gw566._mentioned("\ue781\ufffc\ufffc", [{"start": 1, "id": "@bot:x.test"}, {"start": 2, "id": "@ann:x.test"}],
+                                "matrix:acme", _got)
+assert _said781b == "\ufffd@botty\ue781" and _got == ["ann"], "a typed mark moves no mention"
 _txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "ask \ue781 and \ue781, @ann typed", ["ann", "zed"])
 assert _txt781b == "ask \ufffc and @\u2060zed, @\u2060ann typed" and _ids781b == ["@ann:x.test"], (_txt781b, _ids781b)
 _txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "for \ue781", ["botty"])

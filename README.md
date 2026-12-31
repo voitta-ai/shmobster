@@ -340,10 +340,10 @@ One instance per machine (each its own Slack app + config):
    `exec.yolt_classifier` (path to voitta-yolt's `hooks/grammar_classifier.py`).
    Then `chmod 600 shmobster-config.json`. For per-channel policy,
    `cp examples/shmobster-policies-example.json shmobster-policies.json` and fill.
-5. `.venv/bin/python selfcheck.py` (offline sanity). A pass prints
-   `selfcheck OK -- shmobster`, with the version and commit, as the last line on stdout,
-   and exits 0. Warning lines on stderr are expected. A traceback or a non-zero exit is a
-   failure, whatever else it printed.
+5. `.venv/bin/python selfcheck.py` (offline sanity). A pass prints one stdout line,
+   `selfcheck OK -- shmobster <version>+<commit>`, and exits 0. Stderr also carries
+   warnings and logged errors, some with tracebacks; a pass still shows them. A run with
+   no such stdout line, or with a non-zero exit, failed.
 6. Run under launchd (see below), after `deploy/service.sh secrets` has given
    launchd every `${VAR}` the two config files reference.
 
@@ -476,9 +476,9 @@ is not set (the example policy names `VERCEL_TOKEN` and `HEROKU_API_KEY`).
   landed. CI runs `pip-audit` on every PR and once a day, which is what would
   notice the next one ([Dependency audit](#dependency-audit-586)).
 
-  **Supported range: >= 2.0.1.**
+  **Supported: only the tag `YOLT_PIN` names in `shmobster/yolt_gate.py`.**
 
-  The floor is 2.0.1 for two reasons, one inherited and one new.
+  The version floor first moved to 2.0.1 for two reasons, one inherited and one new.
 
   The inherited one is write targets. Four holes closed between 1.2.0 -- where
   `--no-user-allow` landed -- and 1.6.0, and one of them mattered here:
@@ -1275,7 +1275,8 @@ your own (gitignored) plist from the sample and set the paths:
 
 Then:
 
-    deploy/service.sh restart       # after `git pull`, to load new code (kickstart)
+    deploy/service.sh upgrade       # take this checkout to the latest release, then restart
+    deploy/service.sh restart       # load the code already in this checkout (kickstart)
     deploy/service.sh update        # after editing the plist, re-copy + full reload
     deploy/service.sh status        # pid / state
     deploy/service.sh logs          # tail logs/shmobster.err.log (launchd's stderr)

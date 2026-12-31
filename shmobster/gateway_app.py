@@ -1962,10 +1962,10 @@ for _m in _CHECKED_MEDIA:
     summits.set_checker(_m, lambda channel: _closed(channel, fresh=True))
     # No mention, and no @name in plain text either: another gateway's Matrix
     # adapter addresses its agent by `@localpart` typed as text (#791 review), so
-    # a word joiner after every @ that no word precedes keeps it readable and
-    # addressed to nobody, whatever Markdown follows it (`@**ada**`).
+    # a word joiner after every @ keeps it readable and addressed to nobody,
+    # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
     summits.set_poster(_m, lambda channel, text: send(
-        channel, re.sub(r"(?<!\w)@", "@\u2060", text), mentions=False))
+        channel, text.replace("@", "@\u2060"), mentions=False))
 
 
 def _people(channel):

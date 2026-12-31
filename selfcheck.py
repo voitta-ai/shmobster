@@ -7022,6 +7022,6 @@ _gw566.send = lambda channel, text, **kw: _gwsent791.append((text, kw))
 _sm791 = __import__("shmobster.summits", fromlist=["_POSTERS"])
 _sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test")
 _gw566.send = _gwsend791
-assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@b.test", {"mentions": False})], _gwsent791
+assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": False})], _gwsent791
 
 print(f"selfcheck OK -- shmobster {_b}")

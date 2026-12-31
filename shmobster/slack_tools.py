@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity, redact, slack_privacy, summits
+from . import config, identity, policy, redact, slack_privacy, summits
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -198,13 +198,66 @@ _LINK = re.compile(r"<([^@#!|>][^|>]*)(?:\|([^>]*))?>")
 _CHANNEL = re.compile(r"<#\w+(?:\|([^>]*))?>")
 
 
-def plain(text):
+def plain(text, people=None, mentioned=None):
     """Slack's markup as plain words, for a copy into another conversation
-    (#781): people by name, links as their text and address, entities undone."""
-    retval = _USER.sub(lambda u: "@" + _name_elsewhere(u.group(1)), text or "")
+    (#781): people by name, links as their text and address, entities undone.
+    With `people` ({Slack id: persons id}) and `mentioned`, a list, a mention of
+    one of them is summits.MENTION and their persons id goes in `mentioned`, in
+    order (#781 b2)."""
+    def one(u):
+        pid = (people or {}).get(u.group(1))
+        if pid and mentioned is not None:
+            mentioned.append(pid)
+            return summits.MENTION
+        return "@" + _name_elsewhere(u.group(1))
+    # A typed MENTION becomes a character no Slack id holds, not nothing, so it
+    # cannot join two halves of one (#804 review).
+    retval = _USER.sub(one, (text or "").replace(summits.MENTION, "\ufffd"))
     retval = _CHANNEL.sub(lambda c: "#" + (c.group(1) or "a channel"), retval)
     retval = _LINK.sub(lambda l: f"{l.group(2)} ({l.group(1)})" if l.group(2) else l.group(1), retval)
     retval = retval.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    return retval
+
+
+def summit_slack_people(channel):
+    """{Slack id: persons id} for the operator's people in this channel's summit
+    who have a Slack address (#781 b2), so a mention of one crosses as theirs."""
+    name = policy.summit(channel)
+    channels = [c for c in config.CHANNEL_POLICIES if name and policy.summit(c) == name]
+    retval = {uid: pid for pid, addrs in summits.people(channels).items() for uid in (addrs.get("slack") or [])}
+    return retval
+
+
+def mention_in_copy(client, channel, text, people):
+    """A summit copy for this Slack channel, escaped, with each summits.MENTION a
+    real mention of its person when they are a person in this channel, else
+    their name (#781 b2). The only live markup is what this puts in."""
+    text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if summits.MENTION not in text:
+        return text
+    addrs = summits.people([c for c in config.CHANNEL_POLICIES
+                            if policy.summit(c) and policy.summit(c) == policy.summit(channel)])
+    try:
+        here = set(people_in(client, channel))
+    except Exception as exc:  # noqa: BLE001 -- names, not mentions, when it cannot tell
+        logging.warning("summit: could not list the people in %s: %s", channel, type(exc).__name__)
+        here = set()
+    out, people = [], list(people)
+    for i, chunk in enumerate(text.split(summits.MENTION)):
+        if i:
+            pid = people.pop(0) if people else None
+            uid = next((u for u in (addrs.get(pid) or {}).get("slack") or [] if u in here), None)
+            out.append(f"<@{uid}>" if uid else "@" + (pid or "someone"))
+        out.append(chunk)
+    retval = "".join(out)
+    return retval
+
+
+def people_in(client, channel):
+    """The people, not bots, in a Slack channel; raises when it cannot tell."""
+    ids = [uid for page in client.conversations_members(channel=channel, limit=_PAGE) for uid in page["members"]]
+    retval = [uid for uid in ids if uid != config.BOT_USER_ID
+              and not (client.users_info(user=uid)["user"].get("is_bot") or uid == "USLACKBOT")]
     return retval
 
 

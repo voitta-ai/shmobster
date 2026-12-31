@@ -1141,9 +1141,11 @@ def _serve(event, say, client, logger, late):
         gateway_app.mirror_in(channel, event.get("text", ""), reply)
     # And into the other members of its summit (#781), as plain words.
     if reply and not failed:
-        who = identity.handle(f"slack:{asker}") if asker else "an app"
-        summits.copy(channel, who, slack_tools.plain(event.get("text", "")), slack_tools.plain(reply),
-                     thread=thread_ts, message=event.get("ts"))
+        found, mentioned = slack_tools.summit_slack_people(channel), []
+        # Who asked by their `persons` name when they have one, as text: never a mention.
+        who = found.get(asker) or identity.handle(f"slack:{asker}") if asker else "an app"
+        summits.copy(channel, who, slack_tools.plain(event.get("text", ""), found, mentioned),
+                     slack_tools.plain(reply), thread=thread_ts, message=event.get("ts"), mentioned=mentioned)
 
 
 def _ask_again(event, client, age):
@@ -1524,8 +1526,8 @@ def main():
     # Escaped and unformatted: a copy's words are not this agent's, so they may not
     # @channel or disguise a link, in Slack's markup or in Markdown (#785 review).
     # In the exchange's thread when it has one there; the ts posted is its id.
-    summits.set_poster("slack", lambda channel, text, place: [app.client.chat_postMessage(
-        channel=channel, text=text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), mrkdwn=False,
+    summits.set_poster("slack", lambda channel, text, place, people: [app.client.chat_postMessage(
+        channel=channel, text=slack_tools.mention_in_copy(app.client, channel, text, people), mrkdwn=False,
         **({"thread_ts": place["thread"]} if (place or {}).get("thread") else {}))["ts"]])
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.

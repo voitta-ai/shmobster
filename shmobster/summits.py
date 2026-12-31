@@ -54,7 +54,12 @@ _STOPPED = (
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="summit-read")
 _READERS = {}             # medium -> fn(channel, asker), set by that transport
 _CHECKERS = {}            # medium -> fn(channel): None when closed, else the reasons
-_POSTERS = {}             # medium -> fn(channel, text, place): the ids posted
+_POSTERS = {}             # medium -> fn(channel, text, place, people): the ids posted
+_PEOPLE = []              # [fn(channels) -> {person id: {medium: [addresses]}}], set by the gateway
+# Where a copy's text had a real mention of a person (#781 b2): the poster puts a
+# mention there, or the person's name. Each comes with its person id, in order.
+# Never typed: any found in a message is dropped before it is read.
+MENTION = "\ue781"
 _RECORD = "summit_exchanges"
 _RECORD_MAX = 300         # exchanges; the oldest is dropped
 _IDS_MAX = 40             # message ids of one exchange in one member
@@ -82,6 +87,25 @@ def set_poster(medium, fn):
     and `last`, this agent's newest message of the exchange there, which is the
     only message a copy may quote."""
     _POSTERS[medium] = fn
+
+
+def set_people(fn):
+    """How the operator's people are found (#781 b2): `fn(channels)` returns
+    {person id: {medium: [addresses]}} for the people, never the agents, who are
+    in any of those conversations, or {} when it cannot tell."""
+    _PEOPLE[:] = [fn]
+
+
+def people(channels):
+    """The operator's people in any of `channels`, as set_people finds them; {}
+    when nothing can tell. A mention that cannot be placed is only a name."""
+    retval = {}
+    if _PEOPLE:
+        try:
+            retval = _PEOPLE[0](list(channels)) or {}
+        except Exception as exc:  # noqa: BLE001 -- a mention is worth less than the copy
+            logging.warning("summit: could not find the people: %s", type(exc).__name__)
+    return retval
 
 
 def _medium(channel):
@@ -277,14 +301,16 @@ def _note(record_id, channel, thread, ids, theirs=()):
     state.update(_RECORD, fn, [])
 
 
-def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=()):
+def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=(), mentioned=()):
     """The question put to the agent in `channel` and its answer, posted into
     every other member of its summit (#781), each marked as a copy so that no
     history reads it as said there. Nothing while the summit is stopped.
     `thread` is the thread the turn ran in, `message` the question's own id,
     `quoted` the message it quotes, and `answer_ids` the ids of the answer as
     posted: they place a follow-up in the same exchange. `who` None is an answer
-    after an approval, which has no question of its own."""
+    after an approval, which has no question of its own. Each MENTION in the
+    question, then in the answer, is a real mention of the person id at that
+    place in `mentioned`; each poster makes it one where it may (#781 b2)."""
     name, others = _members(channel)
     if not others or not answer:
         return
@@ -300,12 +326,22 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     texts = ([f"{identity.MIRRORED} from {where}: _{who} asked:_ {redact.scrub(question)}"] if who is not None else []) \
         + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")
            + redact.scrub(answer)]
+    # Each text with the person ids of its own mentions; a count that does not match
+    # (a scrub that took one) gives names only, never a mention of the wrong person.
+    mentioned, split = list(mentioned), []
+    for text in texts:
+        n = text.count(MENTION)
+        split.append(mentioned[:n])
+        mentioned = mentioned[n:]
+    if mentioned or any(len(ids) != t.count(MENTION) for ids, t in zip(split, texts)):
+        split = [[] for _ in texts]
+        texts = [t.replace(MENTION, "@someone") for t in texts]
     # Only the members of now: an exchange recorded for one that has left goes nowhere.
     first = True
     for c in others:
         place = places.get(c)
         try:
-            for text in texts:
+            for text, who_ids in zip(texts, split):
                 # Checked again before each post after the first, membership too: a
                 # member may have opened, or left, while the ones before were posted (#796 review).
                 if not first:
@@ -316,7 +352,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                         logging.warning("summit %s: stopped copying from %s: %s", name, channel, why)
                         return
                 first = False
-                ids = _POSTERS[_medium(c)](c, text, place) or []
+                ids = _POSTERS[_medium(c)](c, text, place, who_ids) or []
                 _note(record_id, c, None, ids)
                 # On Slack, the first copy into a channel starts the exchange's thread
                 # there. Elsewhere the answer's copy does not quote the question's: it may

@@ -6941,7 +6941,7 @@ _postsm, _readsm, _opensm = [], [], {}
 for _med in ("slack", "signal", "matrix"):
     _sm.set_reader(_med, lambda c, asker: (_readsm.append(c), ([(1.0, "Bob", "said in " + c, [])], None))[1])
     _sm.set_checker(_med, lambda c: _opensm.get(c))
-    _sm.set_poster(_med, lambda c, t, place: (_postsm.append((c, t)), [f"id{len(_postsm)}"])[1])
+    _sm.set_poster(_med, lambda c, t, place, people=(): (_postsm.append((c, t)), [f"id{len(_postsm)}"])[1])
 assert policy.summit("signal:acme") == "acme" and policy.summit("CS9") is None, "room is read by nothing"
 _sm.copy("CS1", "Alice", "what broke?", "the build")
 assert sorted({c for c, _ in _postsm}) == ["matrix:acme", "signal:acme"] and len(_postsm) == 4, _postsm
@@ -6997,8 +6997,8 @@ logging.getLogger().removeHandler(_hsm)
 assert "`room` is retired in CS9" in _logsm.getvalue() and "are one" in _logsm.getvalue(), _logsm.getvalue()
 assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <https://y.test>") == \
     "see the doc (https://x.test/a) in #ops & https://y.test"
-assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
-assert "summits.copy(channel, who, said, reply, thread=" in open("shmobster/gateway_app.py").read()
+assert "summits.copy(channel, who, slack_tools.plain(event" in open("shmobster/slack_app.py").read()
+assert "summits.copy(channel, who, said, reply.replace(summits.MENTION" in open("shmobster/gateway_app.py").read()
 assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
 
 # 781b) Where each exchange went is recorded, ids only, so a follow-up in its thread
@@ -7008,7 +7008,7 @@ _placesm = []
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"},
                            "CS2": {"summit": "acme"}}
 for _med in ("slack", "signal"):
-    _sm.set_poster(_med, lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+    _sm.set_poster(_med, lambda c, t, place, people=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
 _sm.copy("CS1", "Alice", "what broke?", "the build", thread="T1", message="T1")
 assert [(c, p) for c, _, p in _placesm] == [
     ("CS2", None), ("CS2", {"thread": "CS2-1", "ids": ["CS2-1"], "last": "CS2-1"}),
@@ -7071,21 +7071,21 @@ _sm.set_checker("signal", lambda c: ["opened"] if _opened796 else None)
 _sm.set_checker("slack", lambda c: None)
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
 _placesm.clear()
-_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), _opened796.append(1), ["s"])[2])
+_sm.set_poster("slack", lambda c, t, place, people=(): (_placesm.append((c, t, place)), _opened796.append(1), ["s"])[2])
 _sm.copy("CS1", "Alice", "q", "a", thread="T9", message="T9")
 assert [c for c, _, _ in _placesm] == ["CS2"], "not even the answer once a member opened"
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
 _sm.set_checker("signal", lambda c: None)
-_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+_sm.set_poster("slack", lambda c, t, place, people=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
 # a member taken out of the summit while copies are posted gets nothing more
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
 _placesm.clear()
-_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)),
+_sm.set_poster("slack", lambda c, t, place, people=(): (_placesm.append((c, t, place)),
                                              config.CHANNEL_POLICIES.pop("signal:acme", None), ["s"])[2])
 _sm.copy("CS1", "Alice", "q", "a", thread="T10", message="T10")
 assert [c for c, _, _ in _placesm] == ["CS2", "CS2"], _placesm
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
-_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+_sm.set_poster("slack", lambda c, t, place, people=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
 _gw566.send = _gwsend781
 # an answer that never went out leaves the asker's message unquotable
 _placesm.clear()
@@ -7117,8 +7117,73 @@ _gwsent791 = []
 _gwsend791 = _gw566.send
 _gw566.send = lambda channel, text, **kw: _gwsent791.append((text, {"mentions": kw["mentions"]}))
 _sm791 = __import__("shmobster.summits", fromlist=["_POSTERS"])
-_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test", None)
+_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test", None, [])
 _gw566.send = _gwsend791
-assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": False})], _gwsent791
+assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": []})], _gwsent791
+
+# 781 b2) A real mention of one of the operator's people crosses as a mention of
+# them where they are a person in the conversation, and as their name elsewhere.
+# An agent is never mentioned, and a typed @name stays text.
+_members781b = {"members": [{"id": "@ann:x.test", "person_id": "ann", "agent": False, "self": False},
+                            {"id": "@bot:x.test", "person_id": "botty", "agent": True, "self": False},
+                            {"id": "@me:x.test", "person_id": None, "agent": False, "self": True}]}
+_saved781b = (_gw566.members, _gw566._group)
+_gw566.members = lambda channel, fresh=False: _members781b
+_gw566._group = lambda channel: "acme"
+_got = []
+_said781b = _gw566._mentioned("hi \ufffc and \ufffc and \ue781", [{"start": 3, "id": "@ann:x.test"},
+                                                                     {"start": 9, "id": "@bot:x.test"}],
+                                "matrix:acme", _got)
+assert _said781b == "hi \ue781 and @botty and \ufffd" and _got == ["ann"], (_said781b, _got)
+_got = []
+_said781b = _gw566._mentioned("\ue781\ufffc\ufffc", [{"start": 1, "id": "@bot:x.test"}, {"start": 2, "id": "@ann:x.test"}],
+                                "matrix:acme", _got)
+assert _said781b == "\ufffd@botty\ue781" and _got == ["ann"], "a typed mark moves no mention"
+_txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "ask \ue781 and \ue781, @ann typed", ["ann", "zed"])
+assert _txt781b == "ask \ufffc and @\u2060zed, @\u2060ann typed" and _ids781b == ["@ann:x.test"], (_txt781b, _ids781b)
+_txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "for \ue781", ["botty"])
+assert _ids781b == [] and _txt781b == "for @\u2060botty", "an agent is named, never mentioned"
+_savedcall781b = _gw566._call
+_gw566._IDENTITIES["ann"] = (0, {"slack": ["UA1"]})
+_gw566._call = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+assert _gw566._identity("ann") == {} and "ann" not in _gw566._IDENTITIES, "a failed read keeps no stale address"
+_gw566._call = _savedcall781b
+_gw566.members, _gw566._group = _saved781b
+assert _sm.people([]) == {} or isinstance(_sm.people([]), dict)
+# Slack: a mention of a mapped person crosses; anyone else is a name
+_m781b = []
+assert slack_tools.plain("<@UA1> and <@UB2>", {"UA1": "ann"}, _m781b).startswith("\ue781 and @") and _m781b == ["ann"]
+_m781b = []
+assert "\ue781" not in slack_tools.plain("<@U\ue781A1>", {"UA1": "ann"}, _m781b) and _m781b == [], "a typed mark joins no id"
+class _Cl781b:
+    def conversations_members(self, channel, limit):
+        return [{"members": ["UA1", "UBOT1"]}]
+    def users_info(self, user):
+        return {"user": {"is_bot": user == "UBOT1"}}
+_savedpeople781b = _sm.people
+_sm.people = lambda channels: {"ann": {"slack": ["UA1"]}, "bob": {"slack": ["UB2"]}, "botty": {"slack": ["UBOT1"]}}
+assert slack_tools.mention_in_copy(_Cl781b(), "CS1", "ask \ue781, \ue781 <x>", ["ann", "bob"]) == \
+    "ask <@UA1>, @bob &lt;x&gt;", "only a person who is in the channel is mentioned"
+_sm.people = _savedpeople781b
+# a scrub that takes a mark mentions nobody, rather than the wrong person
+_placesm.clear() if "_placesm" in globals() else None
+_cp781b = []
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
+_saved781c = (dict(_sm._READERS), dict(_sm._CHECKERS), dict(_sm._POSTERS), state._PATH, config.CHANNEL_POLICIES)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
+_sm.set_reader("slack", lambda c, asker: ([], None))
+_sm.set_checker("slack", lambda c: None)
+_sm.set_poster("slack", lambda c, t, place, people=(): (_cp781b.append((t, list(people))), ["s1"])[1])
+_sm.copy("CS1", "Al", "ping \ue781", "ok \ue781", thread="T81", message="T81", mentioned=["ann"])
+assert len(_cp781b) == 2 and all(ids == [] and "\ue781" not in t for t, ids in _cp781b), _cp781b
+_cp781b.clear()
+_sm.copy("CS1", "Al", "ping \ue781", "ok", thread="T82", message="T82", mentioned=["ann"])
+assert [ids for _, ids in _cp781b] == [["ann"], []], _cp781b
+assert len(_cp781b) == 2
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _saved781c[:3]):
+    _reg.clear()
+    _reg.update(_was)
+state._PATH, config.CHANNEL_POLICIES = _saved781c[3:]
 
 print(f"selfcheck OK -- shmobster {_b}")

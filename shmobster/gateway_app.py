@@ -411,7 +411,7 @@ def unsigned(text):
 
 
 def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None, thread=_THREAD,
-         mentions=True):
+         mentions=True, sent=None):
     """Post a Markdown reply as final text, split to the channel's limit. Returns
     "ok", "retry" (may pass), "rejected" (the gateway refused it for good) or
     "withheld" (the group is not closed; see below).
@@ -425,7 +425,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     piece quotes `reply_to`, or the thread's newest message, so none of them
     lands outside the thread. With `mentions` off, `@name` stays text, so the
     post notifies nobody (a summit copy, #781: an agent reacts only where it was
-    mentioned).
+    mentioned). With `sent`, a list, the gateway id of each piece accepted is
+    appended to it, in order, and None for a piece that may or may not have
+    gone out.
 
     Nothing reaches a Signal group that is not closed (CLAUDE.md), whatever the
     path -- a reply, command output after an approval, a card, an alert -- so
@@ -468,15 +470,21 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         if key:
             body["idempotency_key"] = f"{key}:{i}"
         try:
-            _call("POST", "/v1/messages", body)
+            answer = _call("POST", "/v1/messages", body)
+            if sent is not None and isinstance(answer, dict) and answer.get("message_id"):
+                sent.append(answer["message_id"])
         except urllib.error.HTTPError as exc:
             logging.warning("gateway: send to %s refused: %s %s", channel, exc.code, _error_code(exc))
             if exc.code < 500 and exc.code != 429:
                 return "rejected"
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
     return retval
 
 
@@ -1964,8 +1972,29 @@ for _m in _CHECKED_MEDIA:
     # adapter addresses its agent by `@localpart` typed as text (#791 review), so
     # a word joiner after every @ keeps it readable and addressed to nobody,
     # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
-    summits.set_poster(_m, lambda channel, text: send(
-        channel, text.replace("@", "@\u2060"), mentions=False))
+    summits.set_poster(_m, lambda channel, text, place: _copy_post(channel, text.replace("@", "@\u2060"), place))
+
+
+def _copy_post(channel, text, place):
+    """A summit copy into a gateway conversation: the ids posted. It quotes this
+    agent's newest message of the exchange there, which keeps it in a Matrix
+    thread or on a Signal quote chain, and nothing else: the gateway routes an
+    answer to a quote back to the quoted message's sender. A quote the gateway
+    refuses, as of a message it has since forgotten, is dropped, not the copy."""
+    sent = []
+    last = (place or {}).get("last")
+    thread = (place or {}).get("thread") or _THREAD
+    if last:
+        outcome = send(channel, text, reply_to=last, thread=thread, mentions=False, sent=sent)
+        # Posted again only when its first piece was refused, so nothing of it is
+        # out: a piece that may have gone through would be posted twice (#796 review).
+        if outcome != "rejected" or sent:
+            return [i for i in sent if i]
+    # No message of its own to quote, or the quote was refused: in the
+    # conversation's timeline, outside any thread, rather than not at all.
+    send(channel, text, mentions=False, sent=sent)
+    retval = [i for i in sent if i]
+    return retval
 
 
 def _people(channel):
@@ -2172,8 +2201,9 @@ def _turn(data):
     if reply is None:    # past the spending cap, and told so this hour (#496)
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
+    answer_ids = []       # where the answer went, so a summit follow-up can quote it (#781)
     if reply:             # "": the answer went out as an image and its caption (#471)
-        send(channel, reply, reply_to=data["message_id"], key=key, thread=thread)
+        send(channel, reply, reply_to=data["message_id"], key=key, thread=thread, sent=answer_ids)
     _post_pending(channel, surface, thread)
     # Who asked, by the name this conversation knows them by: the operator's
     # `persons` name or a Matrix id, else the handle; never a profile name.
@@ -2181,7 +2211,8 @@ def _turn(data):
     if reply:
         mirror_out(channel, who, text, reply)
     if reply and said is not None:
-        summits.copy(channel, who, said, reply)
+        summits.copy(channel, who, said, reply, thread=None if thread == _THREAD else thread,
+                     message=data["message_id"], quoted=data.get("reply_to"), answer_ids=answer_ids)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):
@@ -2287,8 +2318,13 @@ def _resume(channel, req_id, req, approved, result, user, surface):
                 if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
                     _post_waiting(channel, req_id, details, waiting, thread)
                 return
+            answer_ids = []
             if reply:         # "": the answer went out as an image and its caption (#471)
-                send(channel, reply, thread=thread)
+                outcome = send(channel, reply, thread=thread, sent=answer_ids)
+                # Copied only when it went out here: a withheld answer goes nowhere (#781).
+                if outcome == "ok":
+                    summits.copy(channel, None, None, reply, thread=None if thread == _THREAD else thread,
+                                 answer_ids=answer_ids)
             _post_pending(channel, surface, thread)
         except Exception:
             logging.exception("gateway: could not resume after [%s]", req_id)

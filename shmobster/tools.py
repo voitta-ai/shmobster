@@ -696,9 +696,11 @@ def capabilities(policy, channel=None):
     if not {"GH_TOKEN", "GITHUB_TOKEN"} & (set(policy.get("env") or {}) | set(policy.get("env_passthrough") or [])):
         # #799: without one, gh ran anonymous in the sandbox, each write
         # answered 401, and the model took that for a broken token.
-        lines.append("- GitHub login: none here (no GH_TOKEN in this channel's env), so gh and git "
-                     "are anonymous: a public repository reads, anything else answers 401. "
-                     "Say so instead of trying; an operator adds GH_TOKEN to the channel's env")
+        lines.append("- GitHub login: no GH_TOKEN in this channel's env. On macOS 27 the sandbox hides "
+                     "the host's keychain login, and gh is then anonymous: a public repository reads, "
+                     "anything else answers 401, and `gh auth status` calls the token invalid. That is "
+                     "this missing setting, not a broken token; an operator adds GH_TOKEN to the "
+                     "channel's env")
     if policy.get("per_user_env"):
         # #338: the line above is the asker's set; someone else here may differ.
         lines.append("- resolved per requesting user, so the list above is this turn's "

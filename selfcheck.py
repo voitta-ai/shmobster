@@ -6949,6 +6949,10 @@ assert "_Alice asked:_ what broke?" in _postsm[0][1] and _postsm[1][1].endswith(
 _blocksm = _sm.prompt_block("signal:acme")
 assert "said in CS1" in _blocksm and "said in matrix:acme" in _blocksm and "copied into the others" in _blocksm
 assert not _sm.may_mirror("signal:acme", "CS9") and _sm.may_mirror("CS9", "signal:acme")
+config.ALLOW_OPEN_CHANNELS = ["CS1"]
+assert not _sm.may_mirror("CS1", "signal:acme"), "a barred member mirrors nowhere either"
+config.ALLOW_OPEN_CHANNELS = []
+assert "_closed(channel, fresh=True)" in open("shmobster/gateway_app.py").read()
 _postsm.clear()
 _sm.copy("CS1", "Alice", "q", "")
 assert not _postsm, "an empty answer copies nothing"

@@ -1371,16 +1371,17 @@ for _m in _CHECKED_MEDIA:
 _UNREADABLE = "I could not check who is in it"
 
 
-def _closed(channel):
+def _closed(channel, fresh=False):
     """None when this conversation may be served, else the reasons it may not.
     DMs pass; a group must be closed, unless the operator listed it in
-    `allow_open_channels` (#524), which also skips the check itself."""
+    `allow_open_channels` (#524), which also skips the check itself. `fresh`
+    asks the gateway again, and the answer replaces the cached one."""
     if _group(channel) is None or channel in config.ALLOW_OPEN_CHANNELS:
         return None
     medium = str(channel).partition(":")[0]
     if medium not in _CHECKED_MEDIA:
         return [f"I cannot check who can join a {medium.title()} conversation"]
-    info = members(channel)
+    info = members(channel, fresh=fresh)
     if info is None:
         return [_UNREADABLE]
     retval = (info.get("reasons") or ["it is open"]) if info.get("open") else None
@@ -1953,7 +1954,9 @@ def _room_rows(channel, asker):
 
 for _m in _CHECKED_MEDIA:
     summits.set_reader(_m, _room_rows)
-    summits.set_checker(_m, _closed)
+    # Fresh (#785 review): what crosses into a summit is checked by the gateway's
+    # answer of now, and the copies posted after it go by that answer too.
+    summits.set_checker(_m, lambda channel: _closed(channel, fresh=True))
     summits.set_poster(_m, lambda channel, text: send(channel, text))
 
 

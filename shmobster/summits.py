@@ -231,7 +231,7 @@ def may_mirror(source, target):
     """Whether `mirror` may copy a turn of `source` into `target`. Never from a
     member of a summit: inside it the summit copies, and outside it an answer
     that quotes the other members would carry their words to people in none."""
-    retval = not policy.summit(source) or bool(_barred(source))
+    retval = not policy.summit(source)
     return retval
 
 

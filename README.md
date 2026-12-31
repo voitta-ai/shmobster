@@ -1480,8 +1480,8 @@ words there.
 
 - **While any member is open, the whole summit stops.** Every member is checked, for
   each turn and for each copy, by the check a turn there has to pass
-  ([Trust model](#trust-model)); on Signal and Matrix its answer may be up to a minute
-  old, as for a turn. A member that is open, that cannot be checked within 10 seconds,
+  ([Trust model](#trust-model)); on Signal and Matrix the gateway is asked again each
+  time, not answered from the minute-long cache a turn uses. A member that is open, that cannot be checked within 10 seconds,
   that is in `allow_open_channels`, that is a DM, or that gives nothing when it is read stops all of them: no member is shown
   the others, nothing is copied, and a turn is told that the summit is stopped and why.
 - **Only the operator sets it, in the policy file.** It counts in a conversation's own

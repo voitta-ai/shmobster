@@ -425,7 +425,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     piece quotes `reply_to`, or the thread's newest message, so none of them
     lands outside the thread. With `mentions` off, `@name` stays text, so the
     post notifies nobody (a summit copy, #781: an agent reacts only where it was
-    mentioned). With `sent`, a list, the gateway id of each piece accepted is
+    mentioned). With `mentions` a list of member ids, those are the only
+    mentions: one for each U+FFFC already in the text, in order, and no name
+    is read (#781 b2). With `sent`, a list, the gateway id of each piece accepted is
     appended to it, in order, and None for a piece that may or may not have
     gone out.
 
@@ -454,8 +456,15 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     elif files and not (markdown or "").strip():
         pieces = [list(files)]
     else:
-        plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
-        text, ids = _to_mentions(channel, plain) if mentions else (plain, [])
+        if isinstance(mentions, list):
+            plain = unsigned(for_signal(markdown.replace(_MARK, summits.MENTION))).replace(_MARK, "")
+            text, ids = plain.replace(summits.MENTION, _MARK), list(mentions)
+            if text.count(_MARK) != len(ids):  # never a mention of the wrong person
+                text, ids = plain.replace(summits.MENTION, "@\u2060someone"), []
+            plain = text.replace(_MARK, "@\u2060someone")
+        else:
+            plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
+            text, ids = _to_mentions(channel, plain) if mentions else (plain, [])
         pieces = gateway_text.parts(text, limit)
         marks = sum(p.get("text", "").count(_MARK) for parts in pieces for p in parts)
         if marks != len(ids):             # rendering moved or dropped one: no mention beats a wrong one
@@ -1587,14 +1596,18 @@ def _attach_mentions(pieces, ids):
     return pieces
 
 
-def _mentioned(text, mentions, channel=None):
+def _mentioned(text, mentions, channel=None, people=None):
     """Signal puts each @mention on one U+FFFC. A mention of this account reads as
     @<agent label> -- the account's profile name is shared by every agent on it, and
     the model knows itself by its label -- and anyone else by the name _name gives
     them in this conversation, or by their stable handle when there is no
     conversation to ask (#453: "@someone" read as nobody in particular, and the
-    model filled the gap). @someone only for a mention that names no one."""
-    units = text.encode("utf-16-le")
+    model filled the gap). @someone only for a mention that names no one.
+    With `people`, a list, a mention of one of the operator's people (a member
+    with a `persons` id who is not an agent) is summits.MENTION instead, and
+    their id is put in `people`, in order (#781 b2)."""
+    units = text.replace(summits.MENTION, "").encode("utf-16-le")
+    found = []
     valid = [m for m in mentions if isinstance(m, dict) and type(m.get("start")) is int and m["start"] >= 0]
     for m in sorted(valid, key=lambda m: m["start"], reverse=True):
         at = m["start"]
@@ -1602,14 +1615,27 @@ def _mentioned(text, mentions, channel=None):
             continue
         if m.get("self") or (m.get("id") and (_member(channel, m["id"]) or {}).get("self")):
             name = f"@{config.AGENT_LABEL or 'me'}"
+        elif people is not None and _person(channel, m.get("id")):
+            name = summits.MENTION
+            found.append(_person(channel, m["id"]))
         else:
             name = f"@{_name(channel, m['id'])}" if m.get("id") else "@someone"
         units = units[:2 * at] + name.encode("utf-16-le") + units[2 * at + 2:]
     retval = units.decode("utf-16-le").replace(_MARK, "@someone")
+    if people is not None:
+        people.extend(reversed(found))     # placed from the end, so found last to first
     return retval
 
 
-def _text(data, channel=None, names=True, files=True):
+def _person(channel, member_id):
+    """The `persons` id of a member who is one of the operator's people, or None:
+    not this account, and not an agent, whom a mention would wake."""
+    m = _member(channel, member_id) if member_id else None
+    retval = m["person_id"] if m and m.get("person_id") and not m.get("agent") and not m.get("self") else None
+    return retval
+
+
+def _text(data, channel=None, names=True, files=True, people=None):
     """The message as text: text parts, and voice notes by their transcript.
     `channel` names other people's mentions; an event carries its own. With
     `names` off (the poll thread's parsing) nobody is looked up. With `files`
@@ -1624,7 +1650,7 @@ def _text(data, channel=None, names=True, files=True):
         if p.get("type") == "text":
             # A person's message carries its mentions beside the parts; a tool
             # post and this account's own messages carry them in the part (#453).
-            pieces.append(_mentioned(p.get("text", ""), p.get("mentions") or mentions, channel))
+            pieces.append(_mentioned(p.get("text", ""), p.get("mentions") or mentions, channel, people))
             mentions = []                         # offsets are into the message's one text part
         elif p.get("transcript"):
             pieces.append(f"[voice note] {p['transcript']}")
@@ -1972,10 +1998,72 @@ for _m in _CHECKED_MEDIA:
     # adapter addresses its agent by `@localpart` typed as text (#791 review), so
     # a word joiner after every @ keeps it readable and addressed to nobody,
     # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
-    summits.set_poster(_m, lambda channel, text, place: _copy_post(channel, text.replace("@", "@\u2060"), place))
+    summits.set_poster(_m, lambda channel, text, place, people: _copy_post(channel, text, place, people))
 
 
-def _copy_post(channel, text, place):
+_IDENTITIES = {}          # person id -> (when read, its addresses), for summit mentions
+_IDENTITY_SEC = 600
+
+
+def _identity(pid):
+    """A person's addresses as the gateway knows them ({medium: [address]}), read
+    at most every ten minutes; {} when it cannot tell."""
+    when, found = _IDENTITIES.get(pid, (0, None))
+    if found is None or time.time() - when > _IDENTITY_SEC:
+        try:
+            got = _call("GET", f"/v1/identities/{urllib.parse.quote(pid, safe='')}", timeout=5)
+            found = got.get("addresses") if isinstance(got, dict) and isinstance(got.get("addresses"), dict) else {}
+        except Exception as exc:  # noqa: BLE001 -- a mention is worth less than the copy
+            logging.warning("gateway: could not read a person's addresses (%s)", type(exc).__name__)
+            found = found or {}
+        _IDENTITIES[pid] = (time.time(), found)
+    return found
+
+
+def summit_people(channels):
+    """The operator's people in these gateway conversations, never their agents,
+    with their addresses on every medium (summits.set_people, #781 b2)."""
+    pids = []
+    for channel in channels:
+        if _medium(channel) in _CHECKED_MEDIA and _group(channel):
+            for m in (members(channel) or {}).get("members") or []:
+                pid = _person(channel, m.get("id"))
+                if pid and pid not in pids:
+                    pids.append(pid)
+    retval = {pid: _identity(pid) for pid in pids}
+    return retval
+
+
+summits.set_people(summit_people)
+
+
+def _copy_rendered(channel, text, people):
+    """A copy's text for this conversation, and the member ids of its mentions
+    (#781 b2). A person mentioned in the original is mentioned here when they
+    are one of the operator's people in it, and named otherwise. Every other @
+    gets a word joiner, which keeps it readable and addressed to nobody: another
+    gateway's Matrix adapter takes a typed `@localpart` for its agent (#791)."""
+    info = members(channel) if _group(channel) else None
+    here = {}
+    for m in (info or {}).get("members") or []:
+        pid = _person(channel, m.get("id"))
+        if pid and pid not in here:
+            here[pid] = m["id"]
+    out, ids, people = [], [], list(people)
+    for i, chunk in enumerate(text.replace("@", "@\u2060").split(summits.MENTION)):
+        if i:
+            pid = people.pop(0) if people else None
+            if pid in here:
+                out.append(_MARK)
+                ids.append(here[pid])
+            else:
+                out.append("@\u2060" + (pid or "someone"))
+        out.append(chunk)
+    retval = ("".join(out), ids)
+    return retval
+
+
+def _copy_post(channel, text, place, people=()):
     """A summit copy into a gateway conversation: the ids posted. It quotes this
     agent's newest message of the exchange there, which keeps it in a Matrix
     thread or on a Signal quote chain, and nothing else: the gateway routes an
@@ -1984,15 +2072,16 @@ def _copy_post(channel, text, place):
     sent = []
     last = (place or {}).get("last")
     thread = (place or {}).get("thread") or _THREAD
+    text, ids = _copy_rendered(channel, text, people)
     if last:
-        outcome = send(channel, text, reply_to=last, thread=thread, mentions=False, sent=sent)
+        outcome = send(channel, text, reply_to=last, thread=thread, mentions=ids, sent=sent)
         # Posted again only when its first piece was refused, so nothing of it is
         # out: a piece that may have gone through would be posted twice (#796 review).
         if outcome != "rejected" or sent:
             return [i for i in sent if i]
     # No message of its own to quote, or the quote was refused: in the
     # conversation's timeline, outside any thread, rather than not at all.
-    send(channel, text, mentions=False, sent=sent)
+    send(channel, text, mentions=ids, sent=sent)
     retval = [i for i in sent if i]
     return retval
 
@@ -2161,7 +2250,8 @@ def _turn(data):
     # As typed, for a copy into its summit (#781). Not an edit's: its copy would
     # be a second question there.
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
-    said = None if edit else text
+    mentioned = []                        # the people its real mentions name, for its copy (#781 b2)
+    said = None if edit else _text(data, files=False, people=mentioned)
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
     elif data.get("followup_of"):         # files sent a moment after their message (#473)
@@ -2211,8 +2301,9 @@ def _turn(data):
     if reply:
         mirror_out(channel, who, text, reply)
     if reply and said is not None:
-        summits.copy(channel, who, said, reply, thread=None if thread == _THREAD else thread,
-                     message=data["message_id"], quoted=data.get("reply_to"), answer_ids=answer_ids)
+        summits.copy(channel, who, said, reply.replace(summits.MENTION, ""), thread=None if thread == _THREAD else thread,
+                     message=data["message_id"], quoted=data.get("reply_to"), answer_ids=answer_ids,
+                     mentioned=mentioned)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):

@@ -1451,7 +1451,12 @@ Two things then cross between the members:
   others**, marked `↪ mirrored from Slack #studio` (or `Signal "team"`, or
   `Matrix "team"`), with who asked. Nothing else said in a member is posted elsewhere. A
   turn that failed is not copied, and nor is a turn for an edited message. Copies are
-  plain text: mentions become names and links show their address. An answer the agent
+  plain text, and links show their address. A real mention in a question of one of the
+  operator's people (a `persons` entry in voitta-gateway that is not an agent) is a real
+  mention of them in each member they are a person in: on Slack through the `slack`
+  address of their `persons` entry, so add it there. Anyone else, an agent included, is
+  named and not mentioned, and so is anything typed as `@name`. The answer's mentions
+  are names. Who asked is their `persons` name when they have one. An answer the agent
   gives after an approval is copied too, marked `after an approval`. An answer sent as
   an image is not copied yet.
 - **A conversation goes on in the same place in every member.** A follow-up in the

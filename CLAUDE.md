@@ -124,9 +124,12 @@ does:
 - **Summits (#781)** -- register `summits.set_reader`, `set_checker` and
   `set_poster` for the mode's conversations, and after a turn's answer is out,
   call `summits.copy(channel, who, question, answer, thread=, message=, quoted=,
-  answer_ids=)`; after a resumed answer, `summits.copy(channel, None, None,
-  answer, thread=)`. The poster returns every id it posted and quotes only this
-  agent's own messages. Skipping it does not look broken: the mode's
+  answer_ids=, mentioned=)`; after a resumed answer, `summits.copy(channel, None,
+  None, answer, thread=)`. A real mention in the question of one of the
+  operator's people is `summits.MENTION` in the text, with their `persons` id in
+  `mentioned`; the poster gets them as `people` and mentions only such a person
+  who is in its conversation. The poster returns every id it posted and quotes
+  only this agent's own messages. Skipping it does not look broken: the mode's
   conversations simply never join a summit, or a follow-up lands outside its
   exchange. `summits` owns the closed check and the record; do not repeat either.
 - **Identity** -- resolve the agent label and self id before serving, so history

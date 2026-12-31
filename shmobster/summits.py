@@ -376,6 +376,7 @@ def edit(channel, message, who, question, mentioned=()):
     can; otherwise that copy is deleted and posted again. Nothing while the
     summit is stopped: an edit is a post."""
     name, others = _members(channel)
+    _retry_deletes()
     e, copies = _copies_of(channel, message)
     if not others or e is None:
         return
@@ -407,12 +408,12 @@ def edit(channel, message, who, question, mentioned=()):
                 return
             if len(ids) == 1 and medium in _EDITORS and _EDITORS[medium](c, ids[0], text, people):
                 continue
-            for i in ids:
-                _delete_copy(c, i)
-            if not still(c):
-                return
             place = (e.get("places") or {}).get(c)
             new = _POSTERS[medium](c, text, place, people, []) or []
+            if not new:       # posted nothing: the old copy stays, and the next edit tries again (#808 review)
+                continue
+            for i in ids:
+                _delete_copy(c, i)
             _note(e["id"], c, None, new)
             _note_copy(e["id"], channel, message, c, new)
             if (channel, message) in _GONE:   # deleted while the new copy was going out
@@ -429,6 +430,7 @@ def _delete_copy(c, i):
         return
     try:
         _DELETERS[_medium(c)](c, i)
+        state.update(_UNDELETED, lambda rows: [r for r in (rows or []) if r != [c, i]], [])
     except Exception:  # noqa: BLE001 -- kept for the next try
         logging.warning("summit: could not delete a copy in %s; will try again", c, exc_info=True)
         state.update(_UNDELETED, lambda rows: ([r for r in (rows or []) if r != [c, i]] + [[c, i]])[-_UNDELETED_MAX:], [])
@@ -436,9 +438,8 @@ def _delete_copy(c, i):
 
 def _retry_deletes():
     """The copies whose deletion failed before, tried once more each."""
-    rows = []
-    state.update(_UNDELETED, lambda r: (rows.extend(r or []), [])[1], [])
-    for c, i in rows:
+    # Each stays recorded until its deletion goes through (#808 review).
+    for c, i in list(state.get(_UNDELETED) or []):
         if _medium(c) in _DELETERS:
             _delete_copy(c, i)
 

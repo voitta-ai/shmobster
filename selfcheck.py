@@ -7253,10 +7253,10 @@ assert _log781d == [("edit", "CS2", "p0", _q781d[2].replace("Al asked:", "Al ask
 _log781d.clear()
 _sm.set_editor("slack", lambda c, i, t, people: False)
 _sm.edit("CS1", "M85", "Al", "third words")
-assert [x[0] for x in _log781d] == ["delete", "post"] and _log781d[0][2] == "p0" and "third words" in _log781d[1][2], _log781d
+assert [x[0] for x in _log781d] == ["post", "delete"] and _log781d[1][2] == "p0" and "third words" in _log781d[0][2], _log781d
 _log781d.clear()
 _sm.edit("CS1", "M85", "Al", "fourth")
-assert _log781d[0] == ("delete", "CS2", "p2"), "the copy posted again is the one an edit finds next"
+assert _log781d[1] == ("delete", "CS2", "p2"), "the copy posted again is the one an edit finds next"
 _log781d.clear()
 # nothing follows while the summit is stopped
 _sm.set_checker("slack", lambda c: ["not private"])
@@ -7277,7 +7277,7 @@ _sm.copy("CS1", "Al", "x", "ok", thread="T87", message="M87")
 _sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_sm.gone("CS1", "M87"), _log781d.append(("post", c, t)), ["p99"])[2])
 _log781d.clear()
 _sm.edit("CS1", "M87", "Al", "y")
-assert [x[0] for x in _log781d] == ["delete", "post", "delete"] and _log781d[-1][2] == "p99", _log781d
+assert [x[0] for x in _log781d] == ["post", "delete", "delete"] and _log781d[-1][2] == "p99", _log781d
 assert "summits.edit(channel" in open("shmobster/gateway_app.py").read().split("asked = (handler.BARE_ADDRESS")[0][-900:], \
     "an edit follows before the turn, which the spending cap can end"
 # a deletion that fails is tried again at the next summit event (#808 review)

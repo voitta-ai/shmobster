@@ -6997,7 +6997,8 @@ assert "`room` is retired in CS9" in _logsm.getvalue() and "are one" in _logsm.g
 assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <https://y.test>") == \
     "see the doc (https://x.test/a) in #ops & https://y.test"
 assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
-assert "summits.copy(channel, identity.handle(user)" in open("shmobster/gateway_app.py").read()
+assert "summits.copy(channel, who, said, reply)" in open("shmobster/gateway_app.py").read()
+assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
 for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
     _reg.clear()

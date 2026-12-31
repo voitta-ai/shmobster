@@ -2167,10 +2167,13 @@ def _turn(data):
     if reply:             # "": the answer went out as an image and its caption (#471)
         send(channel, reply, reply_to=data["message_id"], key=key, thread=thread)
     _post_pending(channel, surface, thread)
+    # Who asked, by the name this conversation knows them by: the operator's
+    # `persons` name or a Matrix id, else the handle; never a profile name.
+    who = identity.mention(user, channel).lstrip("@") if user else "an app"
     if reply:
-        mirror_out(channel, identity.handle(user), text, reply)
+        mirror_out(channel, who, text, reply)
     if reply and said is not None:
-        summits.copy(channel, identity.handle(user) if user else "an app", said, reply)
+        summits.copy(channel, who, said, reply)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):

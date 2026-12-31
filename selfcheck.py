@@ -7206,6 +7206,15 @@ _cpf781c = []
 _sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_cpf781c.append([f["name"] for f in files]), ["s2"])[1])
 _sm.copy("CS1", "Al", "see", "", thread="T83", message="T83", files=[{"name": "q.png"}], answer_files=[{"name": "a.png"}])
 assert _cpf781c == [["q.png"], ["a.png"]], "an answer that is only an image is still copied"
+# a file is readied first, then the summit is checked, then it is posted (#806 review)
+_order806 = []
+_sm.set_preparer("slack", lambda files: _order806.append("ready"))
+_sm.set_checker("slack", lambda c: _order806.append("check"))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_order806.append("post"), ["s3"])[1])
+_sm.copy("CS1", "Al", "see", "ok", thread="T84", message="T84", files=[{"name": "q.png"}])
+assert _order806 == ["check", "check", "ready", "check", "check", "post", "check", "check", "post"], _order806
+_sm._PREPARERS.pop("slack", None)
+_sm.set_checker("slack", lambda c: None)
 assert len(_cp781b) == 2
 for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _saved781c[:3]):
     _reg.clear()

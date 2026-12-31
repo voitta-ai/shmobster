@@ -56,6 +56,7 @@ _READERS = {}             # medium -> fn(channel, asker), set by that transport
 _CHECKERS = {}            # medium -> fn(channel): None when closed, else the reasons
 _POSTERS = {}             # medium -> fn(channel, text, place, people, files): the ids posted
 _PEOPLE = []              # [fn(channels) -> {person id: {medium: [addresses]}}], set by the gateway
+_PREPARERS = {}           # medium -> fn(files): makes the files ready to post, before the check that lets them go
 # Where a copy's text had a real mention of a person (#781 b2): the poster puts a
 # mention there, or the person's name. Each comes with its person id, in order.
 # Never typed: any found in a message is dropped before it is read.
@@ -89,6 +90,13 @@ def set_poster(medium, fn):
     {"name", "mime", "part": a gateway file part or None, "fetch": a function
     giving its bytes or None}: a poster that cannot post a file names it."""
     _POSTERS[medium] = fn
+
+
+def set_preparer(medium, fn):
+    """How a transport readies a copy's files (#806 review): `fn(files)` fetches
+    and stores what it must. It runs before the summit is checked again, so the
+    check that lets a file go is the one right before its post."""
+    _PREPARERS[medium] = fn
 
 
 def set_people(fn):
@@ -350,7 +358,12 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
             for text, who_ids, its_files in zip(texts, split, files_of):
                 # Checked again before each post after the first, membership too: a
                 # member may have opened, or left, while the ones before were posted (#796 review).
-                if not first:
+                if its_files and _medium(c) in _PREPARERS:
+                    try:
+                        _PREPARERS[_medium(c)](its_files)
+                    except Exception:  # noqa: BLE001 -- the poster names what is not ready
+                        logging.exception("summit %s: could not ready the files for %s", name, c)
+                if not first or its_files:
                     now, members = _members(channel)
                     why = (f"the summit changed: {c} is no longer in it" if now != name or c not in members
                            else _stopped([channel] + members))

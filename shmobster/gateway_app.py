@@ -2094,6 +2094,15 @@ def _copy_rendered(channel, text, people):
     return retval
 
 
+def _ready_files(files):
+    """summits.set_preparer: fetch and store what is not on the gateway yet."""
+    _copy_parts(files)
+
+
+for _m in _CHECKED_MEDIA:
+    summits.set_preparer(_m, _ready_files)
+
+
 def _copy_parts(files):
     """(gateway file parts, the names of those that could not be had) for a
     copy's files (#781 b3). One already on the gateway is sent again as it is;
@@ -2364,9 +2373,11 @@ def _turn(data):
     # captions as its words when it said nothing else (#781 b3).
     answer = reply or "\n".join(f["caption"] for f in sent_files if f["caption"])
     if (reply or sent_files) and said is not None:
+        # Sent on only when the gateway says how large it is, within a turn's cap (#806 review).
         asked_files = [{"name": p.get("filename") or "a file", "mime": p.get("content_type"),
                         "part": {"type": "file", "attachment_id": p["attachment_id"]}, "fetch": None}
-                       if p.get("attachment_id") and not p.get("missing") else
+                       if p.get("attachment_id") and not p.get("missing")
+                       and isinstance(p.get("size"), int) and 0 <= p["size"] <= attachments._MAX_BYTES else
                        {"name": p.get("filename") or "a file", "part": None, "fetch": None}
                        for p in _files(data)]
         summits.copy(channel, who, said, answer.replace(summits.MENTION, ""),

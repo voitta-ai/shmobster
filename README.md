@@ -317,8 +317,8 @@ should read any public page sets `read_domains`.
 
 One instance per machine (each its own Slack app + config). **Bringing one up
 on a second machine: [docs/NEW-MACHINE.md](docs/NEW-MACHINE.md)** -- the same
-steps plus what is true right now, which log lines to expect on first boot, the
-smoke test, and why the voitta-yolt pin is what it is.
+steps plus the config keys and hand steps that a first install needed, which log
+lines to expect on first boot, and the smoke test.
 
 One instance per machine (each its own Slack app + config):
 

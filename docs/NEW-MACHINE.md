@@ -1,17 +1,14 @@
 # Bringing up shmobster on another machine
 
-Written 2026-09-15 for a session that has none of the context from the day that
-produced the current master. The README is the reference; this is the delta --
-what is true right now, what will surprise you, and what not to do.
+The README is the reference; this is the delta -- what will surprise you, and
+what not to do.
 
 One instance per machine, each with its own Slack app and its own gitignored
 config. Different machines need nothing special from each other (same-machine
-pairs do, and that is #16, still open).
+pairs do; see #16).
 
 ## Contents
 
-- [State of the tree](#state-of-the-tree)
-- [The version floor, and why it moved](#the-version-floor-and-why-it-moved)
 - [Install](#install)
 - [Steps a first install on someone else's machine needed by hand](#steps-a-first-install-on-someone-elses-machine-needed-by-hand)
 - [Config keys this machine will need that older notes do not mention](#config-keys-this-machine-will-need-that-older-notes-do-not-mention)
@@ -21,73 +18,10 @@ pairs do, and that is #16, still open).
 - [Do not](#do-not)
 - [Where to look next](#where-to-look-next)
 
-## State of the tree
-
-- **Master is ahead of the last release.** `v0.7.2` is what is tagged; master
-  carries eleven merged changes since, including four security fixes. The next
-  release is **v0.8.0** and it is held -- see **The version hold** below.
-- `docs/HANDOFF.md` is the standing plan: what is next, why in that order, what
-  the release owes operators, and what `1.0.0` is waiting for.
-- `selfcheck.py` is the whole test surface and runs offline. Run it before and
-  after anything.
-
-## The version floor, and why it moved
-
-**voitta-yolt must be `>= 2.0.1`.**
-
-History: shmobster now pins one exact yolt tag (`yolt_gate.YOLT_PIN`), and step
-1 of the README's New instance setup checks it out. The floor below is why 2.x was
-adopted at all, not the version to install.
-
-This replaces an earlier hold that said the opposite -- "do not upgrade past
-1.6.0" -- so if you are working from memory or from a machine set up before
-2026-09-16, read this section rather than trusting it.
-
-Two things changed. The first is that **2.0.x stopped answering "is this
-read-only", by design.** Phase 3 cut `rules/shell.json` from 136 entries to 28;
-it now carries only what YOLT refuses to delegate. For the Claude Code hook that
-costs nothing, because `safe` and `unknown` are both a silent exit. Here they
-are opposite verdicts, so under 2.x `cat`, `ls`, `grep`, `git status` and
-`gh pr list` all come back `unknown` and would park for a human. That was the
-reason for the hold.
-
-It is no longer a reason, because **the read-only set now lives in this repo**
-(`grant.READ_VERBS`, #177) rather than being asked of the classifier. Waiting
-for upstream to separate "delegated" from "unclassifiable" turned out to be
-waiting for something that cannot arrive: delegation there is defined by the
-*absence* of a rule, so `cat` and a command YOLT never heard of are the same
-answer, and telling them apart would mean restoring the list 2.0.0 deleted.
-
-The second is `--cwd`, which arrived in **2.0.1** (voitta-yolt#145) together
-with the `deny` verdict becoming reachable from the CLI. `deny` comes from
-git-state predicates read from the directory the command would run in, so
-without the flag the classifier judges whichever directory the agent process
-happens to be in -- a false deny naming a branch from a repository the channel
-never mentioned, or no deny at all from a non-git directory. Neither announces
-itself. This is why the floor is 2.0.1 and not 2.0.0.
-
-Everything inherited from the old floor still holds: four write-target fixes
-closed between 1.2.0 (where `--no-user-allow` landed) and 1.6.0, one of which
-mattered here -- voitta-yolt#128 (1.3.0) read `$HOME/...` as a redirect target,
-and before it `echo x > $HOME/.ssh/authorized_keys` classified **safe**, which
-in this agent means auto-run with no card. All four are below the new floor.
-
-Check both ends before you start:
-
-    grep '"version"' /path/to/voitta-yolt/.claude-plugin/plugin.json     # expect >= 2.0.1
-    .venv/bin/python /path/to/voitta-yolt/hooks/grammar_classifier.py \
-        --no-user-allow --cwd / 'rm -rf /tmp/probe'                      # expect "unsafe"
-
-The second is the real check, and startup runs it too (`yolt_gate.preflight`).
-It asks about a command no version has ever called anything but unsafe, so the
-only way to get another answer is for `--cwd` to have been taken as the command:
-a classifier predating 2.0.1 replies `unknown | no rule: --cwd`, having never
-looked at the `rm` at all. Checking a version string would not catch it.
-
 ## Install
 
-Follow **New instance setup** in the README. Nothing in it has changed. The
-parts worth knowing before you get there:
+Follow **New instance setup** in the README. The parts worth knowing before you
+get there:
 
 - `gh` must be logged in **with a working keychain**, not a token in
   `~/.config/gh/hosts.yml`. Every channel's git runs over https using `gh auth
@@ -112,9 +46,9 @@ Recorded from the first install on a machine that was not the maintainer's
   `${VAR}` that `shmobster-config.json` and `shmobster-policies.json`
   reference, skips the ones launchd already has, asks for the rest with hidden
   input, and hands them to launchd (`launchctl setenv`) without echoing them.
-  That lasts until logout or reboot. To make it permanent, keep the secrets in
-  `~/.bash_profile` and sync them into launchd at login (osx-env-sync does
-  this), or put them in the plist's `EnvironmentVariables`. That plist then
+  That lasts until logout or reboot. To make it permanent, sync them into
+  launchd at login from your shell profile with a tool of your own, or put them
+  in the plist's `EnvironmentVariables`. That plist then
   holds them in two places, `deploy/ai.shmobster.plist` in the checkout and the
   installed copy under `~/Library/LaunchAgents`: `chmod 600` both, the source
   before you add the first secret. Move a secret by a one-time link from a password manager,
@@ -143,8 +77,8 @@ Recorded from the first install on a machine that was not the maintainer's
   `deploy/service.sh secrets` after: an unset reference stops startup. Either
   way the repo must also be in the channel's `github_repos`.
 - **The install itself.** `pip install --require-hashes -r requirements.txt`
-  into `.venv`, and voitta-yolt checked out detached at the tag
-  `shmobster/yolt_gate.py` pins (`YOLT_PIN`, v3.1.0 as of this writing).
+  into `.venv`, and voitta-yolt checked out detached at the tag that `YOLT_PIN`
+  names in `shmobster/yolt_gate.py`.
   Both are steps 1 and 2 of the README's New instance setup. Do them as
   written rather than with a newer yolt or an unhashed install.
 - **Claude sessions** (`claude_sessions: true`, policy file only). A channel
@@ -188,8 +122,11 @@ In `shmobster-config.json`:
 
 ## First boot: what the log should say
 
-    agent: <label> (<bot id>) -- shmobster 0.7.2+<sha>
+    agent: <label> (<bot id>) -- shmobster <version>+<sha>
     yolt: 0 inherited allow patterns; 'safe' means YOLT's own rules (#148)
+
+With `logging.path` set, as the example config sets it, these lines are in that
+file, not in the launchd stderr log.
 
 If instead you see any of these, stop and fix before using it:
 
@@ -201,6 +138,7 @@ If instead you see any of these, stop and fix before using it:
 | `git preflight: gh is not logged in` | every channel's `git push` will fail |
 | `gh keeps its token in ~/.config/gh/hosts.yml` | re-run `gh auth login` on a host with a working keychain |
 | `skills: <channel> ignores its skills entry` | that path resolves under a writable root; point it at the catalog clone |
+| `yolt: the classifier clone is at ..., but this release is tested against ...` | a warning, so startup goes on; check out the tag `YOLT_PIN` names, as the line says |
 
 ## Smoke test, in a channel, in this order
 
@@ -239,7 +177,7 @@ If instead you see any of these, stop and fix before using it:
 
 ## Do not
 
-- Run voitta-yolt below 2.0.1 (above).
+- Run voitta-yolt at any tag other than the one `YOLT_PIN` names.
 - Write `~/.claude/yolt/shell.json` to change this agent's behavior -- it is the
   operator's own global config and changes their interactive hook too.
 - Put a channel's `skills` directory inside that channel's writable tree.
@@ -247,6 +185,4 @@ If instead you see any of these, stop and fix before using it:
 
 ## Where to look next
 
-`docs/HANDOFF.md` for what is next and why, `README.md` for how any of it works,
-and the open issues -- #177 (the yolt hold), #23, #62, #140 (the queue), and
-#150-#152, #155's siblings (the security re-audit's remainder).
+`docs/HANDOFF.md` for what is next and why, and `README.md` for how any of it works.

@@ -2127,7 +2127,11 @@ def _copy_edit(channel, message_id, text, people=()):
 def _copy_delete(channel, message_id):
     """summits.set_deleter: delete one of this agent's copies (#781 c). Not
     withheld in an open group: a deletion shows nobody anything."""
-    _call("POST", f"/v1/messages/{message_id}/delete", {})
+    try:
+        _call("POST", f"/v1/messages/{message_id}/delete", {})
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:          # gone already is done
+            raise
 
 
 for _m in _CHECKED_MEDIA:

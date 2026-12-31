@@ -60,6 +60,8 @@ _EDITORS = {}             # medium -> fn(channel, id, text, people): True when t
 _DELETERS = {}            # medium -> fn(channel, id): deletes this agent's own message there
 _GONE = {}                # (channel, message) -> True: a question deleted before its copy went (#781 c)
 _GONE_MAX = 500
+_UNDELETED = "summit_undeleted"   # [[member, id]]: copies whose deletion failed, tried again (#808 review)
+_UNDELETED_MAX = 200
 _PREPARERS = {}           # medium -> fn(files): makes the files ready to post, before the check that lets them go
 # Where a copy's text had a real mention of a person (#781 b2): the poster puts a
 # mention there, or the person's name. Each comes with its person id, in order.
@@ -406,7 +408,7 @@ def edit(channel, message, who, question, mentioned=()):
             if len(ids) == 1 and medium in _EDITORS and _EDITORS[medium](c, ids[0], text, people):
                 continue
             for i in ids:
-                _DELETERS.get(medium, lambda *_: None)(c, i)
+                _delete_copy(c, i)
             if not still(c):
                 return
             place = (e.get("places") or {}).get(c)
@@ -415,10 +417,30 @@ def edit(channel, message, who, question, mentioned=()):
             _note_copy(e["id"], channel, message, c, new)
             if (channel, message) in _GONE:   # deleted while the new copy was going out
                 for i in new:
-                    _DELETERS.get(medium, lambda *_: None)(c, i)
+                    _delete_copy(c, i)
                 return
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others
             logging.exception("summit %s: could not follow an edit into %s", name, c)
+
+
+def _delete_copy(c, i):
+    """Delete copy `i` in `c`; one that fails is kept, and tried again at the next summit event."""
+    if _medium(c) not in _DELETERS:
+        return
+    try:
+        _DELETERS[_medium(c)](c, i)
+    except Exception:  # noqa: BLE001 -- kept for the next try
+        logging.warning("summit: could not delete a copy in %s; will try again", c, exc_info=True)
+        state.update(_UNDELETED, lambda rows: ([r for r in (rows or []) if r != [c, i]] + [[c, i]])[-_UNDELETED_MAX:], [])
+
+
+def _retry_deletes():
+    """The copies whose deletion failed before, tried once more each."""
+    rows = []
+    state.update(_UNDELETED, lambda r: (rows.extend(r or []), [])[1], [])
+    for c, i in rows:
+        if _medium(c) in _DELETERS:
+            _delete_copy(c, i)
 
 
 def delete(channel, message):
@@ -427,13 +449,11 @@ def delete(channel, message):
     nobody anything, and a copy left behind is the question kept."""
     gone(channel, message)
     name, _ = _members(channel)
+    _retry_deletes()
     e, copies = _copies_of(channel, message)
     for c, ids in copies.items():
         for i in ids:
-            try:
-                _DELETERS[_medium(c)](c, i)
-            except Exception:  # noqa: BLE001 -- the others still go
-                logging.exception("summit %s: could not delete a copy in %s", name, c)
+            _delete_copy(c, i)
 
 
 def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=(), mentioned=(),
@@ -450,6 +470,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
     `files` came with the question and `answer_files` are the ones the answer
     sent, such as an image (#781 b3): each goes with its own copy."""
     name, others = _members(channel)
+    _retry_deletes()
     if not others or not (answer or answer_files):
         return
     why = _stopped([channel] + others)
@@ -506,7 +527,7 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                     _note_copy(record_id, channel, message, c, ids)
                     if (channel, message) in _GONE:   # deleted while this copy was going out
                         for i in ids:
-                            _DELETERS.get(_medium(c), lambda *_: None)(c, i)
+                            _delete_copy(c, i)
                         return
                 # On Slack, the first copy into a channel starts the exchange's thread
                 # there. Elsewhere the answer's copy does not quote the question's: it may

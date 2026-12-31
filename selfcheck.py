@@ -7280,6 +7280,16 @@ _sm.edit("CS1", "M87", "Al", "y")
 assert [x[0] for x in _log781d] == ["delete", "post", "delete"] and _log781d[-1][2] == "p99", _log781d
 assert "summits.edit(channel" in open("shmobster/gateway_app.py").read().split("asked = (handler.BARE_ADDRESS")[0][-900:], \
     "an edit follows before the turn, which the spending cap can end"
+# a deletion that fails is tried again at the next summit event (#808 review)
+_sm.set_deleter("slack", lambda c, i: (_ for _ in ()).throw(RuntimeError("503")))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): ["p50"])
+_sm.copy("CS1", "Al", "z", "ok", thread="T88", message="M88")
+_sm.delete("CS1", "M88")
+assert state.get("summit_undeleted") == [["CS2", "p50"]], state.get("summit_undeleted")
+_log781d.clear()
+_sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
+_sm.delete("CS1", "M-none")
+assert _log781d == [("delete", "CS2", "p50")] and state.get("summit_undeleted") == [], _log781d
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

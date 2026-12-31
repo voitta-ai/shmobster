@@ -1487,8 +1487,13 @@ Two things then cross between the members:
   address of their `persons` entry, so add it there. Anyone else, an agent included, is
   named and not mentioned, and so is anything typed as `@name`. The answer's mentions
   are names. Who asked is their `persons` name when they have one. An answer the agent
-  gives after an approval is copied too, marked `after an approval`. An answer sent as
-  an image is not copied yet.
+  gives after an approval is copied too, marked `after an approval`.
+- **Files go with their copy.** The files sent with a question, and the ones the
+  agent's answer sends (an image it made, a file), are posted with that copy into each
+  Signal and Matrix member, within the same 5 MB cap a turn's files have; one that
+  cannot be had is named instead. Slack copies name the files and do not post them:
+  this app has no `files:write`, on purpose. A file from Matrix is copied only when
+  the gateway downloaded it, which it does up to its own size cap.
 - **A conversation goes on in the same place in every member.** A follow-up in the
   thread of a question, or in the thread of a copy, or on Signal and Matrix a reply that
   quotes a copy or the agent's answer, is copied where that exchange is in each member:

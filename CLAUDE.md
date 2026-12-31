@@ -128,7 +128,9 @@ does:
   None, answer, thread=)`. A real mention in the question of one of the
   operator's people is `summits.MENTION` in the text, with their `persons` id in
   `mentioned`; the poster gets them as `people` and mentions only such a person
-  who is in its conversation. The poster returns every id it posted and quotes
+  who is in its conversation. Pass the question's files as `files=` and what the
+  answer sent as `answer_files=` (`{"name", "mime", "part", "fetch"}`); a poster
+  that cannot post a file names it. The poster returns every id it posted and quotes
   only this agent's own messages. Skipping it does not look broken: the mode's
   conversations simply never join a summit, or a follow-up lands outside its
   exchange. `summits` owns the closed check and the record; do not repeat either.

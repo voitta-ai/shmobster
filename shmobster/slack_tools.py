@@ -22,7 +22,7 @@ into another channel is the same question."""
 import logging
 import re
 
-from . import config, identity, policy, redact, slack_privacy, summits
+from . import attachments, config, identity, policy, redact, slack_privacy, summits
 
 _MAX_OUTPUT = 4000
 _PERMALINK = re.compile(r"/archives/(C\w+)/p(\d+)")
@@ -250,6 +250,25 @@ def mention_in_copy(client, channel, text, people):
             out.append(f"<@{uid}>" if uid else "@" + (pid or "someone"))
         out.append(chunk)
     retval = "".join(out)
+    return retval
+
+
+def files_line(files):
+    """The line a Slack copy names its files in (#781 b3): this app posts none."""
+    names = [redact.scrub(f.get("name") or "a file") for f in files or []]
+    retval = ("\n[files, not copied here: " + ", ".join(names).replace("&", "&amp;").replace("<", "&lt;")
+              .replace(">", "&gt;") + "]") if names else ""
+    return retval
+
+
+def copy_files(files):
+    """A Slack message's files as summit copies take them (#781 b3): fetched
+    only when a member posts them, with the cap a turn's files have."""
+    retval = []
+    for f in files or []:
+        url = f.get("url_private_download") or f.get("url_private")
+        retval.append({"name": f.get("name") or "a file", "mime": (f.get("mimetype") or "").lower() or None,
+                       "part": None, "fetch": (lambda u=url: attachments._fetch(u)) if url else None})
     return retval
 
 

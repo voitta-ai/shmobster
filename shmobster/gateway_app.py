@@ -1100,6 +1100,25 @@ def _upload(blob, mime, filename):
     return retval
 
 
+# (channel, thread) -> the files this agent sent in the turn under way, for its
+# summit copy (#781 b3): refs to what is already on the gateway, never bytes.
+_SENT_IN_TURN = {}
+_SENT_IN_TURN_LOCK = threading.Lock()
+
+
+def _sent_in_turn(channel, thread, name, mime, part, caption):
+    with _SENT_IN_TURN_LOCK:
+        _SENT_IN_TURN.setdefault((channel, thread), []).append(
+            {"name": name, "mime": mime, "part": part, "fetch": None, "caption": caption or ""})
+
+
+def _take_sent(channel, thread):
+    """The files sent in this thread's turn, once; [] when none."""
+    with _SENT_IN_TURN_LOCK:
+        retval = _SENT_IN_TURN.pop((channel, thread), [])
+    return retval
+
+
 def send_image(channel, path, caption="", thread=_THREAD):
     """The send_image tool: a status line for the model, never raising."""
     image, why = _image_file(channel, path)
@@ -1123,6 +1142,7 @@ def send_image(channel, path, caption="", thread=_THREAD):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
+    _sent_in_turn(channel, thread, filename, mime, part, redact.scrub(caption or ""))
     kept, why = _keep_sent(channel, blob, path, part.get("attachment_id"))
     retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation; "
               + (f"a copy of what was sent is at {kept}" if kept else f"no copy was kept: {why}")
@@ -1162,6 +1182,7 @@ def send_file(channel, path, caption="", thread=_THREAD):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
+    _sent_in_turn(channel, thread, filename, mime, part, redact.scrub(caption or ""))
     retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation as a file. "
               "The file and its caption are your message. End the turn with an empty answer "
               "unless you have more to say than the caption did; never a reply that only "
@@ -1999,7 +2020,7 @@ for _m in _CHECKED_MEDIA:
     # adapter addresses its agent by `@localpart` typed as text (#791 review), so
     # a word joiner after every @ keeps it readable and addressed to nobody,
     # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
-    summits.set_poster(_m, lambda channel, text, place, people: _copy_post(channel, text, place, people))
+    summits.set_poster(_m, lambda channel, text, place, people, files: _copy_post(channel, text, place, people, files))
 
 
 _IDENTITIES = {}          # person id -> (when read, its addresses), for summit mentions
@@ -2073,7 +2094,40 @@ def _copy_rendered(channel, text, people):
     return retval
 
 
-def _copy_post(channel, text, place, people=()):
+def _ready_files(files):
+    """summits.set_preparer: fetch and store what is not on the gateway yet."""
+    _copy_parts(files)
+
+
+for _m in _CHECKED_MEDIA:
+    summits.set_preparer(_m, _ready_files)
+
+
+def _copy_parts(files):
+    """(gateway file parts, the names of those that could not be had) for a
+    copy's files (#781 b3). One already on the gateway is sent again as it is;
+    any other is fetched, capped like a turn's, and stored once, so the next
+    member gets the same part."""
+    parts, missing = [], []
+    for f in files or []:
+        if not f.get("part") and f.get("fetch"):
+            try:
+                blob = f["fetch"]()
+                if len(blob) > attachments._MAX_BYTES:
+                    raise ValueError("too large")
+                f["part"] = _upload(blob, f.get("mime") or "application/octet-stream", f.get("name") or "file")
+            except Exception as exc:  # noqa: BLE001 -- named, not lost, and the copy still goes
+                logging.warning("summit: could not copy a file into the gateway: %s", type(exc).__name__)
+                f["fetch"] = None
+        if f.get("part"):
+            parts.append(f["part"])
+        else:
+            missing.append(redact.scrub(f.get("name") or "a file"))
+    retval = (parts, missing)
+    return retval
+
+
+def _copy_post(channel, text, place, people=(), files=()):
     """A summit copy into a gateway conversation: the ids posted. It quotes this
     agent's newest message of the exchange there, which keeps it in a Matrix
     thread or on a Signal quote chain, and nothing else: the gateway routes an
@@ -2083,15 +2137,27 @@ def _copy_post(channel, text, place, people=()):
     last = (place or {}).get("last")
     thread = (place or {}).get("thread") or _THREAD
     text, ids = _copy_rendered(channel, text, people)
+    parts, missing = _copy_parts(files)
+    if missing:
+        text += "\n[files not copied: " + ", ".join(missing).replace("@", "@\u2060") + "]"
     if last:
-        outcome = send(channel, text, reply_to=last, thread=thread, mentions=ids, sent=sent)
+        outcome = send(channel, text, reply_to=last, thread=thread, mentions=ids, sent=sent, files=parts or None)
         # Posted again only when its first piece was refused, so nothing of it is
         # out: a piece that may have gone through would be posted twice (#796 review).
         if outcome != "rejected" or sent:
             return [i for i in sent if i]
     # No message of its own to quote, or the quote was refused: in the
     # conversation's timeline, outside any thread, rather than not at all.
-    send(channel, text, mentions=ids, sent=sent)
+    # After a refusal, the words only, with the files named: the refusal may be
+    # for a file, and no file goes out but right after the summit's check (#806 review).
+    names = [redact.scrub(f.get("name") or "a file") for f in files or [] if f.get("part")]
+    bare = text + ("\n[files not copied: " + ", ".join(names).replace("@", "@\u2060") + "]" if names else "")
+    if last and parts:
+        text, parts = bare, []
+    outcome = send(channel, text, mentions=ids, sent=sent, files=parts or None)
+    # A refused post with files: the words again, the files named (#806 review).
+    if outcome == "rejected" and not sent and parts:
+        send(channel, bare, mentions=ids, sent=sent)
     retval = [i for i in sent if i]
     return retval
 
@@ -2298,6 +2364,8 @@ def _turn(data):
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
         reply, said = handler.failure_line(exc), None
+    # Taken whatever the turn's outcome, so none is left to a later turn's copy.
+    sent_files = _take_sent(channel, thread)
     if reply is None:    # past the spending cap, and told so this hour (#496)
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
@@ -2310,10 +2378,21 @@ def _turn(data):
     who = identity.mention(user, channel).lstrip("@") if user else "an app"
     if reply:
         mirror_out(channel, who, text, reply)
-    if reply and said is not None:
-        summits.copy(channel, who, said, reply.replace(summits.MENTION, ""), thread=None if thread == _THREAD else thread,
+    # What the answer sent as files, an image say, goes with its copy, the
+    # captions as its words when it said nothing else (#781 b3).
+    answer = reply or "\n".join(f["caption"] for f in sent_files if f["caption"])
+    if (reply or sent_files) and said is not None:
+        # Sent on only when the gateway says how large it is, within a turn's cap (#806 review).
+        asked_files = [{"name": p.get("filename") or "a file", "mime": p.get("content_type"),
+                        "part": {"type": "file", "attachment_id": p["attachment_id"]}, "fetch": None}
+                       if p.get("attachment_id") and not p.get("missing")
+                       and isinstance(p.get("size"), int) and 0 <= p["size"] <= attachments._MAX_BYTES else
+                       {"name": p.get("filename") or "a file", "part": None, "fetch": None}
+                       for p in _files(data)]
+        summits.copy(channel, who, said, answer.replace(summits.MENTION, ""),
+                     thread=None if thread == _THREAD else thread,
                      message=data["message_id"], quoted=data.get("reply_to"), answer_ids=answer_ids,
-                     mentioned=mentioned)
+                     mentioned=mentioned, files=asked_files, answer_files=sent_files)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):
@@ -2420,16 +2499,21 @@ def _resume(channel, req_id, req, approved, result, user, surface):
                     _post_waiting(channel, req_id, details, waiting, thread)
                 return
             answer_ids = []
+            sent_files = _take_sent(channel, thread)
+            outcome = "ok"
             if reply:         # "": the answer went out as an image and its caption (#471)
                 outcome = send(channel, reply, thread=thread, sent=answer_ids)
-                # Copied only when it went out here: a withheld answer goes nowhere (#781).
-                if outcome == "ok":
-                    summits.copy(channel, None, None, reply, thread=None if thread == _THREAD else thread,
-                                 answer_ids=answer_ids)
+            # Copied only when it went out here: a withheld answer goes nowhere (#781).
+            if outcome == "ok" and (reply or sent_files):
+                summits.copy(channel, None, None,
+                             reply or "\n".join(f["caption"] for f in sent_files if f["caption"]),
+                             thread=None if thread == _THREAD else thread,
+                             answer_ids=answer_ids, answer_files=sent_files)
             _post_pending(channel, surface, thread)
         except Exception:
             logging.exception("gateway: could not resume after [%s]", req_id)
     finally:
+        _take_sent(channel, thread)   # whatever is left goes to no later turn's copy (#806 review)
         _pin(channel, thread, -1)
 
 

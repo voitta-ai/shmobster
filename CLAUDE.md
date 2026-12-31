@@ -121,6 +121,14 @@ does:
   than guess. Skipping it does not break anything visibly: a `roast` in such a
   conversation's entry does nothing. Do not keep a schedule or a record yourself --
   `roast` strikes each one off before it is posted, so that a restart cannot repeat it.
+- **Summits (#781)** -- register `summits.set_reader`, `set_checker` and
+  `set_poster` for the mode's conversations, and after a turn's answer is out,
+  call `summits.copy(channel, who, question, answer, thread=, message=, quoted=,
+  answer_ids=)`; after a resumed answer, `summits.copy(channel, None, None,
+  answer, thread=)`. The poster returns every id it posted and quotes only this
+  agent's own messages. Skipping it does not look broken: the mode's
+  conversations simply never join a summit, or a follow-up lands outside its
+  exchange. `summits` owns the closed check and the record; do not repeat either.
 - **Identity** -- resolve the agent label and self id before serving, so history
   can be labelled by real speaker (#60).
 - **Version reporting** -- the build string comes from `shmobster.build()`; do

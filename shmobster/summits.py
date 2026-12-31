@@ -11,13 +11,21 @@ read (`set_reader`), checked (`set_checker`) and posted to (`set_poster`).
 
 While any member is open, or cannot be checked, the whole summit stops: no
 member is shown the others and nothing is copied, and a turn is told why.
-Silence would read as a quiet day. Nothing is stored. Every turn checks and
-reads the members again."""
+Silence would read as a quiet day. Every turn checks and reads the members
+again.
+
+What is stored is where each exchange went (`_RECORD`): message ids and thread
+keys, never words or names, so that a follow-up in a thread, or a reply that
+quotes a copy, goes on in the same place in every member. On Signal and Matrix
+a copy quotes only this agent's own messages there: the gateway routes the
+answer to a quote back to whoever sent the quoted one, and an agent whose
+message was quoted would be woken by it."""
 import datetime
 import logging
+import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
 
-from . import config, identity, policy, redact
+from . import config, identity, policy, redact, state
 
 MESSAGES = 25             # the newest of each member, and at most this much of them
 _MESSAGE_CHARS = 1500
@@ -46,7 +54,10 @@ _STOPPED = (
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="summit-read")
 _READERS = {}             # medium -> fn(channel, asker), set by that transport
 _CHECKERS = {}            # medium -> fn(channel): None when closed, else the reasons
-_POSTERS = {}             # medium -> fn(channel, text)
+_POSTERS = {}             # medium -> fn(channel, text, place): the ids posted
+_RECORD = "summit_exchanges"
+_RECORD_MAX = 300         # exchanges; the oldest is dropped
+_IDS_MAX = 40             # message ids of one exchange in one member
 
 
 def set_reader(medium, fn):
@@ -64,7 +75,12 @@ def set_checker(medium, fn):
 
 
 def set_poster(medium, fn):
-    """How a transport posts a copy into one of its conversations: `fn(channel, text)`."""
+    """How a transport posts a copy into one of its conversations:
+    `fn(channel, text, place)` returns the ids of every message it posted, in
+    order, and [] when nothing went out. `place` is the exchange's record in
+    that conversation, or None for a new one: `thread`, a thread to post in,
+    and `last`, this agent's newest message of the exchange there, which is the
+    only message a copy may quote."""
     _POSTERS[medium] = fn
 
 
@@ -209,10 +225,65 @@ def prompt_block(channel):
     return retval
 
 
-def copy(channel, who, question, answer):
+def _find(entries, name, channel, thread, quoted):
+    """The exchange of this summit that a message in `channel` goes on, or None:
+    one in the same thread there, or one that holds the message it quotes."""
+    for e in reversed(entries):
+        place = e["places"].get(channel)
+        if e["name"] != name or not place:
+            continue
+        if (thread and place.get("thread") == thread) or (quoted and quoted in place.get("ids", [])):
+            return e
+    return None
+
+
+def _place(channel, thread, quoted, name):
+    """(record id, {member: place}) of the exchange this message goes on, made
+    when there is none. Under the state lock, so two turns in one thread share one."""
+    found = {}
+
+    def fn(entries):
+        entries = [e for e in (entries or []) if isinstance(e, dict) and isinstance(e.get("places"), dict)]
+        e = _find(entries, name, channel, thread, quoted)
+        if e is None:
+            e = {"id": uuid.uuid4().hex, "name": name, "places": {channel: {"thread": thread, "ids": []}}}
+            entries.append(e)
+        found.update(id=e["id"], places={c: dict(p) for c, p in e["places"].items()})
+        retval = entries[-_RECORD_MAX:]
+        return retval
+
+    state.update(_RECORD, fn, [])
+    retval = (found.get("id"), found.get("places", {}))
+    return retval
+
+
+def _note(record_id, channel, thread, ids):
+    """Add `ids` posted into `channel` to the exchange's record; `thread`, when
+    given, is the one it goes on in there."""
+    if not ids and not thread:
+        return
+
+    def fn(entries):
+        entries = entries or []
+        for e in entries:
+            if isinstance(e, dict) and e.get("id") == record_id:
+                place = e["places"].setdefault(channel, {"thread": None, "ids": []})
+                place["thread"] = place.get("thread") or thread
+                place["ids"] = (place.get("ids", []) + [i for i in ids if i])[-_IDS_MAX:]
+                place["last"] = ids[-1] if ids else place.get("last")
+        return entries
+
+    state.update(_RECORD, fn, [])
+
+
+def copy(channel, who, question, answer, thread=None, message=None, quoted=None, answer_ids=()):
     """The question put to the agent in `channel` and its answer, posted into
     every other member of its summit (#781), each marked as a copy so that no
-    history reads it as said there. Nothing while the summit is stopped."""
+    history reads it as said there. Nothing while the summit is stopped.
+    `thread` is the thread the turn ran in, `message` the question's own id,
+    `quoted` the message it quotes, and `answer_ids` the ids of the answer as
+    posted: they place a follow-up in the same exchange. `who` None is an answer
+    after an approval, which has no question of its own."""
     name, others = _members(channel)
     if not others or not answer:
         return
@@ -221,12 +292,25 @@ def copy(channel, who, question, answer):
         logging.warning("summit %s: not copying from %s: %s", name, channel, why)
         return
     where = _label(channel)
+    record_id, places = _place(channel, thread, quoted, name)
+    _note(record_id, channel, thread, [i for i in (message, *answer_ids) if i])
     # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
-    question, answer = redact.scrub(question), redact.scrub(answer)
+    texts = ([f"{identity.MIRRORED} from {where}: _{who} asked:_ {redact.scrub(question)}"] if who is not None else []) \
+        + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")
+           + redact.scrub(answer)]
+    # Only the members of now: an exchange recorded for one that has left goes nowhere.
     for c in others:
+        place = places.get(c)
         try:
-            _POSTERS[_medium(c)](c, f"{identity.MIRRORED} from {where}: _{who} asked:_ {question}")
-            _POSTERS[_medium(c)](c, f"{identity.MIRRORED} from {where}: {answer}")
+            for text in texts:
+                ids = _POSTERS[_medium(c)](c, text, place) or []
+                _note(record_id, c, None, ids)
+                # On Slack, the first copy into a channel starts the exchange's thread
+                # there. Elsewhere the answer's copy does not quote the question's: it may
+                # not have reached the platform yet, and a quote needs its platform id.
+                if ids and _medium(c) == "slack" and not (place or {}).get("thread"):
+                    place = {"thread": ids[0], "ids": ids, "last": ids[-1]}
+                    _note(record_id, c, ids[0], [])
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others their copy
             logging.exception("summit %s: could not copy into %s", name, c)
 

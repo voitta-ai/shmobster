@@ -6932,7 +6932,8 @@ state._PATH, config.TRUSTED_USERS = _saved_q
 # crosses either way and the turn is told why. `room` is retired.
 from shmobster import summits as _sm  # noqa: E402
 _savedsm = (config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS, dict(_sm._READERS), dict(_sm._CHECKERS),
-            dict(_sm._POSTERS))
+            dict(_sm._POSTERS), state._PATH)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": " acme "},
                            "matrix:acme": {"summit": "acme"}, "CS9": {"room": "acme"}}
 config.ALLOW_OPEN_CHANNELS = []
@@ -6940,7 +6941,7 @@ _postsm, _readsm, _opensm = [], [], {}
 for _med in ("slack", "signal", "matrix"):
     _sm.set_reader(_med, lambda c, asker: (_readsm.append(c), ([(1.0, "Bob", "said in " + c, [])], None))[1])
     _sm.set_checker(_med, lambda c: _opensm.get(c))
-    _sm.set_poster(_med, lambda c, t: _postsm.append((c, t)))
+    _sm.set_poster(_med, lambda c, t, place: (_postsm.append((c, t)), [f"id{len(_postsm)}"])[1])
 assert policy.summit("signal:acme") == "acme" and policy.summit("CS9") is None, "room is read by nothing"
 _sm.copy("CS1", "Alice", "what broke?", "the build")
 assert sorted({c for c, _ in _postsm}) == ["matrix:acme", "signal:acme"] and len(_postsm) == 4, _postsm
@@ -6997,11 +6998,69 @@ assert "`room` is retired in CS9" in _logsm.getvalue() and "are one" in _logsm.g
 assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <https://y.test>") == \
     "see the doc (https://x.test/a) in #ops & https://y.test"
 assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
-assert "summits.copy(channel, who, said, reply)" in open("shmobster/gateway_app.py").read()
+assert "summits.copy(channel, who, said, reply, thread=" in open("shmobster/gateway_app.py").read()
 assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
 
+# 781b) Where each exchange went is recorded, ids only, so a follow-up in its thread
+# or a reply that quotes a copy goes on in the same place in every member.
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+_placesm = []
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"},
+                           "CS2": {"summit": "acme"}}
+for _med in ("slack", "signal"):
+    _sm.set_poster(_med, lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+_sm.copy("CS1", "Alice", "what broke?", "the build", thread="T1", message="T1")
+assert [(c, p) for c, _, p in _placesm] == [
+    ("CS2", None), ("CS2", {"thread": "CS2-1", "ids": ["CS2-1"], "last": "CS2-1"}),
+    ("signal:acme", None), ("signal:acme", None)], "Slack threads the answer under its question; Signal quotes no fresh copy"
+_cs2 = [None, {"thread": "CS2-1"}]
+_sigids = ["signal:acme-3", "signal:acme-4"]
+# a follow-up in the same Slack thread: Signal quotes this agent's newest copy, Slack stays in its thread
+_placesm.clear()
+_sm.copy("CS1", "Alice", "and now?", "fixed", thread="T1", message="T1b")
+_p = {c: p for c, _, p in _placesm[::2]}
+assert _p["signal:acme"]["last"] == _sigids[-1] and _p["CS2"]["thread"] == _cs2[1]["thread"], _placesm
+# someone on Signal quotes a copy: the answer goes into Slack's thread
+_placesm.clear()
+_sm.copy("signal:acme", "Bob", "why?", "a flaky test", message="m9", quoted=_sigids[0], answer_ids=["m10"])
+assert {c: (p or {}).get("thread") for c, _, p in _placesm} == {"CS1": "T1", "CS2": _cs2[1]["thread"]}, _placesm
+# and the next Slack follow-up quotes this agent's own answer there, not Bob's question
+_placesm.clear()
+_sm.copy("CS1", "Alice", "ok?", "ok", thread="T1", message="T1c")
+assert [p["last"] for c, _, p in _placesm if c == "signal:acme"][0] == "m10", _placesm
+# an answer after an approval: one copy, said to be one, in the same place
+_placesm.clear()
+_sm.copy("CS1", None, None, "done", thread="T1")
+assert [t.split(": ", 1)[0] for _, t, _ in _placesm] == [identity.MIRRORED + " from Slack channel CS1, after an approval"] * 2
+assert all(p and p.get("thread") or p.get("last") for _, _, p in _placesm), _placesm
+# a member that left: its record routes nowhere; a new exchange starts fresh, and no words are kept
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.copy("CS1", "Alice", "x", "y", thread="T1", message="T1d")
+assert {c for c, _, _ in _placesm} == {"signal:acme"}, _placesm
+_placesm.clear()
+_sm.copy("CS1", "Alice", "x", "y", thread="T7", message="T7")
+assert [p for _, _, p in _placesm] == [None, None], _placesm
+assert "broke" not in open(state._PATH).read() and "Alice" not in open(state._PATH).read()
+# the gateway's poster quotes only its own message, and drops a refused quote, not the copy
+_gwcalls781 = []
+_gwsend781 = _gw566.send
+def _gwfake781(channel, text, reply_to=None, sent=None, **kw):
+    _gwcalls781.append(reply_to)
+    if reply_to:
+        return "rejected"
+    sent.append("g1")
+    return "ok"
+_gw566.send = _gwfake781
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10", "thread": None}) == ["g1"] and _gwcalls781 == ["m10", None]
+_gwcalls781.clear()
+assert _gw566._copy_post("signal:acme", "t", None) == ["g1"] and _gwcalls781 == [None]
+_gw566.send = _gwsend781
+assert "summits.copy(channel, None, None, slack_tools.plain(reply), thread=thread_ts)" in open("shmobster/slack_app.py").read()
+
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
-for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
+state._PATH = _savedsm[5]
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:5]):
     _reg.clear()
     _reg.update(_was)
 
@@ -7018,9 +7077,9 @@ identity._NAMERS.pop("acme789")
 # 791) a summit copy into the gateway mentions nobody, and no @name in it addresses an agent
 _gwsent791 = []
 _gwsend791 = _gw566.send
-_gw566.send = lambda channel, text, **kw: _gwsent791.append((text, kw))
+_gw566.send = lambda channel, text, **kw: _gwsent791.append((text, {"mentions": kw["mentions"]}))
 _sm791 = __import__("shmobster.summits", fromlist=["_POSTERS"])
-_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test")
+_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test", None)
 _gw566.send = _gwsend791
 assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": False})], _gwsent791
 

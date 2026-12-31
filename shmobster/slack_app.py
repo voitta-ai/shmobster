@@ -845,6 +845,8 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             return
         if reply:
             client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
+            # Into the other members of its summit too (#781), after it went out here.
+            summits.copy(channel, None, None, slack_tools.plain(reply), thread=thread_ts)
         # The resumed turn can park the next step, so its cards need posting
         # too -- otherwise the task stops one command later, for the same
         # reason it used to stop here.
@@ -1140,7 +1142,8 @@ def _serve(event, say, client, logger, late):
     # And into the other members of its summit (#781), as plain words.
     if reply and not failed:
         who = identity.handle(f"slack:{asker}") if asker else "an app"
-        summits.copy(channel, who, slack_tools.plain(event.get("text", "")), slack_tools.plain(reply))
+        summits.copy(channel, who, slack_tools.plain(event.get("text", "")), slack_tools.plain(reply),
+                     thread=thread_ts, message=event.get("ts"))
 
 
 def _ask_again(event, client, age):
@@ -1520,8 +1523,10 @@ def main():
     summits.set_checker("slack", lambda channel: slack_privacy.closed(app.client, channel))
     # Escaped and unformatted: a copy's words are not this agent's, so they may not
     # @channel or disguise a link, in Slack's markup or in Markdown (#785 review).
-    summits.set_poster("slack", lambda channel, text: app.client.chat_postMessage(
-        channel=channel, text=text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), mrkdwn=False))
+    # In the exchange's thread when it has one there; the ts posted is its id.
+    summits.set_poster("slack", lambda channel, text, place: [app.client.chat_postMessage(
+        channel=channel, text=text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), mrkdwn=False,
+        **({"thread_ts": place["thread"]} if (place or {}).get("thread") else {}))["ts"]])
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:

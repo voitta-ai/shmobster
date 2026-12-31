@@ -1451,8 +1451,19 @@ Two things then cross between the members:
   others**, marked `↪ mirrored from Slack #studio` (or `Signal "team"`, or
   `Matrix "team"`), with who asked. Nothing else said in a member is posted elsewhere. A
   turn that failed is not copied, and nor is a turn for an edited message. Copies are
-  plain text: mentions become names and links show their address. They are posted at the
-  top level, not in a thread.
+  plain text: mentions become names and links show their address. An answer the agent
+  gives after an approval is copied too, marked `after an approval`. An answer sent as
+  an image is not copied yet.
+- **A conversation goes on in the same place in every member.** A follow-up in the
+  thread of a question, or in the thread of a copy, or on Signal and Matrix a reply that
+  quotes a copy or the agent's answer, is copied where that exchange is in each member:
+  in Slack, the thread the first copy started (the answer's copy goes in the question
+  copy's thread); in a Matrix thread, in that thread; elsewhere on Signal and Matrix, as
+  a reply quoting the agent's newest message of the exchange there. A copy quotes only
+  the agent's own messages, since a quote of someone else's would wake them. What is
+  kept for this is message ids and thread ids, for the last 300 exchanges, in the state
+  file; never words or names. A follow-up that quotes nothing on Signal starts a new
+  exchange, and so does an answer after an approval there.
 - **A turn in one member also sees the newest messages of the others**, with the place,
   the time and the speaker. For each member that is at most 25 messages, 1500 characters
   of any one, and about 12000 characters together. Copies are left out of what is read,

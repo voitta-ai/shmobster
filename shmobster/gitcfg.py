@@ -82,5 +82,6 @@ def preflight():
     if rc is None:
         retval.append("gh is not runnable; git over https has no credential helper")
     elif rc != 0:
-        retval.append("gh is not logged in to github.com; git push will fail in every channel")
+        retval.append("gh is not logged in to github.com on this host; git push will fail in every "
+                      "channel that has no GH_TOKEN in its env")
     return retval

@@ -136,7 +136,8 @@ Then give the DM channel (`D...`) a policy, or accept `default_policy`.
 One the manifest deliberately leaves out:
 
 - **`users:read`** -- needed for three things. The `slack_member` tool uses it
-  to say whose a member id is (a person, an app, a deleted account); without
+  to say whose a member id is (a person, an app, a deleted account), in a
+  turn that a trusted user started; without
   it the tool answers that the scope is missing. [The weekly roast](../README.md#the-weekly-roast)
   uses it to tell people from bots; without it, a Slack channel with a `roast`
   gets none, and the log says `missing_scope`. And if you leave `agent.label`

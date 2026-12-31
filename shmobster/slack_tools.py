@@ -76,7 +76,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "slack_member",
-            "description": "Say who a Slack member id (U... or W...) belongs to: the name, a person or an app, and whether the account is deleted. Use it when a message tags an id that nobody here answers to, or when someone asks whose id it is.",
+            "description": "Say who a Slack member id (U... or W...) belongs to: the name, a person or an app, and whether the account is deleted. Use it when a message tags an id that nobody here answers to, or when someone asks whose id it is. It answers only in a turn that a trusted user started.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -357,7 +357,16 @@ def dispatch(name, args, client, ctx=None):
     target = args.get("channel_id") or here
     try:
         if name == "slack_member":
-            # No channel in it: a member id is the workspace's, not a conversation's.
+            # No channel in it: a member id is the workspace's, not a
+            # conversation's, so the scope check below has nothing to hold on
+            # to. Trust is the gate instead (#800 review): the id may belong to
+            # someone outside this conversation, whom a guest here could not
+            # look up in Slack, and the name that comes back is that member's
+            # own text.
+            if not config.is_trusted((ctx or {}).get("user_id"), here):
+                retval = ("slack_member: only a trusted user's request may look a member up, and this "
+                          "turn's asker is not one. Nothing was looked up.")
+                return retval
             retval = _member(client, args.get("user_id", ""))
             return retval
         if name == "slack_read_permalink":

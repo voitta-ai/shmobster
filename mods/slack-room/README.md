@@ -121,7 +121,7 @@ No message is run twice. So one that was still waiting behind another when the m
 
 ## If it does not answer
 
-1. Look for *Slack can message this session* above the prompt. If it is not there, type `/slack-connect`. That starts
+1. Look for *Slack can message this session (slack-room ...)* above the prompt. If it is not there, type `/slack-connect`. That starts
    from now, so send your message again.
 2. If the line is there, check that your message mentions the bot, and that your Slack ID is in `people`. Only in a thread
    that began with a message to the bot, or from it, can you leave the mention out.
@@ -130,6 +130,18 @@ No message is run twice. So one that was still waiting behind another when the m
    and needs Claude Code's scheduled jobs to be on. Every job that starts like that counts as the mod's own, also one that
    you added, and is removed when you disconnect.
 4. A line in the session that starts with `disconnected:` or `not connected to Slack any more` gives the reason.
+
+## Which version runs
+
+The version of the mod that is loaded, which can be older than one that was downloaded until the app is restarted, shows
+in three places:
+
+- In the session, in the line above the prompt: *Slack can message this session (slack-room 0.7.1)*.
+- In the answer to `/slack-connect`.
+- In Slack: mention the bot with only the word `version`, from a person in `people`. The mod answers
+  `slack-room 0.7.1` itself, without a turn. A session on 0.7.0 or older has no such answer, so Claude replies on its own
+  terms. Telling those apart: 0.7.0 keeps a scheduled job that starts with `Keep-alive for the Slack connection`; 0.6.0
+  does not.
 
 ## Check a machine first
 

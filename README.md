@@ -332,7 +332,8 @@ One instance per machine (each its own Slack app + config):
 2. `python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`.
    The interpreter must be Python 3.12 or newer, because CI runs 3.12 and the lock is
    resolved for it. The `python3` that ships with macOS is older, and pip then fails
-   with `No matching distribution found for aiohappyeyeballs==2.7.1`. Install a newer
+   with `No matching distribution found for` the first locked package that needs a
+   newer Python (`aiohappyeyeballs==2.7.1` when this was written). Install a newer
    Python, for example with `brew install python@3.12`.
 3. Create the Slack app ([docs/slack.md](docs/slack.md)) -> bot + app tokens.
 4. `cp examples/shmobster-config-example.json shmobster-config.json` and fill:

@@ -87,7 +87,7 @@ platform:    macOS            # sandbox-exec is required, and fail-closed
 python:      "3.12+"          # CI pins 3.12
 entrypoint:  .venv/bin/python -m shmobster.slack_app
 check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test surface
-service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
+service:     deploy/service.sh {install,update,upgrade,restart,status,logs,secrets,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
   - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.5
@@ -96,10 +96,10 @@ files:
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
   state:        shmobster-state.json        # $SHMOBSTER_STATE        gitignored, chmod 600
   trajectories: trajectories/<channel>/<date>.jsonl   # $SHMOBSTER_TRAJECTORIES
-  logs:         logs/shmobster.{out,err}.log
+  logs:         logging.path (the example sets logs/shmobster.log); logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
+  - voitta-ai/voitta-yolt, at the tag YOLT_PIN names in shmobster/yolt_gate.py   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -254,13 +254,15 @@ service. The long form is the sections below; this is the short form for
 someone who has done it before.
 
     git clone https://github.com/voitta-ai/shmobster && cd shmobster
+    git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # the latest release
     git clone https://github.com/voitta-ai/voitta-yolt ../voitta-yolt   # the exec classifier
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    git -C ../voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag this release pins
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt   # Python 3.12 or newer
     cp examples/shmobster-config-example.json shmobster-config.json
     cp examples/shmobster-policies-example.json shmobster-policies.json
     chmod 600 shmobster-config.json shmobster-policies.json
     # create the Slack app from deploy/slack-app-manifest.yaml, then fill both files
-    .venv/bin/python selfcheck.py                  # offline sanity
+    .venv/bin/python selfcheck.py                  # offline; ends with "selfcheck OK", exit 0
     .venv/bin/python -m shmobster.slack_app        # foreground; launchd for real use
 
 ### Talking to it
@@ -308,28 +310,41 @@ What that feels like in practice:
   that way; the trusted list is file-only.
 - **It knows which build it is.** Ask it.
 
-Not yet: arbitrary URLs (#62).
+How a pasted URL is read is in [Reading a URL (#62)](#reading-a-url-62); a channel that
+should read any public page sets `read_domains`.
 
 ### New instance setup
 
 One instance per machine (each its own Slack app + config). **Bringing one up
 on a second machine: [docs/NEW-MACHINE.md](docs/NEW-MACHINE.md)** -- the same
-steps plus what is true right now, which log lines to expect on first boot, the
-smoke test, and why the voitta-yolt pin is what it is.
+steps plus the config keys and hand steps that a first install needed, which log
+lines to expect on first boot, and the smoke test.
 
 One instance per machine (each its own Slack app + config):
 
-1. Clone this repo and [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
-   (the exec classifier), and check yolt out at the tag `yolt_gate.YOLT_PIN`
-   names: `git -C /path/to/voitta-yolt checkout --detach v3.1.0`.
-2. `python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`
+1. Clone this repo and check out its latest release tag, which is what the service
+   runs (`master` can be ahead of it):
+   `git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"`.
+   Then clone [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
+   (the exec classifier) beside it, and check yolt out at the tag that `YOLT_PIN` in
+   `shmobster/yolt_gate.py` names:
+   `git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"`.
+2. `python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`.
+   The interpreter must be Python 3.12 or newer, because CI runs 3.12 and the lock is
+   resolved for it. The `python3` that ships with macOS is older, and pip then fails
+   with `No matching distribution found for` the first locked package that needs a
+   newer Python (`aiohappyeyeballs==2.7.1` when this was written). Install a newer
+   Python, for example with `brew install python@3.12`.
 3. Create the Slack app ([docs/slack.md](docs/slack.md)) -> bot + app tokens.
 4. `cp examples/shmobster-config-example.json shmobster-config.json` and fill:
    Slack tokens, `agent.label`, `channels`, `waterfall` keys, and
    `exec.yolt_classifier` (path to voitta-yolt's `hooks/grammar_classifier.py`).
    Then `chmod 600 shmobster-config.json`. For per-channel policy,
    `cp examples/shmobster-policies-example.json shmobster-policies.json` and fill.
-5. `.venv/bin/python selfcheck.py` (offline sanity).
+5. `.venv/bin/python selfcheck.py` (offline sanity). A pass prints one stdout line,
+   `selfcheck OK -- shmobster <version>+<commit>`, and exits 0. Stderr also carries
+   warnings and logged errors, some with tracebacks; a pass still shows them. A run with
+   no such stdout line, or with a non-zero exit, failed.
 6. Run under launchd (see below), after `deploy/service.sh secrets` has given
    launchd every `${VAR}` the two config files reference.
 
@@ -349,6 +364,14 @@ One JSON config, no `.env`. Copy the example and fill it in:
 
     cp examples/shmobster-config-example.json shmobster-config.json
     chmod 600 shmobster-config.json   # holds secrets; gitignored
+
+The example refers to environment variables that you may not have, and an unset one
+stops startup. A Slack-only install, or one without every provider key, deletes what it
+does not use before its first start: the `gateway` block (`SHMOBSTER_GATEWAY_TOKEN`); the
+`images` block (`OPENAI_API_KEY`; without it the agent cannot draw, and says so); each
+`waterfall` row whose `api_key` variable is not set, leaving at least one row (the first
+row is the primary); and each `env` entry of a channel in the policy file whose variable
+is not set (the example policy names `VERCEL_TOKEN` and `HEROKU_API_KEY`).
 
 `shmobster-config.json` fields:
 
@@ -454,9 +477,9 @@ One JSON config, no `.env`. Copy the example and fill it in:
   landed. CI runs `pip-audit` on every PR and once a day, which is what would
   notice the next one ([Dependency audit](#dependency-audit-586)).
 
-  **Supported range: >= 2.0.1.**
+  **Supported: only the tag `YOLT_PIN` names in `shmobster/yolt_gate.py`.**
 
-  The floor is 2.0.1 for two reasons, one inherited and one new.
+  The version floor first moved to 2.0.1 for two reasons, one inherited and one new.
 
   The inherited one is write targets. Four holes closed between 1.2.0 -- where
   `--no-user-allow` landed -- and 1.6.0, and one of them mattered here:
@@ -574,9 +597,9 @@ for why that matters.
 
 **macOS launchd caveat:** launchd does **not** read `~/.bash_profile`, so a
 service-run shmobster won't see your shell's exports and `${VAR}` expansion fails
-loudly at boot. Put the vars in the launchctl environment (`launchctl setenv VAR
-value`, or a sync tool such as osx-env-sync) or in the plist's
-`EnvironmentVariables`. Four things about that are easy to get wrong, and each
+loudly at boot. Put the vars in the launchctl environment (`deploy/service.sh
+secrets` asks for each one and sets it there, or `launchctl setenv VAR value`) or in
+the plist's `EnvironmentVariables`. Four things about that are easy to get wrong, and each
 one looks like a missing variable:
 
 - **A running service does not see a later `setenv`.** Its environment is a
@@ -627,7 +650,7 @@ machine's channel layout is versioned separately from the token/key config:
   - `cwd` -- commands run here (a channel scoped to a project points at that
     project's dir). A *free-for-all* channel is just `{ "cwd": ... }` with no
     further keys -- nothing to restrict. `~` and `$VARS` are expanded at
-    exec-time, so `"~/g/project"` works.
+    exec-time, so `"~/src/myproject"` works.
   - `github_repos` -- git/gh limited to these `owner/repo` globs (e.g.
     `["your-org/*"]` or a single `["org/repo"]`). Omit for no repo restriction.
     It is the **read** scope, and the write scope too unless `github_write`
@@ -711,7 +734,7 @@ machine's channel layout is versioned separately from the token/key config:
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
     overriding to another profile is blocked. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.
-    `["~/g/OneDrive"]`. Enforced twice: a command whose (expanded) tokens
+    `["~/src/myproject/private"]`. Enforced twice: a command whose (expanded) tokens
     resolve under an excluded path is blocked before it runs, with a reason
     the agent can read; and the path is denied in the channel's sandbox
     profile (#116), which is what catches a symlink or a path the shell
@@ -1237,7 +1260,7 @@ a policy is `set_policy`, trusted users only.
 
 #### Run
 
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py            # offline sanity check
     .venv/bin/python -m shmobster.slack_app  # start the agent (foreground)
 
@@ -1253,11 +1276,17 @@ your own (gitignored) plist from the sample and set the paths:
 
 Then:
 
-    deploy/service.sh restart       # after `git pull`, to load new code (kickstart)
+    deploy/service.sh upgrade       # take this checkout to the latest release, then restart
+    deploy/service.sh restart       # load the code already in this checkout (kickstart)
     deploy/service.sh update        # after editing the plist, re-copy + full reload
     deploy/service.sh status        # pid / state
-    deploy/service.sh logs          # tail logs/shmobster.err.log
+    deploy/service.sh logs          # tail logs/shmobster.err.log (launchd's stderr)
     deploy/service.sh uninstall     # stop + remove
+
+`logs` shows launchd's stderr. When `logging.path` is set, as the example config sets it
+(`logs/shmobster.log`), the agent writes its own log to that file, and the boot banner is
+there rather than in `logs/shmobster.err.log`. An error that stops startup before logging
+is set up goes to stderr, so to see whether the agent started, read both files.
 
 #### An always-on machine, or a laptop (#676)
 
@@ -1308,17 +1337,18 @@ repos at runtime -- voitta-yolt's classifier and redactor
 (`exec.yolt_classifier`) and the skills directories in `skills.paths` (skillz,
 and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
-X" means their `git pull`, not this repo's. In that order:
+X" means their `git pull`, not this repo's. This repo goes first, because its
+release names the yolt tag. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
+    git fetch --tags origin && git merge --ff-only --no-overwrite-ignore "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # this repo, to its latest release
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag yolt_gate.py pins
     git -C /path/to/skillz pull            # and each other skills.paths entry
-    git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
-    git pull && .venv/bin/pip install --require-hashes -r requirements.txt
+    .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py
     deploy/service.sh restart
 
-Same order for a reinstall on a fresh machine: yolt and skillz first, then
-this repo, then the config.
+Same order for a reinstall on a fresh machine: this repo's release first, then
+yolt and skillz, then the config.
 
 `deploy/service.sh upgrade` does this repo's part in one command (#585), for an
 operator other than the maintainer. The script in v0.108.0 to v0.110.0 can stop
@@ -1439,9 +1469,9 @@ file and restart, and they are one summit:
 
 ```json
 "channel_policies": {
-  "C0123456789": {"cwd": "~/g/project", "summit": "studio"},
+  "C0123456789": {"cwd": "~/src/myproject", "summit": "studio"},
   "signal:team": {"link": "C0123456789", "summit": "studio"},
-  "matrix:team": {"cwd": "~/g/project", "summit": "studio"}
+  "matrix:team": {"cwd": "~/src/myproject", "summit": "studio"}
 }
 ```
 
@@ -1664,7 +1694,7 @@ A reject does not hide a refusal. 3.0.0 returned `reject` before running its
 git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
 `deny` a plain push to the default branch gets, and a `github_write_free`
 channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
-command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
+command and lets `deny` outrank `reject`, which is why the pin moved to 3.1.0.
 
 What the pin buys is a tested classifier: the boot asks it about such a shape
 and requires `reject`, rather than trusting the tag the clone is on. It
@@ -1870,7 +1900,8 @@ consumed the request. Unlike the
 own, because a button press can only have come from a human. Note that a click
 bypasses the model entirely: the command output is posted raw, not summarized.
 
-Every command's disposition is logged to `logs/shmobster.err.log` (#97), so a
+Every command's disposition is logged (#97), to the agent's own log when `logging.path`
+is set and to `logs/shmobster.err.log` otherwise, so a
 parked command survives the loss of its card and "did it try that and get
 blocked, or never try?" has an answer:
 

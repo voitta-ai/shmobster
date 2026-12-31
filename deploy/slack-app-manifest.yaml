@@ -1,6 +1,6 @@
 # Create the Shmobster Slack app from this manifest:
 #   api.slack.com/apps -> Create New App -> From an app manifest
-#   -> pick the Method and apparatus workspace -> paste this.
+#   -> pick the workspace the agent will join -> paste this.
 # Then:
 #   - Install to workspace, copy the Bot User OAuth Token (xoxb-)
 #       -> shmobster-config.json  slack.bot_token
@@ -8,9 +8,9 @@
 #       -> copy (xapp-) -> shmobster-config.json  slack.app_token
 #   - Invite the bot into the target channel: /invite @Shmobster
 #
-# These bot scopes are the complete set the loop calls (README, "Slack scopes").
+# These bot scopes are the complete set the loop calls (docs/slack.md, "Slack scopes").
 # An app that predates this file may hold many more; read what it actually has
-# from the X-OAuth-Scopes header (README, "What a live app actually holds") and
+# from the X-OAuth-Scopes header (docs/slack.md, "What a live app actually holds") and
 # trim it down to this list rather than adding to it.
 display_information:
   name: Shmobster
@@ -44,8 +44,8 @@ oauth_config:
       - groups:read
       - mpim:read
 # Direct messages TO the agent are OFF with this manifest (a read-only Messages tab, no
-# message.im event). docs/slack.md, "Direct messages are off", has the lines to change if
-# you want them.
+# message.im event). docs/slack.md, "Direct messages are off with this manifest", has the
+# lines to change if you want them.
 settings:
   socket_mode_enabled: true
   # Approve/Deny buttons on parked commands (#50). Over Socket Mode this needs

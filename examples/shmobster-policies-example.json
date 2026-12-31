@@ -16,10 +16,10 @@
       ],
       "aws_profile": "your-aws-profile",
       "exclude": [
-        "~/g/OneDrive"
+        "~/src/myproject/private"
       ],
       "allow_read": [
-        "~/g/project-data"
+        "~/src/myproject-data"
       ],
       "allow_write": [],
       "env": {
@@ -37,7 +37,7 @@
         "C0123456789"
       ],
       "skills": [
-        "~/g/skillz-private/channels/scoped-channel/skills"
+        "~/src/skills/channels/scoped-channel/skills"
       ]
     }
   },

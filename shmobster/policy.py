@@ -152,7 +152,7 @@ def summit(channel):
 
 
 def cwd_for(policy):
-    # Expand ~ and $VARS at use-time (#54): a policy cwd like "~/g/git.voitta"
+    # Expand ~ and $VARS at use-time (#54): a policy cwd like "~/src/myproject"
     # is stored verbatim (set via chat, JSON, etc.), but subprocess needs a real
     # absolute path -- an unexpanded "~" makes every command fail with ENOENT
     # before it runs.
@@ -1241,7 +1241,7 @@ def _check_exclude(command, policy):
     Not the containment -- that is the sandbox (#116, sandbox.py), which denies
     the same paths in the kernel and so also catches a symlink or a path the
     shell resolves at runtime. This runs first to block the obvious textual
-    cases (`cat ~/g/OneDrive/x`, `cd <excluded>`) with a reason the agent can
+    cases (`cat ~/src/myproject/private/x`, `cd <excluded>`) with a reason the agent can
     read, instead of a bare "Operation not permitted" from the shell."""
     excludes = policy.get("exclude") or []
     if not excludes:

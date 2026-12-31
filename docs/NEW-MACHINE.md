@@ -43,9 +43,11 @@ Recorded from the first install on a machine that was not the maintainer's
 
 - **Secrets into launchd.** Put each secret in the environment under the name
   the config references, then run `deploy/service.sh secrets`. It reads every
-  `${VAR}` that `shmobster-config.json` and `shmobster-policies.json`
-  reference, skips the ones launchd already has, asks for the rest with hidden
-  input, and hands them to launchd (`launchctl setenv`) without echoing them.
+  `${VAR}` that the config and policy files reference (`shmobster-config.json`
+  and `shmobster-policies.json`, or the files that `SHMOBSTER_CONFIG` and
+  `SHMOBSTER_POLICIES` name), skips the ones launchd already has, asks for the
+  rest with hidden input, and hands them to launchd (`launchctl setenv`) without
+  echoing them.
   That lasts until logout or reboot. To make it permanent, sync them into
   launchd at login from your shell profile with a tool of your own, or put them
   in the plist's `EnvironmentVariables`. That plist then

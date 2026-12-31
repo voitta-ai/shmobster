@@ -14,11 +14,13 @@
 #             install its locked dependencies, run selfcheck, and restart --
 #             refusing while a card is open or a turn is running (#585).
 #             `--force` restarts anyway and says what that costs.
-# restart  -- restart the service (use after `git pull` to load new code).
+# restart  -- restart the service, to load the code in this checkout (`upgrade`
+#             restarts on its own).
 # status   -- pid / state.
 # logs     -- tail the error log.
 # secrets  -- ask, with hidden input, for every ${VAR} the two config files
-#             reference that launchd does not have yet, and give it to launchd
+#             reference (the files SHMOBSTER_CONFIG and SHMOBSTER_POLICIES name,
+#             or the defaults) that launchd does not have yet, and give it to launchd
 #             (launchctl setenv). Values are never echoed. Lasts until logout
 #             or reboot: see docs/NEW-MACHINE.md for making it permanent.
 # uninstall-- stop and remove.

@@ -7010,6 +7010,7 @@ _p789 = ["acme789:j1", "acme789:j2", "acme789:j3", "acme789:me"]
 assert _ro789._pick("acme789:g", "acme789:me", "julien", _p789) == ("acme789:j1", None)
 assert _ro789._pick("acme789:g", "acme789:me", "@Julien", _p789) == ("acme789:j1", None)
 assert _ro789._pick("acme789:g", "acme789:me", "ana", _p789)[0] is None, "a shared name names neither"
+assert _ro789._pick("acme789:g", "acme789:me", "@Ana", _p789)[0] is None, "not even as an exact mention"
 assert _ro789._pick("acme789:g", "acme789:me", "nobody", _p789)[0] is None
 identity._NAMERS.pop("acme789")
 

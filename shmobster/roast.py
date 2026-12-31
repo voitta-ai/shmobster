@@ -345,7 +345,7 @@ def _pick(channel, asker, target, people):
         return (random.choice(others), None)
     bare = re.sub(r"^<@([^>|]+)(?:\|[^>]*)?>$", r"\1", t)
     for m in people:
-        if t == m or bare == m or t == identity.mention(m, channel):
+        if t == m or bare == m:
             return (m, None)
     # By the name the conversation shows them under, with or without its @, in
     # any case (#789): the model writes `julien` where the mention is `@julien`.

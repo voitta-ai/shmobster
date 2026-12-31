@@ -360,6 +360,14 @@ One JSON config, no `.env`. Copy the example and fill it in:
     cp examples/shmobster-config-example.json shmobster-config.json
     chmod 600 shmobster-config.json   # holds secrets; gitignored
 
+The example refers to environment variables that you may not have, and an unset one
+stops startup. A Slack-only install, or one without every provider key, deletes what it
+does not use before its first start: the `gateway` block (`SHMOBSTER_GATEWAY_TOKEN`); the
+`images` block (`OPENAI_API_KEY`; without it the agent cannot draw, and says so); each
+`waterfall` row whose `api_key` variable is not set, keeping at least one row, since the
+first is the primary; and each `env` entry of a channel in the policy file whose variable
+is not set (the example policy names `VERCEL_TOKEN` and `HEROKU_API_KEY`).
+
 `shmobster-config.json` fields:
 
 - `slack.bot_token` / `slack.app_token` -- from your Slack app (see

@@ -2150,11 +2150,14 @@ def _copy_post(channel, text, place, people=(), files=()):
     # conversation's timeline, outside any thread, rather than not at all.
     # After a refusal, the words only, with the files named: the refusal may be
     # for a file, and no file goes out but right after the summit's check (#806 review).
+    names = [redact.scrub(f.get("name") or "a file") for f in files or [] if f.get("part")]
+    bare = text + ("\n[files not copied: " + ", ".join(names).replace("@", "@\u2060") + "]" if names else "")
     if last and parts:
-        names = [redact.scrub(f.get("name") or "a file") for f in files or [] if f.get("part")]
-        text += "\n[files not copied: " + ", ".join(names).replace("@", "@\u2060") + "]"
-        parts = []
-    send(channel, text, mentions=ids, sent=sent, files=parts or None)
+        text, parts = bare, []
+    outcome = send(channel, text, mentions=ids, sent=sent, files=parts or None)
+    # A refused post with files: the words again, the files named (#806 review).
+    if outcome == "rejected" and not sent and parts:
+        send(channel, bare, mentions=ids, sent=sent)
     retval = [i for i in sent if i]
     return retval
 
@@ -2510,6 +2513,7 @@ def _resume(channel, req_id, req, approved, result, user, surface):
         except Exception:
             logging.exception("gateway: could not resume after [%s]", req_id)
     finally:
+        _take_sent(channel, thread)   # whatever is left goes to no later turn's copy (#806 review)
         _pin(channel, thread, -1)
 
 

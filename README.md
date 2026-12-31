@@ -99,7 +99,7 @@ files:
   logs:         logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
+  - voitta-ai/voitta-yolt, at the tag YOLT_PIN names in shmobster/yolt_gate.py   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -254,8 +254,10 @@ service. The long form is the sections below; this is the short form for
 someone who has done it before.
 
     git clone https://github.com/voitta-ai/shmobster && cd shmobster
+    git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # the latest release
     git clone https://github.com/voitta-ai/voitta-yolt ../voitta-yolt   # the exec classifier
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    git -C ../voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag this release pins
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt   # Python 3.12 or newer
     cp examples/shmobster-config-example.json shmobster-config.json
     cp examples/shmobster-policies-example.json shmobster-policies.json
     chmod 600 shmobster-config.json shmobster-policies.json
@@ -319,10 +321,18 @@ smoke test, and why the voitta-yolt pin is what it is.
 
 One instance per machine (each its own Slack app + config):
 
-1. Clone this repo and [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
-   (the exec classifier), and check yolt out at the tag `yolt_gate.YOLT_PIN`
-   names: `git -C /path/to/voitta-yolt checkout --detach v3.1.0`.
-2. `python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`
+1. Clone this repo and check out its latest release tag, which is what the service
+   runs (`master` can be ahead of it):
+   `git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"`.
+   Then clone [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
+   (the exec classifier) beside it, and check yolt out at the tag that `YOLT_PIN` in
+   `shmobster/yolt_gate.py` names:
+   `git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"`.
+2. `python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`.
+   The interpreter must be Python 3.12 or newer, because CI runs 3.12 and the lock is
+   resolved for it. The `python3` that ships with macOS is older, and pip then fails
+   with `No matching distribution found for aiohappyeyeballs==2.7.1`. Install a newer
+   Python, for example with `brew install python@3.12`.
 3. Create the Slack app ([docs/slack.md](docs/slack.md)) -> bot + app tokens.
 4. `cp examples/shmobster-config-example.json shmobster-config.json` and fill:
    Slack tokens, `agent.label`, `channels`, `waterfall` keys, and
@@ -1308,17 +1318,18 @@ repos at runtime -- voitta-yolt's classifier and redactor
 (`exec.yolt_classifier`) and the skills directories in `skills.paths` (skillz,
 and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
-X" means their `git pull`, not this repo's. In that order:
+X" means their `git pull`, not this repo's. This repo goes first, because its
+release names the yolt tag. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
+    git fetch --tags origin && git merge --ff-only --no-overwrite-ignore "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # this repo, to its latest release
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag yolt_gate.py pins
     git -C /path/to/skillz pull            # and each other skills.paths entry
-    git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
-    git pull && .venv/bin/pip install --require-hashes -r requirements.txt
+    .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py
     deploy/service.sh restart
 
-Same order for a reinstall on a fresh machine: yolt and skillz first, then
-this repo, then the config.
+Same order for a reinstall on a fresh machine: this repo's release first, then
+yolt and skillz, then the config.
 
 `deploy/service.sh upgrade` does this repo's part in one command (#585), for an
 operator other than the maintainer. The script in v0.108.0 to v0.110.0 can stop
@@ -1653,7 +1664,7 @@ A reject does not hide a refusal. 3.0.0 returned `reject` before running its
 git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
 `deny` a plain push to the default branch gets, and a `github_write_free`
 channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
-command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
+command and lets `deny` outrank `reject`, which is why the pin moved to 3.1.0.
 
 What the pin buys is a tested classifier: the boot asks it about such a shape
 and requires `reject`, rather than trusting the tag the clone is on. It

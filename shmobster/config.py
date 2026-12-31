@@ -176,6 +176,11 @@ _agent = _cfg.get("agent", {})
 
 SLACK_BOT_TOKEN = _slack.get("bot_token", "")
 SLACK_APP_TOKEN = _slack.get("app_token", "")
+# An @here/@channel in a channel is a turn only when this is on (#260). Off by
+# default: the manifest subscribes `message.groups` so that an edit or deletion
+# of a summit question can follow (#781 c2), and that alone must not change
+# which channel messages the agent answers.
+SLACK_BROADCAST_TURNS = _slack.get("broadcast_turns") is True
 # channels: list of {name, id}. name is for humans; id is what Slack matches.
 _channels = _slack.get("channels", [])
 CHANNELS = {c["id"] for c in _channels}

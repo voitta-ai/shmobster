@@ -137,6 +137,8 @@ def broadcast_turn(event):
     A mention alongside the broadcast is left to `app_mention`, which Slack
     delivers separately; answering here too would run the turn twice."""
     ev = event or {}
+    if not config.SLACK_BROADCAST_TURNS:      # slack.broadcast_turns, off unless set (#781 c2)
+        return False
     if ev.get("channel_type") not in ("channel", "group"):
         return False
     if ev.get("bot_id") or ev.get("subtype"):

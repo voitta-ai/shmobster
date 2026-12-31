@@ -1204,9 +1204,36 @@ def on_message(event, say, client, logger):
     asking why nothing was happening reached every human in the channel and not
     the one participant able to answer."""
     slack_catchup.heard(event)
+    if event.get("subtype") in ("message_changed", "message_deleted"):
+        _summit_change(event, client)
+        return
     if not (identity.dm_turn(event) or identity.broadcast_turn(event)):
         return
     _admit(event, say, client, logger)
+
+
+def _summit_change(event, client):
+    """An edit or deletion of a message in a channel: when it is a question
+    whose copy went to its summit, the copies follow (#781 c2). Nothing else is
+    done with it, and a change of this app's own messages is not one."""
+    channel = event.get("channel")
+    if not channel or not policy_mod.summit(channel):
+        return
+    try:
+        if event.get("subtype") == "message_deleted":
+            if event.get("deleted_ts"):
+                summits.delete(channel, event["deleted_ts"])
+            return
+        msg, prev = event.get("message") or {}, event.get("previous_message") or {}
+        # An unfurl or a reply in its thread changes the message too, not its words.
+        if msg.get("bot_id") or not msg.get("user") or not msg.get("ts") or msg.get("text") == prev.get("text"):
+            return
+        found, mentioned = slack_tools.summit_slack_people(channel), []
+        who = found.get(msg["user"]) or identity.handle(f"slack:{msg['user']}")
+        summits.edit(channel, msg["ts"], who, slack_tools.plain(msg.get("text", ""), found, mentioned),
+                     mentioned=mentioned)
+    except Exception:  # noqa: BLE001 -- an event handler must not raise into Bolt
+        logging.exception("could not follow a change in %s to its summit", channel)
 
 
 def _resolve_label(client):

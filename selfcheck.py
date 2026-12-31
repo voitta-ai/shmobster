@@ -3465,6 +3465,11 @@ try:
     # everyone in the room and the agent is in the room (#260). The live case:
     # an @here asking why nothing was happening reached every human in the
     # channel and not the one participant able to answer it.
+    # Only with slack.broadcast_turns: message.groups is subscribed for summit
+    # edits, and that alone must not make an @here a turn (#781 c2).
+    config.SLACK_BROADCAST_TURNS = False
+    assert not identity.broadcast_turn({"channel_type": "channel", "user": "UHUMAN", "text": "<!here> anyone?"})
+    config.SLACK_BROADCAST_TURNS = True
     for _bcast in ("<!here>", "<!channel>", "<!everyone>", "<!here|@here>"):
         assert identity.broadcast_turn(
             {"channel_type": "channel", "user": "UHUMAN", "text": f"{_bcast} anyone?"}), _bcast
@@ -3504,6 +3509,13 @@ try:
             {"type": "rich_text_section", "elements": [
                 {"type": "text", "text": "no broadcast here"}]}]}]})
     assert not identity.broadcast_turn({})
+    config.SLACK_BROADCAST_TURNS = False
+    # an edit or deletion goes to the summit, never to a turn, and an unfurl is no edit (#781 c2)
+    _sa781 = open(os.path.join("shmobster", "slack_app.py")).read()
+    _om781 = _sa781.split("def on_message(")[1].split("\ndef ")[0]
+    assert _om781.index('("message_changed", "message_deleted")') < _om781.index("if not (identity.dm_turn"), "routed before a turn"
+    assert 'msg.get("text") == prev.get("text")' in _sa781 and 'msg.get("bot_id")' in _sa781
+    assert "- message.groups" in open(os.path.join("deploy", "slack-app-manifest.yaml")).read()
     assert not identity.dm_turn(None)
     # a sibling agent's DM is still not ours to answer -- it carries bot_id
     assert not identity.dm_turn({"channel_type": "im", "user": "UOTHER", "bot_id": "B2"})
@@ -7290,6 +7302,32 @@ _log781d.clear()
 _sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
 _sm.delete("CS1", "M-none")
 assert _log781d == [("delete", "CS2", "p50")] and state.get("summit_undeleted") == [], _log781d
+# an edit made while the turn ran is the text its copy goes out with (#810 review)
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)), ["p70"])[1])
+_sm.edit("CS1", "M89", "Al", "as edited")
+_sm.copy("CS1", "Al", "as first typed", "ok", thread="T89", message="M89")
+assert "Al asked (edited):_ as edited" in _log781d[0][2] and "first typed" not in _log781d[0][2], _log781d
+# and one that comes while the copy is being posted is followed right after it
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)),
+                                                                _sm.edit("CS1", "M90", "Al", "late words"), ["p71"])[2])
+_sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
+_sm.copy("CS1", "Al", "early words", "ok", thread="T90", message="M90")
+assert ("edit", "CS2", "p71") == _log781d[-1][:3] and "late words" in _log781d[-1][3], _log781d
+# an edit while a later member's copy is going out reaches every member (#810 review)
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "CS3": {"summit": "acme"}}
+_log781d.clear()
+_n781e = iter(range(100))
+def _post781e(c, t, place, people=(), files=()):
+    _log781d.append(("post", c, t))
+    if c == "CS3" and "asked" in t:
+        _sm.edit("CS1", "M91", "Al", "mid fan-out")
+    return [f"q{next(_n781e)}"]
+_sm.set_poster("slack", _post781e)
+_sm.copy("CS1", "Al", "before", "ok", thread="T91", message="M91")
+assert sorted(x[1] for x in _log781d if x[0] == "edit" and "mid fan-out" in x[3]) == ["CS2", "CS3"], _log781d
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

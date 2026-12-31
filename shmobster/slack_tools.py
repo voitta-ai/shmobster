@@ -210,7 +210,9 @@ def plain(text, people=None, mentioned=None):
             mentioned.append(pid)
             return summits.MENTION
         return "@" + _name_elsewhere(u.group(1))
-    retval = _USER.sub(one, (text or "").replace(summits.MENTION, ""))
+    # A typed MENTION becomes a character no Slack id holds, not nothing, so it
+    # cannot join two halves of one (#804 review).
+    retval = _USER.sub(one, (text or "").replace(summits.MENTION, "\ufffd"))
     retval = _CHANNEL.sub(lambda c: "#" + (c.group(1) or "a channel"), retval)
     retval = _LINK.sub(lambda l: f"{l.group(2)} ({l.group(1)})" if l.group(2) else l.group(1), retval)
     retval = retval.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")

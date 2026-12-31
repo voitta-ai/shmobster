@@ -7153,6 +7153,8 @@ assert _sm.people([]) == {} or isinstance(_sm.people([]), dict)
 # Slack: a mention of a mapped person crosses; anyone else is a name
 _m781b = []
 assert slack_tools.plain("<@UA1> and <@UB2>", {"UA1": "ann"}, _m781b).startswith("\ue781 and @") and _m781b == ["ann"]
+_m781b = []
+assert "\ue781" not in slack_tools.plain("<@U\ue781A1>", {"UA1": "ann"}, _m781b) and _m781b == [], "a typed mark joins no id"
 class _Cl781b:
     def conversations_members(self, channel, limit):
         return [{"members": ["UA1", "UBOT1"]}]

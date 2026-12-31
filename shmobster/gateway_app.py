@@ -2004,11 +2004,18 @@ for _m in _CHECKED_MEDIA:
 
 _IDENTITIES = {}          # person id -> (when read, its addresses), for summit mentions
 _IDENTITY_SEC = 600
+_IDENTITY_LOCK = threading.Lock()   # one read at a time, so an older answer cannot undo a newer failure
 
 
 def _identity(pid):
     """A person's addresses as the gateway knows them ({medium: [address]}), read
     at most every ten minutes; {} when it cannot tell."""
+    with _IDENTITY_LOCK:
+        retval = _identity_read(pid)
+    return retval
+
+
+def _identity_read(pid):
     when, found = _IDENTITIES.get(pid, (0, None))
     if found is None or time.time() - when > _IDENTITY_SEC:
         try:

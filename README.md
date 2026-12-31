@@ -645,7 +645,7 @@ machine's channel layout is versioned separately from the token/key config:
   - `cwd` -- commands run here (a channel scoped to a project points at that
     project's dir). A *free-for-all* channel is just `{ "cwd": ... }` with no
     further keys -- nothing to restrict. `~` and `$VARS` are expanded at
-    exec-time, so `"~/g/project"` works.
+    exec-time, so `"~/src/myproject"` works.
   - `github_repos` -- git/gh limited to these `owner/repo` globs (e.g.
     `["your-org/*"]` or a single `["org/repo"]`). Omit for no repo restriction.
     It is the **read** scope, and the write scope too unless `github_write`
@@ -729,7 +729,7 @@ machine's channel layout is versioned separately from the token/key config:
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
     overriding to another profile is blocked. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.
-    `["~/g/OneDrive"]`. Enforced twice: a command whose (expanded) tokens
+    `["~/src/myproject/private"]`. Enforced twice: a command whose (expanded) tokens
     resolve under an excluded path is blocked before it runs, with a reason
     the agent can read; and the path is denied in the channel's sandbox
     profile (#116), which is what catches a symlink or a path the shell
@@ -1458,9 +1458,9 @@ file and restart, and they are one summit:
 
 ```json
 "channel_policies": {
-  "C0123456789": {"cwd": "~/g/project", "summit": "studio"},
+  "C0123456789": {"cwd": "~/src/myproject", "summit": "studio"},
   "signal:team": {"link": "C0123456789", "summit": "studio"},
-  "matrix:team": {"cwd": "~/g/project", "summit": "studio"}
+  "matrix:team": {"cwd": "~/src/myproject", "summit": "studio"}
 }
 ```
 

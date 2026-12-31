@@ -31,7 +31,7 @@ TOOLS = [
                     "cwd": {"type": "string", "description": "Working dir for commands in that channel."},
                     "github_repos": {"type": "array", "items": {"type": "string"}, "description": "Allowed owner/repo globs for git/gh (empty list = no repo restriction)."},
                     "aws_profile": {"type": "string", "description": "AWS profile for commands in that channel."},
-                    "exclude": {"type": "array", "items": {"type": "string"}, "description": "Paths under cwd to keep off-limits (best-effort text guard, e.g. [\"~/g/OneDrive\"]); empty list clears it."},
+                    "exclude": {"type": "array", "items": {"type": "string"}, "description": "Paths under cwd to keep off-limits (best-effort text guard, e.g. [\"~/src/myproject/private\"]); empty list clears it."},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Directories of <name>/SKILL.md this channel alone may load, on top of the global skills.paths (#130); empty list clears it."},
                 },
                 "required": ["channel_id"],

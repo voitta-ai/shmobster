@@ -6999,6 +6999,7 @@ assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <htt
 assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
 assert "summits.copy(channel, who, said, reply)" in open("shmobster/gateway_app.py").read()
 assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
+assert "send(channel, text, mentions=False)" in open("shmobster/gateway_app.py").read(), "a copy wakes nobody"
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
 for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
     _reg.clear()

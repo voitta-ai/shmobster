@@ -158,7 +158,7 @@ case "${1:-}" in
         *) echo "usage: $0 upgrade [--master] [--force]"; exit 1 ;;
       esac
     done
-    [ -x "$PY" ] || { echo "no $PY: install first (README, Quick start)"; exit 1; }
+    [ -x "$PY" ] || { echo "no $PY: install first (README, New instance setup)"; exit 1; }
     cd "$REPO"
     # The loaded job must be this checkout's: run from another clone or a
     # worktree, the checks would read that copy while kickstart hits the live job.
@@ -338,10 +338,17 @@ case "${1:-}" in
     # so presence is the length of its output, not its exit code.
     # Tracing would print every value below, the ones already set included.
     set +x
-    [ -r "$REPO/shmobster-config.json" ] || { echo "cannot read $REPO/shmobster-config.json"; exit 1; }
+    # The files startup reads: SHMOBSTER_CONFIG / SHMOBSTER_POLICIES from this
+    # shell, else from the service, else the defaults. A relative path is the
+    # checkout's, as the service resolves it.
+    _p=${SHMOBSTER_CONFIG:-$(svc_env SHMOBSTER_CONFIG)}
+    _cfg=$(in_repo "${_p:-shmobster-config.json}")
+    _p=${SHMOBSTER_POLICIES:-$(svc_env SHMOBSTER_POLICIES)}
+    _pol=$(in_repo "${_p:-shmobster-policies.json}")
+    [ -r "$_cfg" ] || { echo "cannot read $_cfg"; exit 1; }
     # The policy file is optional: scan it only when it is there.
-    _files=("$REPO/shmobster-config.json")
-    [ -e "$REPO/shmobster-policies.json" ] && _files+=("$REPO/shmobster-policies.json")
+    _files=("$_cfg")
+    [ -e "$_pol" ] && _files+=("$_pol")
     # grep exits 1 for no match, which is fine, and 2 for a file it could not
     # read, which would leave that file's names unasked.
     _refs=$(grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*\}' "${_files[@]}") || {

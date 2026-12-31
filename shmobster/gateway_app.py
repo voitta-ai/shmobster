@@ -410,7 +410,8 @@ def unsigned(text):
     return retval
 
 
-def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None, thread=_THREAD):
+def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None, thread=_THREAD,
+         mentions=True):
     """Post a Markdown reply as final text, split to the channel's limit. Returns
     "ok", "retry" (may pass), "rejected" (the gateway refused it for good) or
     "withheld" (the group is not closed; see below).
@@ -422,7 +423,9 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     `files` (uploaded file parts, #450), they go out with the first piece, or
     alone when there is no text. With `thread` (a Matrix thread, #566), every
     piece quotes `reply_to`, or the thread's newest message, so none of them
-    lands outside the thread.
+    lands outside the thread. With `mentions` off, `@name` stays text, so the
+    post notifies nobody (a summit copy, #781: an agent reacts only where it was
+    mentioned).
 
     Nothing reaches a Signal group that is not closed (CLAUDE.md), whatever the
     path -- a reply, command output after an approval, a card, an alert -- so
@@ -450,7 +453,7 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         pieces = [list(files)]
     else:
         plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
-        text, ids = _to_mentions(channel, plain)
+        text, ids = _to_mentions(channel, plain) if mentions else (plain, [])
         pieces = gateway_text.parts(text, limit)
         marks = sum(p.get("text", "").count(_MARK) for parts in pieces for p in parts)
         if marks != len(ids):             # rendering moved or dropped one: no mention beats a wrong one
@@ -1957,7 +1960,12 @@ for _m in _CHECKED_MEDIA:
     # Fresh (#785 review): what crosses into a summit is checked by the gateway's
     # answer of now, and the copies posted after it go by that answer too.
     summits.set_checker(_m, lambda channel: _closed(channel, fresh=True))
-    summits.set_poster(_m, lambda channel, text: send(channel, text))
+    # No mention, and no @name in plain text either: another gateway's Matrix
+    # adapter addresses its agent by `@localpart` typed as text (#791 review), so
+    # a word joiner after every @ keeps it readable and addressed to nobody,
+    # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
+    summits.set_poster(_m, lambda channel, text: send(
+        channel, text.replace("@", "@\u2060"), mentions=False))
 
 
 def _people(channel):
@@ -2167,10 +2175,13 @@ def _turn(data):
     if reply:             # "": the answer went out as an image and its caption (#471)
         send(channel, reply, reply_to=data["message_id"], key=key, thread=thread)
     _post_pending(channel, surface, thread)
+    # Who asked, by the name this conversation knows them by: the operator's
+    # `persons` name or a Matrix id, else the handle; never a profile name.
+    who = identity.mention(user, channel).lstrip("@") if user else "an app"
     if reply:
-        mirror_out(channel, identity.handle(user), text, reply)
+        mirror_out(channel, who, text, reply)
     if reply and said is not None:
-        summits.copy(channel, identity.handle(user) if user else "an app", said, reply)
+        summits.copy(channel, who, said, reply)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):

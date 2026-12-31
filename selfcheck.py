@@ -3465,6 +3465,11 @@ try:
     # everyone in the room and the agent is in the room (#260). The live case:
     # an @here asking why nothing was happening reached every human in the
     # channel and not the one participant able to answer it.
+    # Only with slack.broadcast_turns: message.groups is subscribed for summit
+    # edits, and that alone must not make an @here a turn (#781 c2).
+    config.SLACK_BROADCAST_TURNS = False
+    assert not identity.broadcast_turn({"channel_type": "channel", "user": "UHUMAN", "text": "<!here> anyone?"})
+    config.SLACK_BROADCAST_TURNS = True
     for _bcast in ("<!here>", "<!channel>", "<!everyone>", "<!here|@here>"):
         assert identity.broadcast_turn(
             {"channel_type": "channel", "user": "UHUMAN", "text": f"{_bcast} anyone?"}), _bcast
@@ -3504,6 +3509,13 @@ try:
             {"type": "rich_text_section", "elements": [
                 {"type": "text", "text": "no broadcast here"}]}]}]})
     assert not identity.broadcast_turn({})
+    config.SLACK_BROADCAST_TURNS = False
+    # an edit or deletion goes to the summit, never to a turn, and an unfurl is no edit (#781 c2)
+    _sa781 = open(os.path.join("shmobster", "slack_app.py")).read()
+    _om781 = _sa781.split("def on_message(")[1].split("\ndef ")[0]
+    assert _om781.index('("message_changed", "message_deleted")') < _om781.index("if not (identity.dm_turn"), "routed before a turn"
+    assert 'msg.get("text") == prev.get("text")' in _sa781 and 'msg.get("bot_id")' in _sa781
+    assert "- message.groups" in open(os.path.join("deploy", "slack-app-manifest.yaml")).read()
     assert not identity.dm_turn(None)
     # a sibling agent's DM is still not ours to answer -- it carries bot_id
     assert not identity.dm_turn({"channel_type": "im", "user": "UOTHER", "bot_id": "B2"})

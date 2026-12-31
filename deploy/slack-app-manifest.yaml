@@ -57,5 +57,9 @@ settings:
   event_subscriptions:
     bot_events:
       - app_mention
+      # Edits and deletions of a summit question, so its copies follow (#781 c2).
+      # It also delivers every other private-channel message; those are not
+      # answered, and an @here is a turn only with slack.broadcast_turns (#260).
+      - message.groups
   org_deploy_enabled: false
   token_rotation_enabled: false

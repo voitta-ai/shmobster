@@ -301,7 +301,13 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
         + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")
            + redact.scrub(answer)]
     # Only the members of now: an exchange recorded for one that has left goes nowhere.
-    for c in others:
+    for i, c in enumerate(others):
+        # Checked again before each member after the first: one may have opened
+        # while the copies before it were posted (#796 review).
+        why = _stopped([channel] + others) if i else None
+        if why:
+            logging.warning("summit %s: stopped copying from %s: %s", name, channel, why)
+            return
         place = places.get(c)
         try:
             for text in texts:

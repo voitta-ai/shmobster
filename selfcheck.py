@@ -7058,6 +7058,25 @@ assert _gw566._copy_post("signal:acme", "t", None) == ["g1"] and _gwcalls781 == 
 _gwcalls781.clear()
 _gw566.send = lambda channel, text, reply_to=None, sent=None, **kw: (_gwcalls781.append(reply_to), "retry")[1]
 assert _gw566._copy_post("signal:acme", "t", {"last": "m10"}) == [] and _gwcalls781 == ["m10"], "a maybe-sent copy is not sent again"
+def _gwfake796(channel, text, reply_to=None, sent=None, **kw):
+    _gwcalls781.append(reply_to)
+    sent.append(None)      # the first piece may have gone out; the second was refused
+    return "rejected"
+_gwcalls781.clear()
+_gw566.send = _gwfake796
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10"}) == [] and _gwcalls781 == ["m10"], "nor after a later refusal"
+# a member that opens while the copies are posted stops the rest
+_opened796 = []
+_sm.set_checker("signal", lambda c: ["opened"] if _opened796 else None)
+_sm.set_checker("slack", lambda c: None)
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), _opened796.append(1), ["s"])[2])
+_sm.copy("CS1", "Alice", "q", "a", thread="T9", message="T9")
+assert {c for c, _, _ in _placesm} == {"CS2"}, _placesm
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_sm.set_checker("signal", lambda c: None)
+_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
 _gw566.send = _gwsend781
 # an answer that never went out leaves the asker's message unquotable
 _placesm.clear()

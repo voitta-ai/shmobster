@@ -426,7 +426,8 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     lands outside the thread. With `mentions` off, `@name` stays text, so the
     post notifies nobody (a summit copy, #781: an agent reacts only where it was
     mentioned). With `sent`, a list, the gateway id of each piece accepted is
-    appended to it, in order.
+    appended to it, in order, and None for a piece that may or may not have
+    gone out.
 
     Nothing reaches a Signal group that is not closed (CLAUDE.md), whatever the
     path -- a reply, command output after an approval, a card, an alert -- so
@@ -477,9 +478,13 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
             if exc.code < 500 and exc.code != 429:
                 return "rejected"
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
     return retval
 
 
@@ -1981,14 +1986,15 @@ def _copy_post(channel, text, place):
     thread = (place or {}).get("thread") or _THREAD
     if last:
         outcome = send(channel, text, reply_to=last, thread=thread, mentions=False, sent=sent)
-        # Posted again only on a refusal with nothing out: a failure that may have
-        # gone through ("retry") would post it twice (#796 review).
+        # Posted again only when its first piece was refused, so nothing of it is
+        # out: a piece that may have gone through would be posted twice (#796 review).
         if outcome != "rejected" or sent:
-            return sent
+            return [i for i in sent if i]
     # No message of its own to quote, or the quote was refused: in the
     # conversation's timeline, outside any thread, rather than not at all.
     send(channel, text, mentions=False, sent=sent)
-    return sent
+    retval = [i for i in sent if i]
+    return retval
 
 
 def _people(channel):

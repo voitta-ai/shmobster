@@ -548,6 +548,11 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
                     _note(record_id, c, ids[0], [])
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others their copy
             logging.exception("summit %s: could not copy into %s", name, c)
+    # An edit that came while the copies were readied or posted: they follow it now,
+    # every member's recorded by then (#810 review).
+    late = _EDITED.pop((channel, message), None) if message and who is not None else None
+    if late:
+        edit(channel, message, who, late[0], mentioned=late[1])
 
 
 def may_mirror(source, target):

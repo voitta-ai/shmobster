@@ -7308,6 +7308,13 @@ _sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.appen
 _sm.edit("CS1", "M89", "Al", "as edited")
 _sm.copy("CS1", "Al", "as first typed", "ok", thread="T89", message="M89")
 assert "Al asked (edited):_ as edited" in _log781d[0][2] and "first typed" not in _log781d[0][2], _log781d
+# and one that comes while the copy is being posted is followed right after it
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)),
+                                                                _sm.edit("CS1", "M90", "Al", "late words"), ["p71"])[2])
+_sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
+_sm.copy("CS1", "Al", "early words", "ok", thread="T90", message="M90")
+assert ("edit", "CS2", "p71") == _log781d[-1][:3] and "late words" in _log781d[-1][3], _log781d
 _sm._EDITORS.pop("slack", None)
 _sm._DELETERS.pop("slack", None)
 assert len(_cp781b) == 2

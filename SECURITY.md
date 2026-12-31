@@ -13,7 +13,7 @@ maintainer; there is no bounty and no SLA beyond that.
 ## What is in scope
 
 shmobster runs shell commands on a host, on behalf of whoever can message it in
-Slack. The interesting surface is the gate chain, and a report that gets a
+a Slack channel, a Signal group or a Matrix room. The interesting surface is the gate chain, and a report that gets a
 command past it is the most useful thing you can send:
 
 - **YOLT verdict** -- a mutating command that classifies as read-only.
@@ -33,7 +33,7 @@ command past it is the most useful thing you can send:
 
 The trust model, stated in the README, assumes **private channels and trusted
 invitees**, and shmobster enforces the first half: it refuses public and Slack
-Connect channels and open Signal groups unless the operator lists one in
+Connect channels, open Signal groups and open Matrix rooms unless the operator lists one in
 `allow_open_channels` (#524). Reports that reduce to "a person who was invited
 to the channel can use the agent" are working as designed, and so is "anyone who
 can join a channel the operator listed in `allow_open_channels` can use the

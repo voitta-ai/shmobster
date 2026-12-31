@@ -4,7 +4,7 @@
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/voitta-ai/shmobster/python-coverage-comment-action-data/endpoint.json)](https://github.com/voitta-ai/shmobster/tree/python-coverage-comment-action-data)
 
 **A supervisor and front end for your coding agents, in a private Slack
-channel.** shmobster runs on the machine where your Claude Code sessions run.
+channel, Signal group or Matrix room.** shmobster runs on the machine where your Claude Code sessions run.
 From the channel you see how each session is doing, hand one its next task, and
 decide on the plan it sends back. One topic is one thread.
 
@@ -38,10 +38,11 @@ commands in a directory tree you choose per channel.
 
 Transports are meant to sit behind
 [voitta-gateway](https://github.com/voitta-ai/voitta-gateway), one process
-that owns Signal and Slack (and the phone network) for its agents and gives
-them one API; new transports are added there, not here. Today shmobster still
-serves Slack directly, over its own Socket Mode connection, and a Slack app is
-required to boot; Signal reaches it through the gateway. Governance imposed
+that owns Signal, Matrix and Slack (and the phone network) for its agents and
+gives them one API; new transports are added there, not here. Today shmobster
+still serves Slack directly, over its own Socket Mode connection, and a Slack app
+is required to boot; Signal groups and Matrix rooms reach it through the gateway
+([docs/signal.md](docs/signal.md), [docs/matrix.md](docs/matrix.md)). Governance imposed
 from above across an organization is out of scope: that is a separate product,
 code name voitta-cschizo.
 

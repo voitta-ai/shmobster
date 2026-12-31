@@ -87,7 +87,7 @@ platform:    macOS            # sandbox-exec is required, and fail-closed
 python:      "3.12+"          # CI pins 3.12
 entrypoint:  .venv/bin/python -m shmobster.slack_app
 check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test surface
-service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
+service:     deploy/service.sh {install,update,upgrade,restart,status,logs,secrets,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
   - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.5
@@ -310,7 +310,8 @@ What that feels like in practice:
   that way; the trusted list is file-only.
 - **It knows which build it is.** Ask it.
 
-Not yet: arbitrary URLs (#62).
+How a pasted URL is read is in [Reading a URL (#62)](#reading-a-url-62); a channel that
+should read any public page sets `read_domains`.
 
 ### New instance setup
 
@@ -1258,7 +1259,7 @@ a policy is `set_policy`, trusted users only.
 
 #### Run
 
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py            # offline sanity check
     .venv/bin/python -m shmobster.slack_app  # start the agent (foreground)
 

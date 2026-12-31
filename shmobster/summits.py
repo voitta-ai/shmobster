@@ -169,7 +169,9 @@ def _stopped(members):
             why = "it did not answer in time"
         else:
             try:
-                why = "; ".join(check.result() or ()) or None
+                found = check.result()
+                # Only None passes: a refusal with no printable reason is still one (#785 review).
+                why = None if found is None else ("; ".join(map(str, found)).strip() or "it is not closed")
             except Exception as exc:  # noqa: BLE001 -- unknown is not closed
                 logging.warning("summit: could not check %s: %s: %s", c, type(exc).__name__, exc)
                 why = "it could not be checked"
@@ -219,6 +221,8 @@ def copy(channel, who, question, answer):
         logging.warning("summit %s: not copying from %s: %s", name, channel, why)
         return
     where = _label(channel)
+    # Scrubbed as `mirror` scrubs: a credential pasted in one member stays there (#785 review).
+    question, answer = redact.scrub(question), redact.scrub(answer)
     for c in others:
         try:
             _POSTERS[_medium(c)](c, f"{identity.MIRRORED} from {where}: _{who} asked:_ {question}")

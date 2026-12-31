@@ -6954,6 +6954,16 @@ assert not _sm.may_mirror("CS1", "signal:acme"), "a barred member mirrors nowher
 config.ALLOW_OPEN_CHANNELS = []
 assert "_closed(channel, fresh=True)" in open("shmobster/gateway_app.py").read()
 _postsm.clear()
+_redsm = redact.scrub
+redact.scrub = lambda t: (t or "").replace("SEKRET781", "[redacted]")
+_sm.copy("CS1", "Alice", "key SEKRET781", "got SEKRET781")
+redact.scrub = _redsm
+assert _postsm and not any("SEKRET781" in t for _, t in _postsm), _postsm
+_opensm["matrix:acme"] = [""]
+_postsm.clear()
+_sm.copy("CS1", "Alice", "q", "a")
+assert not _postsm, "a refusal with an empty reason still stops it"
+del _opensm["matrix:acme"]
 _sm.copy("CS1", "Alice", "q", "")
 assert not _postsm, "an empty answer copies nothing"
 # a member whose read gives nothing (its fresher check found it open) hides all of them

@@ -301,16 +301,21 @@ def copy(channel, who, question, answer, thread=None, message=None, quoted=None,
         + [f"{identity.MIRRORED} from {where}" + (": " if who is not None else ", after an approval: ")
            + redact.scrub(answer)]
     # Only the members of now: an exchange recorded for one that has left goes nowhere.
-    for i, c in enumerate(others):
-        # Checked again before each member after the first: one may have opened
-        # while the copies before it were posted (#796 review).
-        why = _stopped([channel] + others) if i else None
-        if why:
-            logging.warning("summit %s: stopped copying from %s: %s", name, channel, why)
-            return
+    first = True
+    for c in others:
         place = places.get(c)
         try:
             for text in texts:
+                # Checked again before each post after the first, membership too: a
+                # member may have opened, or left, while the ones before were posted (#796 review).
+                if not first:
+                    now, members = _members(channel)
+                    why = (f"the summit changed: {c} is no longer in it" if now != name or c not in members
+                           else _stopped([channel] + members))
+                    if why:
+                        logging.warning("summit %s: stopped copying from %s: %s", name, channel, why)
+                        return
+                first = False
                 ids = _POSTERS[_medium(c)](c, text, place) or []
                 _note(record_id, c, None, ids)
                 # On Slack, the first copy into a channel starts the exchange's thread

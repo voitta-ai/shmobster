@@ -7073,9 +7073,18 @@ config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"},
 _placesm.clear()
 _sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), _opened796.append(1), ["s"])[2])
 _sm.copy("CS1", "Alice", "q", "a", thread="T9", message="T9")
-assert {c for c, _, _ in _placesm} == {"CS2"}, _placesm
+assert [c for c, _, _ in _placesm] == ["CS2"], "not even the answer once a member opened"
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
 _sm.set_checker("signal", lambda c: None)
+_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+# a member taken out of the summit while copies are posted gets nothing more
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)),
+                                             config.CHANNEL_POLICIES.pop("signal:acme", None), ["s"])[2])
+_sm.copy("CS1", "Alice", "q", "a", thread="T10", message="T10")
+assert [c for c, _, _ in _placesm] == ["CS2", "CS2"], _placesm
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
 _sm.set_poster("slack", lambda c, t, place: (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
 _gw566.send = _gwsend781
 # an answer that never went out leaves the asker's message unquotable

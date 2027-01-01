@@ -156,8 +156,8 @@ One the manifest deliberately leaves out:
   gets none, and the log says `missing_scope`. And if you leave `agent.label`
   empty, the label is auto-derived from the app's display name (#8); without
   the scope that lookup fails and the label falls back to the bot handle,
-  usually the same string. With no roast and `agent.label` set, you do not
-  need it.
+  usually the same string. With no roast and `agent.label` set, only
+  `slack_member` misses it.
 
 An app created before `channels:read` / `groups:read` were in the manifest
 must add them and **reinstall**: api.slack.com/apps -> the app -> **OAuth &

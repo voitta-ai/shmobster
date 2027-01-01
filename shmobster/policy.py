@@ -229,40 +229,228 @@ _GH_API_PATH = re.compile(
 _GH_ITEM_URL = re.compile(r"^https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/(?:issues|pull|pulls)(?:/|$)")
 
 
-# gh issue/pr options that take a value, so their value is not the selector.
+# gh issue/pr options that take a value in every subcommand that has them, so
+# their value is not the selector. One that is a boolean in any of them (`-c`
+# is `--comments` in `view` and `--comment <text>` in `close`) is left out on
+# purpose: its next word may be the selector.
 _GH_ITEM_VALUE_FLAGS = frozenset((
-    "-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--title", "-c", "--comment",
-    "-l", "--label", "-a", "--assignee", "-m", "--milestone", "-B", "--base", "-H", "--head",
-    "-r", "--reviewer", "-p", "--project", "-T", "--template", "--add-label", "--remove-label",
+    "-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--title",
+    "--label", "--assignee", "--milestone", "-B", "--base", "-H", "--head",
+    "--reviewer", "-p", "--project", "-T", "--template", "--add-label", "--remove-label",
     "--add-assignee", "--remove-assignee", "--add-reviewer", "--remove-reviewer",
-    "--add-project", "--remove-project", "-s", "--state", "-L", "--limit", "-q", "--jq",
-    "--json", "-S", "--search", "--reason", "-A", "--author"))
+    "--add-project", "--remove-project", "--state", "-L", "--limit", "-q", "--jq",
+    "--json", "-S", "--search", "--reason", "-A", "--author",
+    "--add-blocked-by", "--add-blocking", "--add-sub-issue", "--app", "--attach", "--author-email",
+    "--blocked-by", "--blocking", "--branch", "--branch-repo", "--color", "--duplicate-of",
+    "--exclude", "--interval", "--match-head-commit", "--mention", "--name", "--parent", "--recover",
+    "--remove-blocked-by", "--remove-blocking", "--remove-sub-issue", "--subject", "--type",
+    "--worktree", "-i", "-n"))
 
 
-def _gh_item_selector(tokens):
-    """The issue or PR operand of `gh issue|pr <action> <selector>`, or None."""
+# The options this reads before a gh command's action, each with its value.
+_GH_HEAD_FLAGS = frozenset(("-R", "--repo", "--hostname"))
+# gh nouns that are commands themselves, with no action after them.
+_GH_LEAVES = frozenset(("api", "browse", "status"))
+
+
+def _gh_head(tokens):
+    """(noun, action, after) for a gh command: its first word, its second, and
+    the position just past them. `action` is None where there is none.
+
+    None when gh may run another subcommand than the words spell
+    (GHSA-2mg2-67qh-j46g). gh passes over the word after any option it does
+    not know at that level, so `gh pr --body view merge 5` is `gh pr merge 5
+    --body view`. Before the action, then, only `-R`, `--repo` and
+    `--hostname` are read, each with its value, and a `--name=value`, which
+    has its own. Any other option there, or an empty word (gh passes over
+    that too), followed by a word, is a command this cannot name."""
     start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
     if start is None:
         return None
-    words, i = [], start + 1
+    noun, action, after, odd = None, None, len(tokens), False
+    i = start + 1
     while i < len(tokens):
         t = tokens[i]
-        if t in _GH_ITEM_VALUE_FLAGS:
+        if t in _GH_HEAD_FLAGS:
             i += 2
             continue
-        if t.startswith("-"):
+        if t.startswith("--") and "=" in t:
             i += 1
             continue
-        words.append(t)
-        if len(words) == 3:
-            break
+        if not t or t.startswith("-"):
+            odd = True
+            i += 1
+            continue
+        if odd:
+            return None
         i += 1
-    retval = words[2] if len(words) == 3 and words[0] in ("issue", "pr") else None
+        if noun is None:
+            noun = t
+            if t in _GH_LEAVES:
+                after = i
+                break
+        else:
+            action, after = t, i
+            break
+    retval = (noun, action, after)
+    return retval
+
+
+# gh reads a repository argument as `OWNER/REPO`, and also with its host in
+# front or as a URL (GHSA-2mg2-67qh-j46g). The scope lists hold `OWNER/REPO`,
+# so the forms that name github.com outright are read down to that.
+_GH_QUALIFIED = re.compile(
+    r"^(?:https?://(?:www\.)?github\.com/|ssh://git@github\.com/|git@github\.com:|github\.com/)"
+    r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+# `gh repo` options that take a value in every subcommand that has them (gh
+# 2.107), so their value is not the repository operand. One that is a boolean
+# anywhere under `gh repo` (`--template`, `--source`, `--remote`, `-u`) is
+# left out on purpose: its next word may be the operand.
+_GH_REPO_VALUE_FLAGS = frozenset((
+    "-d", "--description", "-h", "--homepage", "--default-branch", "--add-topic", "--remove-topic",
+    "--visibility", "-b", "--branch", "--json", "-q", "--jq", "-t", "-L", "--limit", "-l",
+    "--language", "--topic", "-g", "--gitignore", "--license", "--team", "--title",
+    "-R", "--repo", "--fork-name", "--hash-algorithm", "--org", "-o", "--output", "--ref",
+    "--remote-name", "--upstream-remote-name", "--squash-merge-commit-message", "-p", "-r", "-s"))
+# The four that take a value in some `gh repo` actions and are booleans in
+# others (`--source` in `list`, `--remote` in `fork`, `--template` in `edit`,
+# `-u` in `set-default`), by the actions where they take one.
+_GH_REPO_ACTION_FLAGS = {
+    "create": ("--template", "--source", "--remote"),
+    "sync": ("--source",),
+    "clone": ("-u",),
+    "view": ("--template",),
+    "list": ("--template",),
+}
+# `gh repo` actions that take their repository from `-R` or the checkout, or
+# take none. Their operand is something else: a new name, a path, a key, an id.
+_GH_REPO_BY_FLAG = frozenset(("rename", "read-file", "read-dir", "autolink", "deploy-key",
+                              "gitignore", "license"))
+# `gh repo` actions whose operand is the one repository they reach. An action
+# in neither list is one this does not know: its operand is checked, and the
+# checkout's repository too.
+_GH_REPO_BY_OPERAND = frozenset(("view", "clone", "fork", "delete", "archive", "unarchive",
+                                 "edit", "sync", "create", "set-default"))
+
+
+def _gh_repo_flags(action):
+    """The `gh repo` options whose next word is their value, for one action."""
+    retval = _GH_REPO_VALUE_FLAGS | frozenset(_GH_REPO_ACTION_FLAGS.get(action, ()))
+    return retval
+
+
+def _gh_repo_arg(value):
+    """`owner/repo` for a repository argument of gh: `OWNER/REPO`, or one of
+    the forms that name github.com outright. None for anything else: another
+    host, a port, a user, a `.` or `..` for a name, a part that the shell works
+    out. The caller refuses that. gh reads more forms than these, and a target
+    this cannot read is not "no target" (GHSA-2mg2-67qh-j46g)."""
+    m = _GH_QUALIFIED.match(value)
+    m = re.fullmatch(r"([\w.-]+)/([\w.-]+?)(?:\.git)?", m.group(1) if m else value)
+    retval = None
+    if m and not ({m.group(1), m.group(2)} & {".", ".."}):
+        retval = m.group(1) + "/" + m.group(2)
+    return retval
+
+
+# Short options of gh that take a value, under any subcommand. In a cluster
+# (`-wRo/r`), one of these takes the rest of the cluster for itself.
+_GH_SHORT_VALUE = frozenset("fFHXqtpbBLSAdgloTin")
+
+
+def _gh_short_repo(t):
+    """What `-R` takes in a word of short options: the text after it (`-Ro/r`,
+    `-wR=o/r`), or "" when it stands last and takes the next word (`-R`,
+    `-sdR`). None when the word holds no `-R` that gh would read."""
+    retval = None
+    if re.match(r"-[A-Za-z]", t):
+        for k, c in enumerate(t[1:], 1):
+            if c == "R":
+                retval = t[k + 1:]
+                retval = retval[1:] if retval[:1] == "=" else retval
+                break
+            if not c.isalpha() or c in _GH_SHORT_VALUE:
+                break
+    return retval
+
+
+def _gh_short_has(t, letter):
+    """True when the word of short options `t` holds the option `letter`,
+    before any option of it that takes the rest of the word as its value."""
+    retval = False
+    if re.match(r"-[A-Za-z]", t):
+        for c in t[1:]:
+            if c == letter:
+                retval = True
+                break
+            if not c.isalpha() or c in _GH_SHORT_VALUE:
+                break
+    return retval
+
+
+def _gh_option_values(tokens, after, names):
+    """The values given to the options `names` (such as `-o`, `--org`) from
+    `after` on, in every spelling gh takes: the next word, `--org=X`, `-oX`,
+    and `-o` in a cluster of short options (`-po X`). "" for one with no
+    value after it. A letter read as the option although an earlier letter of
+    its cluster took it as a value is a value too many, which only refuses."""
+    short = [n[1] for n in names if len(n) == 2]
+    long = [n for n in names if n.startswith("--")]
+    retval = []
+    for i in range(after, len(tokens)):
+        t = tokens[i]
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+        if t in long:
+            retval.append(nxt)
+        elif t.startswith(tuple(n + "=" for n in long)):
+            retval.append(t.split("=", 1)[1])
+        elif re.match(r"-[A-Za-z]", t):
+            for k, c in enumerate(t[1:], 1):
+                if not c.isalpha():
+                    break
+                if c in short:
+                    rest = t[k + 1:]
+                    retval.append((rest[1:] if rest[:1] == "=" else rest) or nxt)
+                    break
+    return retval
+
+
+# gh subcommands that reach no repository.
+_GH_NO_TARGET = frozenset(("auth", "help", "version", "completion", "config", "alias"))
+# gh subcommands that work on one repository: the one they name, or the
+# checkout's. Any other subcommand -- `search`, `status`, `gist`, `project`,
+# `org`, an alias, an extension -- is read as reaching every repository the
+# token does (`*/*`), which only a scope that admits everything allows.
+_GH_ONE_REPO = frozenset(("pr", "issue", "repo", "run", "workflow", "release", "label", "secret",
+                          "variable", "cache", "ruleset", "browse", "api"))
+# Options that name one more repository a command reaches, by (noun, action).
+_GH_ALSO_REPO = {("repo", "create"): ("-p", "--template"), ("repo", "sync"): ("-s", "--source"),
+                 ("issue", "develop"): ("--branch-repo",)}
+# Options that name an owner, all of whose repositories the command may then
+# reach: by (noun, action), or by noun for each of its actions.
+_GH_ALSO_OWNER = {("repo", "fork"): ("--org",), "secret": ("-o", "--org"),
+                  "variable": ("-o", "--org"), "ruleset": ("-o", "--org"), "search": ("--owner",)}
+
+
+def _gh_operands(tokens, after, value_flags):
+    """(position, word) for each word of a gh command from `after` on that is
+    not an option, nor the value of one in `value_flags`."""
+    retval = []
+    i = after
+    while i < len(tokens):
+        t = tokens[i]
+        if t in value_flags:
+            i += 2
+            continue
+        if not t.startswith("-"):
+            retval.append((i, t))
+        i += 1
     return retval
 
 
 def _gh_repos(tokens):
-    """(repos, unresolvable) for a `gh` command.
+    """(repos, unresolvable, certain) for a `gh` command.
 
     **Every** target named, not the first one found. A command can name two --
     `gh api repos/other/secret/issues -R mine/repo` -- and returning either one
@@ -270,28 +458,80 @@ def _gh_repos(tokens):
     reaches the one that was not. So they are all collected and the caller
     requires all of them to be in scope.
 
-    `unresolvable` is True when a target is named in a way this cannot read: a
-    path with a `..` segment in it, where the repo the text shows is not
-    necessarily the repo the request reaches."""
+    A `*` in a name stands for what the command leaves to the token: `gh repo
+    view NAME` is the token owner's `NAME`, read as `*/NAME`, and `gh repo list
+    OWNER` is every repository of `OWNER`, read as `OWNER/*`. Such a name is
+    in scope only where a pattern admits it under every owner, or every name.
+    A subcommand that works on no one repository (`gh search`, `gh status`,
+    one this does not know) is read as `*/*`.
+
+    `unresolvable` is True when a target is named in a way this cannot read:
+    a path with a `..` segment in it, a repository argument or an issue URL in
+    a form `_gh_repo_arg` and `_GH_ITEM_URL` do not take, a value that the
+    shell works out. The repo the text shows is then not necessarily the repo
+    the request reaches (GHSA-2mg2-67qh-j46g).
+
+    `certain` is True when the command names its target where gh is sure to
+    read it, so that it does not reach the checkout's origin as well
+    (GHSA-2mg2-67qh-j46g). A repository-shaped word can be collected above
+    and still not be the target: `gh pr merge 5 --body repos/mine/repo/x` and
+    `gh pr merge 5 --body --repo=mine/repo` both merge in the checkout's
+    repository. So a name counts here only as the `gh api` endpoint, as the
+    word right after `gh repo|issue|pr <action>`, as a `GH_REPO=` prefix of
+    `gh`, or as a `-R`/`--repo` that no option before it can have taken as its
+    own value. Under `gh repo` only the actions in _GH_REPO_BY_FLAG have `-R`;
+    the others ignore it and GH_REPO, and with no operand reach the checkout.
+
+    The words are the ones `grant.read` gives. A target that is written is
+    read, also where it is the written start of a word that the shell goes on
+    to complete (`repos/o/r/pulls/$n`), and one that the shell works out
+    whole is unresolvable. A word that the shell works out elsewhere is taken
+    for what it stands as: this does not presume that it brings an option or
+    a target of its own."""
     repos = []
     unresolvable = False
+    certain = False
+    start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+    head = _gh_head(tokens)
+    noun, action, after = head if head else (None, None, len(tokens))
+    by_flag = head is not None and (noun != "repo" or action in _GH_REPO_BY_FLAG)
+    end = tokens.index("--") if "--" in tokens else len(tokens)
+    # `GH_REPO=o/r gh ...` sets it for gh. Behind another command's name it is
+    # that command's argument, and what it does with it is not known here.
+    prefixed = start is not None and all(re.match(r"[A-Za-z_]\w*=", t) for t in tokens[:start])
     for i, t in enumerate(tokens):
-        # `GH_REPO=o/r gh issue list` -- an environment prefix retargets the
-        # whole command, and shlex hands it to us as an ordinary token.
+        value = None
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        sure = False
         if t.startswith("GH_REPO="):
-            repos.append(t.split("=", 1)[1])
-        elif t in ("-R", "--repo") and i + 1 < len(tokens):
-            repos.append(tokens[i + 1])
+            # `GH_REPO=o/r gh issue list` -- an environment prefix retargets the
+            # whole command.
+            value = t.split("=", 1)[1]
+            sure = by_flag and prefixed and i < start
+        elif t == "--repo":
+            value = nxt
         elif t.startswith("--repo="):
-            repos.append(t.split("=", 1)[1])
-        elif t.startswith("-R") and len(t) > 2:
-            repos.append(t[2:])
+            value = t.split("=", 1)[1]
+        elif start is not None and i > start and _gh_short_repo(t) is not None:
+            # `-R o/r`, `-Ro/r`, and `-R` in a cluster of short flags (`-sdR
+            # o/r`, `-wRo/r`).
+            value = _gh_short_repo(t) or nxt
+        if value is not None:
+            name = _gh_repo_arg(value)
+            unresolvable = unresolvable or name is None
+            repos += [name] if name else []
+            certain = certain or sure or (
+                by_flag and start is not None and start < i < end
+                and (t in ("-R", "--repo") or t.startswith(("--repo=", "-R")))
+                # An option with no `=` in it may take the next word.
+                and not (tokens[i - 1].startswith("-") and "=" not in tokens[i - 1]))
     # `gh api repos/o/r/...` reaches any repo the token reaches, which is the
     # whole of this issue: read or write, and never through -R. Not gated on
     # the literal `api` token -- a user-defined `gh alias` expands to it inside
     # gh, so the word need never appear here. We are already inside a `gh`
     # command, so a token spelling `repos/OWNER/REPO` is an API path rather
     # than a coincidence.
+    endpoint = _gh_api_endpoint(tokens) if noun == "api" else None
     for t in tokens:
         m = _GH_API_PATH.match(t)
         if m:
@@ -302,25 +542,82 @@ def _gh_repos(tokens):
                 unresolvable = True
             else:
                 repos.append(m.group(1))
-    # An issue or PR given as its URL names its repo (#505 review) -- in the
-    # selector position only (the first operand after `issue|pr <action>`,
-    # past option values), never a URL quoted in a body or comment.
-    sel = _gh_item_selector(tokens)
-    m = _GH_ITEM_URL.match(sel or "")
-    if m:
-        repos.append(m.group(1))
-    if not repos:
-        # positional owner/repo, e.g. `gh repo view owner/repo` -- only for
-        # `gh repo`, whose operand it is. Anywhere else an owner/repo-shaped
-        # word is a title, a body or a path, not a target (#505 review).
-        start = next((k for k, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
-        nouns = [t for t in tokens[(start or 0) + 1:] if not t.startswith("-")][:1]
-        if nouns == ["repo"]:
-            for t in tokens[1:]:
-                if re.match(r"^[\w.-]+/[\w.-]+$", t):
-                    repos.append(t)
-                    break
-    return (repos, unresolvable)
+                certain = certain or t == endpoint
+    if noun in ("issue", "pr"):
+        # An issue or PR given as its URL names its repo (#505 review). gh
+        # takes it as an operand, wherever it stands among the options, and
+        # reads far more spellings of it than one: another letter case, a
+        # port, a user, `%6f` for a letter, words after it. So an operand that
+        # begins like a URL has to be one this reads, or the command is
+        # refused (GHSA-2mg2-67qh-j46g).
+        operands = _gh_operands(tokens, after, _GH_ITEM_VALUE_FLAGS)
+        for i, t in operands:
+            if re.match(r"https?:", t, re.IGNORECASE):
+                m = _GH_ITEM_URL.match(t)
+                unresolvable = unresolvable or not m
+                if m:
+                    repos.append(m.group(1))
+                    certain = certain or i == after
+        if (noun, action) == ("issue", "transfer"):
+            # `gh issue transfer 5 o/r`: the issue goes to the second operand.
+            for _, word in operands[1:]:
+                name = _gh_repo_arg(word)
+                unresolvable = unresolvable or name is None
+                repos += [name] if name else []
+    operands = []
+    if noun == "repo" and action not in _GH_REPO_BY_FLAG:
+        operands = _gh_operands(tokens, after, _gh_repo_flags(action))
+    elif (noun, action) == ("label", "clone"):
+        # The source repository; the labels go to `-R` or the checkout.
+        operands = _gh_operands(tokens, after, _GH_HEAD_FLAGS)
+    if (noun, action) == ("repo", "list"):
+        # `gh repo list [OWNER]` takes one word. More than one, and one of them
+        # is the value of an option this does not know: each is checked.
+        for _, word in operands:
+            unresolvable = unresolvable or not re.fullmatch(r"[\w.-]+", word)
+        repos += [word + "/*" for _, word in operands] or ["*/*"]
+        certain = True
+    elif operands:
+        # `gh repo clone o/r dir` and `gh repo fork o/r -- <git flags>` take
+        # one repository, and what follows it is none (#505 review). Of any
+        # other action every operand is read: the second may be the real one,
+        # behind the value of an option this does not know.
+        if noun == "repo" and action in ("clone", "fork"):
+            operands = operands[:1]
+        for i, word in operands:
+            name = _gh_repo_arg(word)
+            if name is None and re.fullmatch(r"[\w.-]+", word) and word not in (".", ".."):
+                name = "*/" + word
+            unresolvable = unresolvable or name is None
+            if name:
+                repos.append(name)
+                certain = certain or (noun == "repo" and action in _GH_REPO_BY_OPERAND and i == after)
+    # One more repository, or an owner, that an option names.
+    for value in _gh_option_values(tokens, after, _GH_ALSO_REPO.get((noun, action), ())):
+        name = _gh_repo_arg(value)
+        unresolvable = unresolvable or name is None
+        repos += [name] if name else []
+    owners = _GH_ALSO_OWNER.get((noun, action), _GH_ALSO_OWNER.get(noun, ()))
+    owned = _gh_option_values(tokens, after, owners) if owners else []
+    for value in owned:
+        unresolvable = unresolvable or not re.fullmatch(r"[\w.-]+", value)
+        repos.append(value + "/*")
+    if noun == "secret" and any(t == "--user" or _gh_short_has(t, "u") for t in tokens[after:end]):
+        # `gh secret ... --user` is the account's own secrets, not a repository's.
+        repos.append("*/*")
+    if head is not None and noun in _GH_NO_TARGET:
+        certain = True
+    elif head is not None and noun is not None and noun not in _GH_ONE_REPO:
+        # `gh search`, `gh status`, and whatever this does not know.
+        if noun == "search":
+            # A qualifier in the query names a target as `--repo` does.
+            unresolvable = unresolvable or any(
+                re.search(r"(?:^|[\s(\"'-])(?:repo|org|user|owner):", t) for t in tokens[after:])
+        if noun != "search" or not (repos or owned):
+            repos.append("*/*")
+        certain = True
+    retval = (repos, unresolvable, certain)
+    return retval
 
 
 # `gh` reads, by subcommand (#497). Anything not listed -- a write, or a
@@ -355,7 +652,8 @@ def _gh_writes(seg):
     reads only as an explicit or default GET with no fields and no --input:
     gh switches to POST as soon as a field is given."""
     start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "gh"), None)
-    if start is None:
+    if start is None or _gh_head(seg) is None:
+        # gh may run another subcommand than the words spell: never a read.
         return True
     words, method, fields = [], None, False
     i = start + 1
@@ -404,12 +702,44 @@ _GIT_NOT_REMOTE_WRITES = frozenset((
     "cherry-pick", "clean", "clone", "commit", "commit-tree", "config", "count-objects",
     "describe", "diff", "diff-files", "diff-index", "diff-tree", "fetch", "for-each-ref",
     "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init", "log", "ls-files",
-    "ls-remote", "ls-tree", "merge", "merge-base", "mv", "name-rev", "notes", "pull",
+    "ls-remote", "ls-tree", "merge", "merge-base", "merge-tree", "mv", "name-rev", "notes", "pull",
     "range-diff", "read-tree", "rebase", "reflog", "remote", "reset", "restore", "rev-list",
     "rev-parse", "revert", "rm", "shortlog", "show", "show-branch", "show-ref", "sparse-checkout",
     "stash", "status", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var",
     "verify-commit", "verify-tag", "version", "whatchanged", "worktree", "write-tree",
 ))
+
+
+# `gh api` options that take no value (gh 2.107).
+_GH_API_LONE = frozenset(("-i", "--include", "--paginate", "--silent", "--slurp", "--verbose",
+                          "--allow-escape-sequences"))
+
+
+def _gh_api_option(t):
+    """How many words a `gh api` option takes up: 1, or 2 with the next word
+    as its value. 0 for one this does not know: the word after it may be its
+    value and not the endpoint. `gh api -iq repos/mine/repo/x user/repos` asks
+    for `user/repos`, because `-iq` is `-i -q <expression>`
+    (GHSA-2mg2-67qh-j46g)."""
+    name = t.split("=", 1)[0]
+    if t in _GH_VALUE_FLAGS:
+        retval = 2
+    elif name in _GH_API_LONE or ("=" in t and name in _GH_VALUE_FLAGS):
+        retval = 1
+    elif t.startswith("--") or len(t) < 2:
+        retval = 0
+    else:
+        # A cluster of short flags. The first that takes a value takes the
+        # rest of the cluster, or the next word when it stands last.
+        retval = 1
+        for k, c in enumerate(t[1:], 1):
+            if "-" + c in _GH_VALUE_FLAGS:
+                retval = 2 if k == len(t) - 1 else 1
+                break
+            if "-" + c not in _GH_API_LONE:
+                retval = 0
+                break
+    return retval
 
 
 def _gh_api_endpoint(seg):
@@ -424,11 +754,11 @@ def _gh_api_endpoint(seg):
         t = seg[i]
         if t == "--":
             return seg[i + 1] if i + 1 < len(seg) and seen_api else None
-        if t in _GH_VALUE_FLAGS:
-            i += 2
-            continue
         if t.startswith("-"):
-            i += 1
+            width = _gh_api_option(t)
+            if not width:
+                return None
+            i += width
             continue
         if not seen_api:
             if t != "api":
@@ -444,170 +774,560 @@ def _gh_api_endpoint(seg):
 _PUSH_VALUE_OPTS = frozenset(("--repo", "--receive-pack", "--exec", "-o", "--push-option"))
 
 
-def _push_operand(seg):
-    """The destination a `git push` segment names -- `--repo=<r>` or the first
-    operand after `push` -- or None when it names none (#500 review)."""
-    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), None)
-    if start is None:
-        return None
-    try:
-        i = seg.index("push", start) + 1
-    except ValueError:
-        try:
-            i = seg.index("send-pack", start) + 1
-        except ValueError:
-            return None
-    while i < len(seg):
-        t = seg[i]
+def _push_dest(seg):
+    """(destination, position) for a `git push`: the destination it names --
+    `--repo=<r>` or the first operand after `push` -- and how many of the
+    words after `push` stand before it or are it. (None, all of them) when it
+    names none (#500 review)."""
+    opts, sub, args, odd = _git_parts(seg)
+    retval = (None, len(args))
+    i = 0
+    while sub in ("push", "send-pack") and i < len(args):
+        t = args[i]
         if t.startswith("--repo="):
-            return t.split("=", 1)[1]
-        if t == "--repo" and i + 1 < len(seg):
-            return seg[i + 1]
-        if t == "--":
-            return seg[i + 1] if i + 1 < len(seg) else None
+            retval = (t.split("=", 1)[1], i + 1)
+            break
+        if t in ("--repo", "--") and i + 1 < len(args):
+            retval = (args[i + 1], i + 2)
+            break
         if t in _PUSH_VALUE_OPTS:
             i += 2
             continue
         if t.startswith("-"):
             i += 1
             continue
-        return t
-    return None
+        retval = (t, i + 1)
+        break
+    return retval
+
+
+# git's own options that take no value. Before the subcommand, an option that
+# is neither one of these, nor one `_git_writes` knows to take the next word,
+# nor written `--name=value`, may take the next word itself; then the
+# subcommand is not the word read: `git --shallow-file fetch push origin main`
+# pushes (GHSA-2mg2-67qh-j46g).
+_GIT_LONE_OPTS = frozenset((
+    "-p", "--paginate", "-P", "--no-pager", "--no-replace-objects", "--no-lazy-fetch",
+    "--no-optional-locks", "--no-advice", "--bare", "--literal-pathspecs", "--glob-pathspecs",
+    "--noglob-pathspecs", "--icase-pathspecs", "--version", "--help", "-h", "-v"))
 
 
 def _git_writes(seg):
     """Whether a `git` segment may change a remote repository: `push` and
-    `send-pack`, and any subcommand not known to be local or a fetch."""
+    `send-pack`, any subcommand not known to be local or a fetch, and any
+    subcommand behind an option this does not know."""
     start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), None)
     if start is None:
         return True
-    i = start + 1
+    retval = False
+    i, odd = start + 1, False
     while i < len(seg):
         t = seg[i]
-        if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"):
+        if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env",
+                 "--super-prefix", "--attr-source", "--shallow-file"):
             i += 2
             continue
-        if t.startswith("-"):
+        if not t.startswith("-"):
+            retval = odd or t not in _GIT_NOT_REMOTE_WRITES
+            break
+        odd = odd or not (t in _GIT_LONE_OPTS or "=" in t)
+        i += 1
+    return retval
+
+
+# git's own options that take the next word as their value.
+_GIT_VALUE_OPTS = frozenset(("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+                             "--config-env", "--super-prefix", "--attr-source", "--shallow-file"))
+
+
+def _git_parts(seg):
+    """(options, subcommand, arguments, odd) for a git command: the words
+    between `git` and its subcommand, the subcommand, and the words after it.
+    `odd` is True, and the subcommand None, when it cannot be told which word
+    the subcommand is: an option this does not know stands before it and may
+    take the next word (see _GIT_LONE_OPTS), or a word there is worked out by
+    the shell."""
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), len(seg))
+    i, odd = start + 1, False
+    while i < len(seg) and seg[i].startswith("-"):
+        t = seg[i]
+        if t in _GIT_VALUE_OPTS:
             i += 1
-            continue
-        return t not in _GIT_NOT_REMOTE_WRITES
-    return False
+        else:
+            odd = odd or not (t in _GIT_LONE_OPTS or "=" in t)
+        i += 1
+    odd = odd or not all(_fixed(t) for t in seg[start + 1:i + 1])
+    sub = seg[i] if i < len(seg) and not odd else None
+    retval = (seg[start + 1:i], sub, seg[i + 1:], odd)
+    return retval
 
 
-_SEGMENT_BREAK = frozenset(("&&", "||", ";", "|", "&"))
+# git subcommands that contact no remote. `config` is one: it can change
+# where a later command goes, and that command is checked when it runs.
+_GIT_LOCAL = _GIT_NOT_REMOTE_WRITES - frozenset(("archive", "clone", "fetch", "ls-remote", "pull", "remote"))
+# The options of the git subcommands that name the repository they contact, by
+# whether one takes the next word as its value (git 2.50). They decide which
+# word is the repository: `git ls-remote -b origin URL` asks `origin`, since
+# `-b` there takes no value. An option that is in neither list is one this
+# does not know, and for `fetch` and `pull` that includes the ones that widen
+# what is contacted: `--all`, `--multiple`, `--recurse-submodules`.
+_GIT_FETCH_LONE = frozenset((
+    "-q", "--quiet", "-v", "--verbose", "-p", "--prune", "-P", "--prune-tags", "-t", "--tags", "-n",
+    "--no-tags", "-f", "--force", "-k", "--keep", "-u", "--update-head-ok", "--dry-run", "--atomic",
+    "--progress", "--no-progress", "--unshallow", "--update-shallow", "--no-recurse-submodules",
+    "-4", "--ipv4", "-6", "--ipv6", "--auto-gc", "--no-auto-gc", "--show-forced-updates",
+    "--no-show-forced-updates", "--write-fetch-head", "--no-write-fetch-head", "--auto-maintenance",
+    "--no-auto-maintenance", "--prefetch", "--refetch", "-a", "--append"))
+_GIT_FETCH_VALUED = frozenset((
+    "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-j", "--jobs", "--refmap",
+    "-o", "--server-option", "--negotiation-tip", "--upload-pack"))
+_GIT_NAMING_OPTS = {
+    "clone": (frozenset((
+        "-v", "--verbose", "-q", "--quiet", "--progress", "-n", "--no-checkout", "--bare", "--mirror",
+        "-l", "--local", "--no-local", "--no-hardlinks", "-s", "--shared", "--recurse-submodules",
+        "--recursive", "--no-recurse-submodules", "--dissociate", "--single-branch",
+        "--no-single-branch", "--tags", "--no-tags", "--shallow-submodules", "--no-shallow-submodules",
+        "--remote-submodules", "--no-remote-submodules", "--sparse", "--reject-shallow",
+        "--no-reject-shallow", "--also-filter-submodules", "-4", "--ipv4", "-6", "--ipv6")),
+        frozenset((
+            "-b", "--branch", "-o", "--origin", "--depth", "-j", "--jobs", "--filter",
+            "--shallow-since", "--shallow-exclude", "--reference", "--reference-if-able",
+            "--separate-git-dir", "--revision", "--ref-format", "--server-option", "-u",
+            "--upload-pack"))),
+    "ls-remote": (frozenset((
+        "-h", "--heads", "-b", "--branches", "-t", "--tags", "--refs", "-q", "--quiet", "--exit-code",
+        "--get-url", "--symref")),
+        frozenset(("--upload-pack", "--exec", "--sort", "-o", "--server-option"))),
+    "fetch": (_GIT_FETCH_LONE, _GIT_FETCH_VALUED),
+    "pull": (_GIT_FETCH_LONE | frozenset((
+        "-r", "--rebase", "--no-rebase", "--ff", "--no-ff", "--ff-only", "--squash", "--no-squash",
+        "--commit", "--no-commit", "-e", "--edit", "--no-edit", "--stat", "--no-stat", "--autostash",
+        "--no-autostash", "--verify", "--no-verify", "--signoff", "--no-signoff",
+        "--allow-unrelated-histories", "--verify-signatures", "--no-verify-signatures", "--log",
+        "--no-log", "-S", "--gpg-sign", "--no-gpg-sign")),
+        _GIT_FETCH_VALUED | frozenset(("-s", "--strategy", "-X", "--strategy-option", "--cleanup"))),
+}
+# Options of `git clone` that can send it somewhere else than the repository
+# it names: a setting, a template that carries settings, a bundle to fetch.
+_GIT_CLONE_REDIRECTS = ("--config", "--template", "--bundle-uri")
 
 
-def _git_dirs(tokens, base):
-    """Every directory a git/gh command in this line would actually run in.
+def _git_named(sub, args):
+    """The repository a `git clone`, `ls-remote`, `fetch` or `pull` names: its
+    first operand. None when there is none, or when it cannot be told which
+    word it is, or whether it is the only one contacted: an option this does
+    not know stands before it and may take it, or, for a `fetch` or a `pull`,
+    stands anywhere (git reads an option after the operands too)."""
+    lone, valued = _GIT_NAMING_OPTS.get(sub, (frozenset(), frozenset()))
+    retval, known = None, sub in _GIT_NAMING_OPTS
+    i = 0
+    while known and i < len(args):
+        t = args[i]
+        if t == "--":
+            retval = retval if retval is not None else (args[i + 1] if i + 1 < len(args) else None)
+            break
+        if not t.startswith("-"):
+            retval = t if retval is None else retval
+            if sub in ("clone", "ls-remote"):
+                break
+            i += 1
+        elif t in valued:
+            i += 2
+        elif t in lone or (t.startswith("--") and "=" in t and t.split("=", 1)[0] in lone | valued):
+            i += 1
+        else:
+            known = False
+    retval = retval if known else None
+    return retval
 
-    Not every directory the line *visits*: `pushd vendor && popd && git push`
-    runs git at home, and recording `vendor` as a target refuses work that
-    never touched it. So the line is walked as segments, the shell's directory
-    is tracked across them, and a directory is recorded only where a git or gh
-    command sits.
 
-    Four spellings retarget such a command and all of them were reachable past
-    an earlier version of this check (#150, #186): `cd`/`pushd` move the shell,
-    while `-C`, `--git-dir`/`--work-tree` and their `GIT_DIR=`/`GIT_WORK_TREE=`
-    environment forms retarget one command without moving anything. git chains
-    its own `-C` options -- `git -C a -C b` is `a/b` -- and only where the
-    chain ends is a target."""
-    def _resolve(d, at):
-        d = os.path.expanduser(d)
-        p = os.path.normpath(d if os.path.isabs(d) else os.path.join(at, d))
-        # A gitdir names its worktree's parent; `git -C` wants the worktree.
-        if os.path.basename(p) == ".git":
-            p = os.path.dirname(p)
-        return p
+def _git_worked_out(sub, args):
+    """Whether a word that the shell works out is, or may be, the repository
+    that a git command contacts. `git clone "$u"` goes where the variable
+    says, and no list was asked about it (GHSA-2mg2-67qh-j46g).
 
-    segments = [[]]
-    for raw in tokens:
-        if raw in _SEGMENT_BREAK:
-            segments.append([])
-            continue
-        segments[-1].append(raw)
+    For a `clone`, an `ls-remote`, a `fetch` and a `pull` that is the first
+    operand: such a word there, one before it that is not the quoted value of
+    an option this knows, and any such word after an option this does not
+    know, which may take the word before it. After the repository such a word
+    is a directory, a pattern or a refspec. For a `remote`, a `submodule` and
+    a subcommand this does not know, it is any word. Not for a push, whose
+    destination `_push_refusal` reads, nor for `archive`: GitHub serves no
+    `git archive --remote`."""
+    lone, valued = _GIT_NAMING_OPTS.get(sub, (frozenset(), frozenset()))
+    retval, i = False, 0
+    if sub not in _GIT_NAMING_OPTS:
+        retval = not (sub in _GIT_LOCAL or sub in ("push", "send-pack", "archive")
+                      or all(_fixed(t) for t in args))
+        i = len(args)
+    while i < len(args) and not retval:
+        t = args[i]
+        known = t.startswith("--") and "=" in t and t.split("=", 1)[0] in lone | valued
+        if t == "--":
+            retval = not all(_fixed(w) for w in args[i + 1:i + 2])
+            break
+        if not _fixed(t):
+            # `--depth="$n"` is one word, and the option's.
+            retval = not known or SPLIT in t
+        elif not t.startswith("-"):
+            break
+        elif t in valued:
+            # Unquoted, the value may bring the repository with it.
+            retval = SPLIT in "".join(args[i + 1:i + 2])
+            i += 1
+        elif not (t in lone or known):
+            retval = not all(_fixed(w) for w in args[i + 1:])
+            break
+        i += 1
+    return retval
 
-    out = []
-    cur = base
-    last = None
-    stack = []
-    subshell = []
-    for raw_seg in segments:
-        if not raw_seg:
-            continue
-        # A subshell runs in its own directory and gives it back: after
-        # `(cd vendor && ls)` the parent shell has not moved. Counting the
-        # parentheses is what keeps `(cd x; ls); git push` and
-        # `(cd x && ls) && git push` answering the same -- they used to differ,
-        # which is worse than either answer alone.
-        opens = len(raw_seg[0]) - len(raw_seg[0].lstrip("("))
-        closes = len(raw_seg[-1]) - len(raw_seg[-1].rstrip(")"))
-        for _ in range(opens):
-            subshell.append(cur)
-        seg = [t.lstrip("({;&|").rstrip(")") for t in raw_seg]
-        verb = seg[0]
-        def _close():
-            for _ in range(closes):
-                if subshell:
-                    return subshell.pop()
+
+def _clone_redirect(args):
+    """The first of `git clone`'s own words `args` that can send the clone
+    somewhere else than the repository it names, or None: `-c`, `--config`,
+    `--template`, `--bundle-uri`, under any spelling git takes for them."""
+    retval = None
+    for t in (args[:args.index("--")] if "--" in args else args):
+        name = t.split("=", 1)[0]
+        if (re.match(r"-[A-Za-z]*c", t) and not t.startswith("--")) or (
+                len(name) >= 3 and any(d.startswith(name) for d in _GIT_CLONE_REDIRECTS)):
+            retval = t
+            break
+    return retval
+
+
+def _url_forms(word):
+    """The texts of `word` that may be a repository's address: the word, and
+    the value of a `--name=value`."""
+    retval = [word]
+    if word.startswith("--") and "=" in word:
+        retval.append(word.split("=", 1)[1])
+    return retval
+
+
+def _git_reach(seg):
+    """What a git command reaches through the checkout it runs in.
+
+    None for one that reaches only the repository it names: `git clone URL`,
+    `git ls-remote URL`, `git fetch URL`, where the URL is the repository
+    operand and one that `_GITHUB_URL` reads. A URL anywhere in the command
+    used to do, so `git ls-remote origin https://github.com/o/r` asked the
+    checkout's own remote unchecked (GHSA-2mg2-67qh-j46g).
+
+    "origin" for a command that contacts no remote, and for a push, whose
+    destination `_push_refusal` resolves: the checkout's origin has to be in
+    scope, as before. The name of a remote for a `fetch`, a `pull` or an
+    `ls-remote` that names the one it contacts: that remote has to be in
+    scope as well. "every" for the rest, which may contact any remote of the
+    checkout: `git pull` goes where the branch is set to, and that used to be
+    checked against `origin` alone."""
+    opts, sub, args, odd = _git_parts(seg)
+    named = _git_named(sub, args) if all(_fixed(t) for t in args) else None
+    if named is not None and _GITHUB_URL.match(named):
+        retval = None
+    elif sub in _GIT_LOCAL or sub in ("push", "send-pack", "clone") or sub is None:
+        # What a clone reads is the word it names, not a remote of the checkout.
+        retval = "origin"
+    elif sub in ("fetch", "pull", "ls-remote") and named is not None and re.fullmatch(r"[\w.-]+", named):
+        retval = named
+    elif sub == "remote" and not any(t in ("update", "prune", "show", "set-head") for t in args):
+        retval = "origin"
+    else:
+        retval = "every"
+    return retval
+
+
+def _git_refusal(seg):
+    """Why a git command cannot be checked against a GitHub scope, or None.
+
+    A command that contacts a remote, or sets one up (`config`, `remote`), is
+    refused when a word of it names github.com in a form `_GITHUB_URL` does
+    not read: `https://github.com:443/o/r`, `git://github.com/o/r`,
+    `github.com:o/r`. git goes there all the same, and the scope lists were
+    never asked (GHSA-2mg2-67qh-j46g). One that contacts a remote is refused
+    with a `-c` or `--config-env` too, and a clone with a setting of its own:
+    `git clone -c url.<other>.insteadOf=<named> <named>` clones the other.
+    And one whose repository the shell works out (`_git_worked_out`)."""
+    opts, sub, args, odd = _git_parts(seg)
+    start = next((k for k, t in enumerate(seg) if os.path.basename(t) == "git"), len(seg))
+    retval = None
+    if odd:
+        retval = ("git: an option this policy does not know, or a word that the shell works out, "
+                  "stands before the subcommand, so it cannot read which subcommand runs, or where")
+    elif sub not in _GIT_LOCAL or sub == "config":
+        odd_url = next((v for t in seg[start + 1:] for v in _url_forms(t)
+                        if _GITHUB_HOST.search(v) and not _GITHUB_URL.match(v)), None)
+        if odd_url is not None:
+            retval = (f"git: {show_controls(odd_url)} names github.com in a form this policy cannot "
+                      "read; write it as https://github.com/OWNER/REPO")
+        elif sub != "config" and any(t in ("-c", "--config-env") or t.startswith("--config-env=") for t in opts):
+            retval = "git: a config override on a command that contacts a remote cannot be checked"
+        elif sub == "clone" and _clone_redirect(args) is not None:
+            retval = (f"git clone: {show_controls(_clone_redirect(args))} can send the clone somewhere "
+                      "else than the repository it names, so it cannot be checked")
+        elif _git_worked_out(sub, args):
+            retval = (f"git {sub}: a word that the shell works out when the command runs may be the "
+                      "repository it contacts, so it cannot be checked. Write the remote's name or "
+                      "the URL")
+    return retval
+
+
+_REMOTE_LINE = re.compile(r"^(\S+)\t(.+?) \((?:fetch|push)\)", re.MULTILINE)
+
+
+def _git_remotes(cwd, policy=None, only=None):
+    """The repository of every remote of the checkout in `cwd` that is on
+    GitHub, fetch and push URL alike, after git's own URL rewriting; of the
+    remotes named in `only`, when it is given, and of them all when one of
+    those names is no remote (it may be a group of them). None when git
+    cannot list them, or when one names github.com in a form `_GITHUB_URL`
+    does not read."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "remote", "-v"], capture_output=True, text=True,
+                              timeout=5, env=_git_env(policy))
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    rows = _REMOTE_LINE.findall(proc.stdout)
+    if only is not None and all(name in [row[0] for row in rows] for name in only):
+        rows = [row for row in rows if row[0] in only]
+    retval = []
+    for _name, url in rows:
+        m = _GITHUB_URL.match(url)
+        if m:
+            retval.append(m.group(1))
+        elif _GITHUB_HOST.search(url):
             return None
+    return retval
 
-        if verb == "popd":
-            if stack:
-                cur = stack.pop()
-            _back = _close()
-            if _back is not None:
-                cur = _back
-            continue
-        if verb in ("cd", "pushd"):
-            if verb == "pushd":
-                stack.append(cur)
-            prev = cur
-            # `cd` with no argument, or `cd ~`, is home -- the same rule the
-            # grant layer's own cd tracking uses. `cd -` is the last place the
-            # shell was.
-            if len(seg) == 1 or seg[1] == "~":
-                cur = os.path.expanduser("~")
-            elif seg[1] == "-":
-                cur = last if last is not None else cur
+
+_ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.DOTALL)
+# Variables that decide where `cd` goes, or which repository and which
+# settings git uses. A command that sets one, in any way, is one after which
+# this does not know where git runs.
+_PLACE_VAR = re.compile(r"(HOME|CDPATH|OLDPWD|PWD|DIRSTACK|XDG_CONFIG_HOME|GIT_[A-Z0-9_]+)(?:=|$)")
+# The GIT_ variables that change neither.
+_GIT_ENV_PLAIN = frozenset((
+    "GIT_TERMINAL_PROMPT", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_MERGE_AUTOEDIT",
+    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE", "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE", "GIT_WORK_TREE", "GIT_OPTIONAL_LOCKS",
+    "GIT_LFS_SKIP_SMUDGE", "GIT_INDEX_FILE"))
+# Commands after which the words of a command are not all the shell runs, or
+# not where it runs them.
+_RECAST = frozenset(("alias", "eval", "source", ".", "shopt", "enable"))
+# What `set` may be given and leave that so: how errors and tracing go.
+# `set -k` makes an assignment of every `NAME=value` on a line, `set -a`
+# exports what an expansion assigns, and `set -P` moves `cd` another way.
+_SET_PLAIN = frozenset(("pipefail", "errexit", "nounset", "xtrace", "verbose", "noglob", "noclobber",
+                        "errtrace", "functrace"))
+# Options of a program that runs git or gh for the command (`env`, `sudo`)
+# with which it runs somewhere else, or without the variables above.
+_ELSEWHERE_OPTS = ("-C", "--chdir", "-i", "--ignore-environment", "-u", "--unset")
+
+
+def _inner(words):
+    """The command `words` from the word that the shell itself runs: without
+    the keyword `time`, the assignments, and `command` and `builtin` before
+    it, as far as /bin/sh hands the rest on (`time -p cd d`, `command -p --
+    cd d`; measured on bash 3.2.57). After another option (`command -v cd`)
+    and behind `command time` no `cd` runs, and `time -- cd d` fails: there
+    the words are given from that point, and the first is no builtin's
+    name."""
+    k = 1 + (words[1:2] == ["-p"]) if words[:1] == ["time"] else 0
+    while k < len(words) and _ASSIGN.match(words[k]):
+        k += 1
+    while words[k:k + 1] in (["command"], ["builtin"]):
+        k += 1 + (words[k:k + 2] == ["command", "-p"])
+        k += words[k:k + 1] == ["--"]
+    retval = words[k:]
+    return retval
+
+
+def _set_recasts(args):
+    """True unless `set` with the words `args` only changes how errors and
+    tracing go (see _SET_PLAIN)."""
+    retval, k = False, 0
+    while k < len(args) and not retval and _fixed(args[k]) and args[k][:1] in ("-", "+") and args[k] != "--":
+        letters = args[k][1:]
+        retval = bool(set(letters) - set("euxvfCETo"))
+        if "o" in letters:
+            k += 1
+            retval = retval or args[k:k + 1] == [] or args[k] not in _SET_PLAIN
+        k += 1
+    # A word that the shell works out may be any option.
+    retval = retval or (k < len(args) and not _fixed(args[k]))
+    return retval
+
+
+def _places_var(word):
+    """True when `word` names or sets a variable that decides where git runs."""
+    m = _PLACE_VAR.match(word)
+    retval = bool(m) and m.group(1) not in _GIT_ENV_PLAIN
+    return retval
+
+
+def _home_path(word, home):
+    """`word` with a leading `~` or `~/` as the shell expands it; None for
+    `~name` and the like, and where there is no home to go by."""
+    retval = word
+    if word[:1] == "~":
+        retval = None
+        if home and (word == "~" or word[:2] == "~/"):
+            retval = home + word[1:]
+    return retval
+
+
+def _cd_to(args, cur, last, home, cdpath):
+    """Where `cd` with the words `args` may leave the shell, from the
+    directories `cur` it may be in: a list, with None in it where this cannot
+    tell. An option, a second word, a pattern, a word the shell works out and
+    a search through CDPATH are all "cannot tell"."""
+    if args[:1] == ["--"]:
+        args = args[1:]
+    word = args[0] if args else "~"
+    path = _home_path(word, home) if _fixed(word) else None
+    retval = []
+    if word == "-" and len(args) == 1:
+        retval = list(last) if last else [None]
+    elif (len(args) > 1 or path is None or word[:1] == "-" or re.search(r"[*?\[]", word)
+            or (cdpath and not os.path.isabs(path) and not re.match(r"\.\.?(?:/|$)", path))):
+        retval = [None]
+    else:
+        for at in cur:
+            if at is None:
+                new = [None]
             else:
-                cur = _resolve(seg[1], cur)
-            last = prev
-            _back = _close()
-            if _back is not None:
-                cur = _back
+                there = os.path.normpath(os.path.join(at, path))
+                # A `cd` to a directory that is not there fails, and the shell
+                # stays; unless an earlier part of the command makes it.
+                new = [there] if os.path.isdir(there) else [at, there]
+            retval += [d for d in new if d not in retval]
+    return retval
+
+
+def _placed(items, policy):
+    """[(words, directories)] for every command in `items` that invokes git
+    or gh: the directories it may run in, with None among them where this
+    cannot tell.
+
+    `items` is what `grant.read` gives. The shell's directory is followed
+    through `cd`, `pushd` and `popd`, the way the shell moves: a subshell, a
+    part of a pipeline and a background job give theirs back ("("); what
+    stands after `&&` or `||`, or in an `if`, may not have run, so the shell
+    may be where it was or where that left it ("?", "*"); in a loop a `cd`
+    repeats, and after a function, a `source` or a `shopt` nothing is known.
+    A command is then checked in every directory it may run in. The earlier
+    reading took each `cd` as done, so `cd other; true || cd mine; gh pr
+    list` was checked in `mine` and ran in `other` (GHSA-2mg2-67qh-j46g).
+
+    A `cd` to a directory that is not there fails, and leaves the shell, the
+    directory `cd -` goes back to and the stack of `pushd` as they were. So
+    that directory and the stack are known only after a `cd` that is sure to
+    have worked: `cd other; cd mine; cd nowhere; cd -; git push` runs in
+    `other`, and the earlier reading checked it in `mine`.
+
+    git's own `-C` and `--git-dir`, and a `GIT_DIR=` before the command, are
+    read where git reads them: before the subcommand. Anywhere else such a
+    word is an argument, and reading it as the directory let a command name a
+    directory it does not run in."""
+    from . import tools  # deferred: tools imports this module
+    env = tools.child_env(policy)
+    home, cdpath = env.get("HOME"), env.get("CDPATH")
+    out = []
+    cur, last, stack = [cwd_for(policy)], None, []
+    frames, loops, lost = [], 0, False
+    for it in items:
+        if it in ("(", "?", "*", "@"):
+            frames.append((it, cur, last, stack, loops))
+            loops = 0 if it == "(" else loops + (it == "*")
+            lost = lost or it == "@"
+            stack = list(stack) if stack is not None else None
             continue
-        target = None
-        i = 0
-        while i < len(seg):
-            t = seg[i]
-            if t == "-C" and i + 1 < len(seg):
-                target = _resolve(seg[i + 1], target or cur)
-                i += 2
-                continue
-            if t.startswith("-C") and len(t) > 2:
-                target = _resolve(t[2:], target or cur)
-            for flag in ("--git-dir", "--work-tree"):
-                if t == flag and i + 1 < len(seg):
-                    target = _resolve(seg[i + 1], cur)
-                elif t.startswith(flag + "="):
-                    target = _resolve(t.split("=", 1)[1], cur)
-            for var in ("GIT_DIR=", "GIT_WORK_TREE="):
-                if t.startswith(var):
-                    target = _resolve(t.split("=", 1)[1], cur)
-            i += 1
-        if any(os.path.basename(t) in ("git", "gh") for t in seg):
-            out.append(target or cur)
-        _back = _close()
-        if _back is not None:
-            cur = _back
-    return out
+        if it == ")":
+            mark, was, was_last, was_stack, loops = frames.pop() if frames else ("(", [None], None, None, 0)
+            if mark == "(":
+                cur, last, stack = was, was_last, was_stack
+            else:
+                # What stood there may not have run.
+                cur = was + [d for d in cur if d not in was]
+                last = last if last == was_last else None
+                stack = stack if stack == was_stack else None
+            continue
+        words = it
+        k = next((i for i, w in enumerate(words) if os.path.basename(w) == "git"), None)
+        if k is None:
+            k = next((i for i, w in enumerate(words) if os.path.basename(w) == "gh"), None)
+        if k is None:
+            rest = _inner(words)
+            name, args = (rest[0], rest[1:]) if rest else (None, [])
+            lost = lost or name in _RECAST or (name == "set" and _set_recasts(args))
+            if any(_places_var(w) for w in words):
+                cur, last, stack = [None], None, None
+            elif name == "dirs":
+                stack = None
+            elif name in ("cd", "pushd", "popd"):
+                was = cur
+                if name == "popd":
+                    sure = bool(stack) and not args
+                    cur, stack = (stack[-1], stack[:-1]) if sure else ([None], None)
+                elif name == "pushd" and (not args or args[0][:1] in ("+", "-")):
+                    cur, stack, sure = [None], None, False
+                else:
+                    cur = _cd_to(args, cur, last, home, cdpath)
+                    sure = None not in cur and not set(cur) & set(was)
+                    if name == "pushd":
+                        stack = stack + [was] if (sure and stack is not None) else None
+                if loops or words[0] == "time":
+                    # In a loop it repeats. And `time` is the shell's own
+                    # word only where it is written bare; quoted, it is a
+                    # program, and the `cd` it runs moves nothing.
+                    cur, stack, sure = [None], None, False
+                last = was if sure else None
+            continue
+        dirs = list(cur)
+        gitdir = None
+        for w in words[:k]:
+            m = _ASSIGN.match(w)
+            if m and m.group(1) == "GIT_DIR":
+                gitdir = m.group(2)
+            elif _places_var(w) or w.startswith(_ELSEWHERE_OPTS) or not (
+                    _fixed(w) or (_ASSIGN.match(w) and SPLIT not in w)):
+                # A variable with a value that the shell works out is still
+                # one word, and still that variable.
+                dirs = [None]
+        chain = []
+        if os.path.basename(words[k]) == "git":
+            opts, _sub, _args, odd = _git_parts(words[k:])
+            for i, t in enumerate(opts):
+                if t == "-C" and i + 1 < len(opts):
+                    chain.append(opts[i + 1])
+                elif t == "--git-dir" and i + 1 < len(opts):
+                    gitdir = opts[i + 1]
+                elif t.startswith("--git-dir="):
+                    gitdir = t.split("=", 1)[1]
+            if odd:
+                dirs = [None]
+        # git goes through each `-C` in turn, and reads `--git-dir` from where
+        # the last one leaves it. It follows links as the kernel does.
+        steps = [_home_path(t, home) if _fixed(t) else None for t in chain + ([gitdir] if gitdir is not None else [])]
+        if lost or None in steps:
+            dirs = [None]
+        for step in steps:
+            dirs = [d if d is None else os.path.realpath(os.path.join(d, step)) for d in dirs]
+        out.append((words, dirs))
+    retval = out
+    return retval
 
 
 # A GitHub repo named as a URL, in the three forms git accepts for it.
 _GITHUB_URL = re.compile(
     r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?$"
 )
+# github.com as the host of an address, in any form: with a port, a user,
+# another scheme or letter case, a trailing dot, a name under it. What matches
+# this and not `_GITHUB_URL` is an address git follows and this cannot read.
+_GITHUB_HOST = re.compile(r"(?:^|[/@.])github\.com\.?[:/]", re.IGNORECASE)
 
 
 def _invokes(tokens, name):
@@ -626,30 +1346,83 @@ def _tokens(command):
     return retval
 
 
+def _fixed(word):
+    """True for a word that is all written: no part of it is worked out by
+    the shell when the command runs."""
+    retval = COMPUTED not in word and SPLIT not in word
+    return retval
+
+
+def _read(command):
+    """(items, why) from `grant.read`: the commands as the shell runs them,
+    word for word, or None and what stands in the way. The scope checks read
+    these words and nothing else (GHSA-2mg2-67qh-j46g)."""
+    from . import grant  # deferred: grant imports this module
+    retval = grant.read(command)
+    return retval
+
+
+# Programs that run the text they are handed as shell commands, and the
+# shell's own words for doing so.
+_SHELLS = frozenset(("bash", "sh", "zsh", "dash", "ksh", "ash", "csh", "tcsh", "fish"))
+_TEXT_RUNNERS = frozenset(("eval", "alias", "trap"))
+_HANDED_OVER = ("a command that hands text to a shell to run (`bash -c`, a shell that reads its "
+                "input, `eval`, `alias`, `trap`)")
+
+
+def _hands_over(cmd):
+    """True when the command `cmd` hands text to a shell to run: `eval`,
+    `alias`, `trap`, a shell with `-c` wherever it stands in the command
+    (`sudo bash -c`, `xargs sh -c`), and a shell that reads its commands
+    from its input (`sh <<EOF`, `... | sh`, `bash -s`).
+
+    That text is not read. A here-document used to be, by accident of the
+    old lexer, whoever it was for; and reading what `-c` is given would not
+    be reading what runs, for `xargs -I{} sh -c 'gh pr view {}'` runs what
+    its input makes of the text. `bash build.sh` is not this: what a file
+    holds is not in the command at all. Nor is `bash "$dir/build.sh"`: a
+    word that the shell works out is taken for the file, as such a word is
+    taken for an operand everywhere but in a target's place."""
+    rest = _inner(cmd)
+    retval = rest[:1] != [] and rest[0] in _TEXT_RUNNERS
+    for i, w in enumerate(cmd):
+        if retval or os.path.basename(w) not in _SHELLS:
+            continue
+        args, k, operand, named = cmd[i + 1:], 0, False, False
+        while k < len(args) and not operand and not retval:
+            t = args[k]
+            if not _fixed(t):
+                # The file to run, or an option: a `-c` after it still counts.
+                named = True
+            elif t in ("--rcfile", "--init-file"):
+                k += 1
+            elif t[:1] in "-+" and len(t) > 1 and not t.startswith("--"):
+                retval = t[0] == "-" and bool(set(t[1:]) & set("cs"))
+                k += t[-1] in "oO"
+            elif not t.startswith("--") and t != "-":
+                operand = True
+            k += 1
+        # With no file to run, a shell reads its commands from its input.
+        retval = retval or (not operand and not named and rest[:1] == [w])
+    return retval
+
+
+def _unread(command, names, why, scope):
+    """The refusal for a command that `grant.read` does not read, when it
+    names one of the programs `names`; else None. No reading of such a
+    command is the shell's, so a scope cannot be checked on it."""
+    tokens = _tokens(command)
+    retval = None
+    if any(_mentions(command, n) or _invokes(tokens, n) for n in names):
+        retval = (f"this channel's {scope} cannot be checked on a command that this policy cannot read "
+                  f"word for word: {why}. Write it as plain commands")
+    return retval
+
+
 # What ends a command for the segment scan: the list and pipe separators, a
 # newline, and the edges of a subshell, a `$( )` or a backquote, so that
 # `echo ok;gh ...` and `echo $(gh ...)` each give gh a segment of its own.
 _SEG_PUNCT = ";&|\n()`"
-
-
-def _shell_tokens(command):
-    """shlex tokens with the separators split out even where they touch a word
-    (`ok;git`, `x&&cd d`), each run as its own token, a newline read as `;`.
-    `_git_dirs` walks segments by those tokens, and `shlex.split` leaves them
-    glued, which hid a `-C` or `cd` from it. None if the text will not lex."""
-    try:
-        lex = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
-        lex.whitespace = " \t\r"
-        lex.whitespace_split = True
-        raw = list(lex)
-    except ValueError:
-        return None
-    retval = []
-    for t in raw:
-        if t and set(t) <= set(";&|\n"):
-            t = t if t in _SEGMENT_BREAK else ";"
-        retval.append(t)
-    return retval
 
 
 # git subcommands that change files in the working tree, or what is staged
@@ -660,7 +1433,8 @@ _TREE_CHANGING_GIT = frozenset({
     "pull", "cherry-pick", "revert", "am", "apply", "rm", "mv",
 })
 _STASH_READS = frozenset({"list", "show"})
-_GIT_OPTS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"})
+_GIT_OPTS_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                                  "--super-prefix", "--attr-source", "--shallow-file"})
 
 
 def changes_tree(command):
@@ -692,6 +1466,15 @@ def changes_tree(command):
 # grants a command that holds one (grant.check), and a card shows such a
 # command escaped, so an approver sees every byte of it.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+# What stands, in the words `grant.read` gives the scope checks, for a part of
+# a word that the shell works out when the command runs. COMPUTED is a part
+# inside double quotes: the word stays one word. SPLIT is a part outside them:
+# the word may become several, or none, so what follows it may not stand where
+# it is written. No real word holds either: `read` takes no command with a
+# control character in it.
+COMPUTED = "\x00"
+SPLIT = "\x01"
 
 CONTROL_NOTICE = ("This command contains control characters, so it is shown as an escaped "
                   "string literal (\\r is a carriage return, \\x1b an escape, \\\\ a "
@@ -729,9 +1512,9 @@ def _mentions(command, name):
 
 def _gh_segment_tokens(command, name="gh"):
     """The segments of `command` that invoke gh, each a token list, or None
-    when the command cannot be split into segments. Kept apart, because each
-    segment's positional repo is its own target (#425 review): concatenated,
-    `gh repo view a/b; gh repo view c/d` read as naming only `a/b`.
+    when the command cannot be split into segments. Only `changes_tree` reads
+    these now, for what a card says: this lexer is not the shell's, so no
+    check goes by it (GHSA-2mg2-67qh-j46g; see `_read`).
 
     The repo scans in `_gh_repos` read a `-R` value and a positional
     `owner/repo`. Run over the whole command, they read other commands'
@@ -760,11 +1543,34 @@ def _gh_segment_tokens(command, name="gh"):
 
 def _check_github(command, policy):
     tokens = _tokens(command)
+    # By basename: `/usr/bin/git push` and `./gh api ...` are the same commands
+    # as `git` and `gh`, and an exact token match answered "no git here" to
+    # both, skipping the whitelist entirely. Pre-dates #150 and #186; found by
+    # the third adversarial pass on #195.
+    scoped = bool(policy.get("github_repos")) or "github_write" in policy
+    if not scoped or not any(_invokes(tokens, n) or _mentions(command, n) for n in ("gh", "git")):
+        return (True, "")
+    # The words the shell runs, and nothing else (GHSA-2mg2-67qh-j46g). The
+    # checks below used to read the text with a lexer of their own, which
+    # took a quoted `;` for the end of a command and a `#` inside a word for
+    # a comment; a command it read one way and the shell another went to a
+    # repository that no list was asked about. A command that cannot be read
+    # word for word is refused: no other reading of it is the shell's.
+    items, unread = _read(command)
+    if items is None:
+        return (False, _unread(command, ("gh", "git"), unread, "GitHub scope"))
+    cmds = [it for it in items if isinstance(it, list)]
+    if any(_hands_over(cmd) for cmd in cmds):
+        return (False, f"this channel's GitHub scope cannot be checked on {_HANDED_OVER} when the "
+                       "command names git or gh. Run the commands themselves")
+    words = [w for cmd in cmds for w in cmd]
+    gh_cmds = [cmd for cmd in cmds if _invokes(cmd, "gh")]
+    git_cmds = [cmd for cmd in cmds if _invokes(cmd, "git")]
     # Reads are scoped by `github_repos`; writes by `github_write` when the
     # policy sets it, else by `github_repos` as before (#497). A command that
     # writes is checked whole against the write scope: every target it names,
     # read or write, has to be in it.
-    is_write = _github_write(command, tokens)
+    is_write = any(_gh_writes(cmd) for cmd in gh_cmds) or any(_git_writes(cmd) for cmd in git_cmds)
     if is_write and "github_write" in policy:
         allowed = policy.get("github_write") or []
         if not allowed:
@@ -772,70 +1578,107 @@ def _check_github(command, policy):
     else:
         allowed = policy.get("github_repos") or []
     scope = "github_write" if (is_write and "github_write" in policy) else "github_repos"
-    if not allowed:
+    if not allowed or not (gh_cmds or git_cmds):
         return (True, "")
-    # By basename: `/usr/bin/git push` and `./gh api ...` are the same commands
-    # as `git` and `gh`, and an exact token match answered "no git here" to
-    # both, skipping the whitelist entirely. Pre-dates #150 and #186; found by
-    # the third adversarial pass on #195.
-    is_gh = _invokes(tokens, "gh") or _mentions(command, "gh")
-    is_git = _invokes(tokens, "git") or _mentions(command, "git")
-    if not (is_gh or is_git):
-        return (True, "")
-    # A git command that names a GitHub URL outright (`git ls-remote
-    # git@github.com:o/r`, `git push https://github.com/o/r`) targets that
-    # repo, not the checkout's origin -- and since #122 every channel's git
-    # carries the operator's credential over https, so the named repo is what
-    # the whitelist has to be checked against.
+
     def _in_scope(repo):
         # GitHub owner and repo names are case-insensitive, so `mine/*` has to
         # admit `MINE/Repo`; the comparison was case-sensitive and refused it.
         r = repo.lower()
         return any(fnmatch.fnmatch(r, pat.lower()) for pat in allowed)
 
-    named = [m.group(1) for m in (_GITHUB_URL.match(t) for t in tokens) if m] if is_git else []
-    for repo in named:
-        if not _in_scope(repo):
-            return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
-    # A git segment that names no GitHub URL reaches its checkout's origin.
-    # Decided per segment (#425 review): an allowed URL in one segment says
-    # nothing about `git status` in the next.
-    git_segments = _gh_segment_tokens(command, "git") if is_git else []
-    if git_segments is None:
-        git_segments = [tokens]
-    git_bare = any(not any(_GITHUB_URL.match(t) for t in seg) for seg in git_segments)
-    gh_segments = _gh_segment_tokens(command) if is_gh else None
-    if is_gh and gh_segments is None:
-        gh_segments = [tokens]
-    gh_repos, gh_unresolvable, gh_tokens = [], False, []
-    # A gh segment naming no repo reaches the checkout's origin, which then
-    # has to be in scope too, whatever the other segments name.
-    gh_bare = False
-    gh_api_bare = False
-    if is_gh:
-        # `export GH_REPO=o/r; gh pr list` may retarget gh from another
-        # segment, so such a value is one more target to check -- never the
-        # segment's own: `echo GH_REPO=o/r; gh issue list` sets nothing, and
-        # counting it would excuse that bare gh from the origin check below.
-        exported = [t.split("=", 1)[1] for t in tokens if t.startswith("GH_REPO=")]
-        gh_repos += exported
-        for seg in gh_segments:
-            seg_repos, seg_bad = _gh_repos(seg)
+    def _out(repo):
+        star = (" (`*` is the part the command leaves to the token: name the owner and the "
+                "repository)") if "*" in repo else ""
+        if repo == "*/*":
+            star = " (the command may reach every repository the token does)"
+        retval = f"repo '{repo}' not in this channel's {scope} {allowed}{star}"
+        return retval
+
+    # A git command that names a GitHub URL outright (`git ls-remote
+    # git@github.com:o/r`, `git push https://github.com/o/r`) targets that
+    # repo, not the checkout's origin -- and since #122 every channel's git
+    # carries the operator's credential over https, so the named repo is what
+    # the whitelist has to be checked against. Every such word of the whole
+    # command, whichever command it stands in: it may be handed to git.
+    for w in (words if git_cmds else []):
+        for form in _url_forms(w):
+            m = _GITHUB_URL.match(form)
+            if m and not _in_scope(m.group(1)):
+                return (False, _out(m.group(1)))
+    gh_repos, gh_unresolvable, gh_api_bare, gh_unsure = [], False, False, False
+    for w in (words if gh_cmds else []):
+        # `export GH_REPO=o/r; gh pr list` retargets gh from another command,
+        # so such a value is one more target to check. So does a `GH_REPO` or
+        # `GH_HOST` that a command sets in a way this does not read (`read
+        # GH_REPO`, `unset GH_HOST`): then where gh goes is not known.
+        m = re.fullmatch(r"(GH_REPO|GH_HOST)(?:=(.*))?", w, re.DOTALL)
+        if m and m.group(2) is None:
+            return (False, f"a command that names {m.group(1)} may change where gh goes; "
+                           "blocked by channel policy")
+        if m and m.group(1) == "GH_HOST" and m.group(2) != "github.com":
+            return (False, "GH_HOST: this channel's GitHub scope is for github.com; another host "
+                           "cannot be checked against it")
+        if m and m.group(1) == "GH_REPO":
+            name = _gh_repo_arg(m.group(2))
+            gh_unresolvable = gh_unresolvable or name is None
+            gh_repos += [name] if name else []
+    # Where each command runs, and what it has to find there: "origin" when
+    # the checkout's own repository has to be in scope, "every" when each of
+    # its remotes has to be, and the name of a remote when that one has to be.
+    need = {}
+    pushes = []
+    for cmd, dirs in _placed(items, policy):
+        levels = set()
+        if _invokes(cmd, "gh"):
+            if _gh_head(cmd) is None:
+                # Which subcommand runs decides what the command reaches, and
+                # which scope applies to it.
+                return (False, "gh: an option before the subcommand, so this policy cannot read "
+                               "which subcommand runs; put options after it")
+            noun, action = _gh_head(cmd)[:2]
+            start = next(k for k, t in enumerate(cmd) if os.path.basename(t) == "gh")
+            if noun == "repo" and action in ("clone", "fork") and "--" in cmd and _clone_redirect(
+                    cmd[cmd.index("--") + 1:]) is not None:
+                # What follows `--` goes to `git clone`.
+                return (False, "gh repo: an option after `--` can send the clone somewhere else than "
+                               "the repository it names, so it cannot be checked")
+            hosts = _gh_option_values(cmd, start + 1, ("-h", "--hostname") if noun in ("auth", "config")
+                                      else ("--hostname",))
+            if any(h != "github.com" for h in hosts):
+                return (False, "gh --hostname: this channel's GitHub scope is for github.com; "
+                               "another host cannot be checked against it")
+            seg_repos, seg_bad, seg_sure = _gh_repos(cmd)
             gh_repos += seg_repos
             gh_unresolvable = gh_unresolvable or seg_bad
-            gh_bare = gh_bare or not seg_repos
-            # Per segment, like the targets: an allowed repo named elsewhere
-            # says nothing about where this segment's `gh api` goes.
+            # A gh command that names a repository, but not where gh is sure
+            # to read it, is checked both ways; a refusal over the checkout
+            # then says so.
+            gh_unsure = gh_unsure or (bool(seg_repos) and not seg_sure)
+            # A gh command that names no repo reaches the checkout it runs
+            # in. gh picks among that checkout's remotes, and not always
+            # `origin`, so each of them has to be in scope.
+            levels |= set() if seg_sure else {"every"}
+            # Per command, like the targets: an allowed repo named elsewhere
+            # says nothing about where this command's `gh api` goes.
             # An api request's repo is its path: `repos/o/r/...`, or the
             # `repos/{owner}/{repo}/...` placeholder gh fills from -R /
             # GH_REPO. A -R or GH_REPO beside any other path -- `graphql`,
             # whose target is a node id in the body -- binds nothing, so it
             # is no evidence of where the request goes (#500 review).
-            endpoint = _gh_api_endpoint(seg)
+            endpoint = _gh_api_endpoint(cmd)
             api_bound = endpoint is not None and (bool(_GH_API_PATH.match(endpoint)) or (
-                bool(seg_repos) and endpoint.lstrip("/").startswith("repos/{owner}/{repo}")))
-            gh_api_bare = gh_api_bare or ("api" in seg and not api_bound)
-            gh_tokens += seg
+                seg_sure and endpoint.lstrip("/").startswith("repos/{owner}/{repo}")))
+            gh_api_bare = gh_api_bare or (noun == "api" and not api_bound)
+        if _invokes(cmd, "git"):
+            why = _git_refusal(cmd)
+            if why:
+                return (False, why)
+            levels |= {_git_reach(cmd)} - {None}
+            if _git_writes(cmd):
+                pushes.append((cmd, dirs))
+        for d in (dirs if levels else []):
+            need[d] = need.get(d, set()) | levels
     if gh_unresolvable:
         return (False, "gh names a repo path this policy cannot resolve; blocked by channel policy")
     # `gh api` that names no repo -- `gh api graphql`, `gh api user` -- is
@@ -843,40 +1686,38 @@ def _check_github(command, policy):
     # be inside a GraphQL document or absent entirely, and "I could not tell"
     # has to mean no while `github_repos` is set, or the one command that
     # reaches every repo is the one command that is never checked.
-    if is_gh and gh_api_bare:
+    if gh_api_bare:
         return (False, "gh api names no repo this policy can resolve; blocked by channel policy")
     # Every named target, not the first: a command naming two reaches both.
     for repo in gh_repos:
         if not _in_scope(repo):
-            return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
-    # A push is checked against where it actually goes (#500 review), before
-    # anything below can return early on an explicit URL.
-    push_segs = [seg for seg in (git_segments or []) if _git_writes(seg)] if is_git else []
-    if push_segs:
-        why = _push_refusal(command, tokens, push_segs, policy, _in_scope, scope, allowed)
+            return (False, _out(repo))
+    # A push is checked against where it actually goes (#500 review).
+    for cmd, dirs in pushes:
+        why = _push_refusal(cmd, dirs, words, policy, _in_scope, scope, allowed)
         if why:
             return (False, why)
-    # Every explicit target is checked above; none of them excuses a segment
-    # that named nothing (#425 review). Only when no git or gh segment is
-    # bare is the command done.
-    if not (git_bare or (is_gh and gh_bare)):
-        return (True, "")
-    # Every directory the command names, not just the channel's cwd: a `cd`
-    # and a `-C` retarget git identically (#186), and gh too reads the
-    # checkout it runs in. Each one's origin has to be in scope, because the
-    # command reaches all of them.
-    _base = cwd_for(policy)
-    _dirs = _git_dirs(_shell_tokens(command) or tokens, _base)
-    for _d in _dirs:
-        _r = _git_origin(_d)
-        if _r and not _in_scope(_r):
-            return (False, f"repo '{_r}' not in this channel's {scope} {allowed}")
-    repo = _git_origin(_dirs[-1] if _dirs else _base)
-    if not repo:
-        return (False, "target github repo undeterminable; blocked by channel policy")
-    if _in_scope(repo):
-        return (True, "")
-    return (False, f"repo '{repo}' not in this channel's {scope} {allowed}")
+    # Every directory a command runs in that reaches its checkout (#186): a
+    # `cd` and a `-C` retarget git identically, and gh too reads the checkout
+    # it runs in. Each has to be a checkout whose repository is in scope.
+    hint = (" (the gh command may reach the checkout's repository as well as the one it names: "
+            "put `-R OWNER/REPO` right after the subcommand)") if gh_unsure else ""
+    for d, levels in need.items():
+        repo = _git_origin(d) if d is not None else None
+        if not repo:
+            return (False, f"target github repo undeterminable; blocked by channel policy{hint}")
+        if not _in_scope(repo):
+            return (False, _out(repo) + hint)
+        remotes = []
+        if levels - {"origin"}:
+            remotes = _git_remotes(d, policy, None if "every" in levels else levels - {"origin"})
+        if remotes is None:
+            return (False, "a remote of this checkout is not one this policy can read; "
+                           f"blocked by channel policy{hint}")
+        for repo in remotes:
+            if not _in_scope(repo):
+                return (False, _out(repo) + " (a remote of the checkout the command runs in)" + hint)
+    return (True, "")
 
 
 def _git_env(policy=None):
@@ -923,19 +1764,16 @@ def _url_rules(cwd, policy=None):
     return rules
 
 
-def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
-    """Why a command that may write to a remote cannot be allowed, or None.
+def _push_refusal(seg, dirs, words, policy, in_scope, scope, allowed):
+    """Why a git command that may write to a remote cannot be allowed, or
+    None. `seg` is its words, `dirs` the directories it may run in, and
+    `words` every word of the whole command.
     Every push destination is resolved the way git will resolve it: a named
     URL after rewriting, and a push that names no URL through every remote's
     push URLs. A config override or a GIT_* variable on the command could
     change either, so a push carrying one is refused; so is one whose
     destination is not a GitHub repository this policy can name."""
-    for seg in push_segs:
-        if any(t == "--config-env" or t.startswith(("--config-env=", "-c")) for t in seg):
-            return "git push: a config override on a push cannot be checked"
-        if any(re.match(r"^GIT_\w*=", t) for t in seg):
-            return "git push: a GIT_* variable on a push cannot be checked"
-    if any(re.match(r"^(?:export\s+)?GIT_\w*=", t) for t in tokens):
+    if any(re.match(r"GIT_\w*(?:=|$)", w) for w in words):
         return "git push: a GIT_* variable on a push cannot be checked"
     # The same from the policy itself: a GIT_* name it injects (GIT_DIR,
     # GIT_CONFIG_*, ...) can select the repository or rewrite its remotes.
@@ -943,60 +1781,97 @@ def _push_refusal(command, tokens, push_segs, policy, in_scope, scope, allowed):
                       + list(policy.get("env_passthrough") or []) if n.startswith("GIT_"))
     if injected:
         return f"git push: this channel's policy sets {injected[0]}, which can change where a push goes"
-    base = cwd_for(policy)
-    dirs = _git_dirs(_shell_tokens(command) or tokens, base) or [base]
+    opts, sub, args, odd = _git_parts(seg)
+    dest, upto = _push_dest(seg)
+    # A word that may turn into several words can bring a destination of its
+    # own, wherever it stands before the one that is written.
+    if (dest is not None and not _fixed(dest)) or any(SPLIT in t for t in args[:upto]):
+        return ("git push: its destination is worked out by the shell when the command runs, "
+                "so it cannot be checked")
     for d in dirs:
+        if d is None:
+            return "git push: this policy cannot tell which checkout the push runs in"
         rules = _url_rules(d, policy)
         if rules is None:
             return "git push: could not read this checkout's URL rewrites"
         remotes = _remote_names(d, policy)
         if remotes is None:
             return "git push: could not read this checkout's remotes"
-        for seg in push_segs:
-            dest = _push_operand(seg)
-            if dest is None:
-                # No destination named: git picks one from config; every
-                # remote's push URLs are checked rather than guessing which.
-                targets = _git_push_targets(d, policy)
-                if targets is None:
-                    return "git push: a remote's push URL is not a GitHub repo this policy can name"
-            elif dest in remotes:
-                targets = _git_push_targets(d, policy, only=dest)
-                if targets is None:
-                    return f"git push: remote {dest}'s push URL is not a GitHub repo this policy can name"
-            else:
-                # A URL, a path or a shorthand: resolved exactly as named,
-                # after rewriting; anything that is not a GitHub repo refuses.
-                m = _GITHUB_URL.match(_rewrite(dest, rules))
-                if not m:
-                    return f"git push: {dest} does not resolve to a GitHub repository"
-                targets = [m.group(1)]
-            for r in targets:
-                if not in_scope(r):
-                    return f"repo '{r}' not in this channel's {scope} {allowed}"
+        if dest is None:
+            # No destination named: git picks one from config; every
+            # remote's push URLs are checked rather than guessing which.
+            targets = _git_push_targets(d, policy)
+            if targets is None:
+                return "git push: a remote's push URL is not a GitHub repo this policy can name"
+        elif dest in remotes:
+            targets = _git_push_targets(d, policy, only=dest)
+            if targets is None:
+                return f"git push: remote {dest}'s push URL is not a GitHub repo this policy can name"
+        else:
+            # A URL, a path or a shorthand: resolved exactly as named,
+            # after rewriting; anything that is not a GitHub repo refuses.
+            m = _GITHUB_URL.match(_rewrite(dest, rules))
+            if not m:
+                return f"git push: {dest} does not resolve to a GitHub repository"
+            targets = [m.group(1)]
+        for r in targets:
+            if not in_scope(r):
+                return f"repo '{r}' not in this channel's {scope} {allowed}"
     return None
 
 
-def _github_write(command, tokens):
-    """Whether any git or gh segment of `command` may change GitHub."""
-    gh = _gh_segment_tokens(command, "gh") if (_invokes(tokens, "gh") or _mentions(command, "gh")) else []
-    git = _gh_segment_tokens(command, "git") if (_invokes(tokens, "git") or _mentions(command, "git")) else []
-    # Unparseable segments: assume a write, so the stricter scope applies.
-    if gh is None or git is None:
-        return True
-    retval = any(_gh_writes(seg) for seg in gh) or any(_git_writes(seg) for seg in git)
-    return retval
+# Variables that choose the account, the profile or the settings aws runs with.
+_AWS_IDENTITY = frozenset((
+    "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ROLE_ARN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"))
+_AWS_PROFILE_OPT = re.compile(r"(?<![\w-])--p(?:r(?:o(?:f(?:i(?:l(?:e)?)?)?)?)?)?[=\s]+([^\s;&|)]+)")
 
 
 def _check_aws(command, policy):
     prof = policy.get("aws_profile")
     if not prof:
         return (True, "")
-    m = re.search(r"--profile[=\s]+(\S+)", command)
-    if m and m.group(1) != prof:
-        return (False, f"aws --profile override to '{m.group(1)}' blocked (channel allows '{prof}')")
-    if "AWS_PROFILE=" in command:
+    # The text first, as before: it also finds a profile named inside a
+    # string that is handed to another shell (`sh -c 'aws ... --profile x'`).
+    # Every one, not the first: aws takes the last `--profile` it is given.
+    # And under every spelling: aws accepts any unambiguous prefix of an
+    # option's name, so `--p prod` is `--profile prod` (GHSA-2mg2-67qh-j46g).
+    for m in _AWS_PROFILE_OPT.finditer(command):
+        named = m.group(1).strip("'\"")
+        if named != prof:
+            return (False, f"aws --profile override to '{named}' blocked (channel allows '{prof}')")
+    if "AWS_PROFILE=" in command or "AWS_DEFAULT_PROFILE=" in command:
         return (False, "inline AWS_PROFILE override blocked")
+    # Then the words the shell runs (GHSA-2mg2-67qh-j46g): the text does not
+    # show an option whose name is quoted (`"--profile" prod`, `--pro""file`),
+    # nor the other variables that choose an account.
+    items, unread = _read(command)
+    if items is None:
+        retval = (True, "")
+        if "AWS_" in command or _unread(command, ("aws",), unread, "aws_profile"):
+            retval = (False, _unread(command, ("aws",), unread, "aws_profile")
+                      or f"this channel's aws_profile cannot be checked on a command that this policy "
+                         f"cannot read word for word: {unread}. Write it as plain commands")
+        return retval
+    cmds = [it for it in items if isinstance(it, list)]
+    if any(_hands_over(cmd) for cmd in cmds) and (_mentions(command, "aws") or "AWS_" in command):
+        return (False, f"this channel's aws_profile cannot be checked on {_HANDED_OVER} when the "
+                       "command names aws. Run the commands themselves")
+    for cmd in cmds:
+        for i, w in enumerate(cmd):
+            name, eq, value = w.partition("=")
+            if name in _AWS_IDENTITY:
+                # Set, or only named: `unset AWS_PROFILE` and `read
+                # AWS_PROFILE` change it as an assignment does.
+                return (False, f"a command that sets or names {name} may change the account aws uses; "
+                               f"blocked (channel allows the profile '{prof}')")
+            if len(name) >= 3 and "--profile".startswith(name):
+                named = value if eq else (cmd[i + 1] if i + 1 < len(cmd) else "")
+                if named != prof:
+                    return (False, f"aws --profile override to '{show_controls(named)}' blocked "
+                                   f"(channel allows '{prof}')")
     return (True, "")
 
 
@@ -1117,7 +1992,8 @@ def _git_subcommand(tokens):
             break
     while i < len(tokens):
         t = tokens[i]
-        if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace"):
+        if t in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source",
+                 "--shallow-file"):
             i += 2
             continue
         if t.startswith("-"):

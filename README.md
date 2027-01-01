@@ -531,7 +531,17 @@ is not set (the example policy names `VERCEL_TOKEN` and `HEROKU_API_KEY`).
   short flags -- and such a command parks for a card.
 
   `npm` is admitted for `ls`/`list` only (`grant.NPM_READS`): local, no network,
-  no scripts. `npm view`/`outdated` are left out because they reach whatever
+  no scripts. An option before the subcommand parks it, for `npm` and for an
+  `aws` read alike: `npm --loglevel ls install x` installs, and `aws s3
+  --quer ls rm s3://b/k` removes, because the option takes `ls` as its value.
+  An `aws` read still runs with a global option there that the gate knows,
+  with its value or without one (`--region us-east-1`, `--no-cli-pager`), and
+  with one written `--name=value`. npm reads `--json=install` as `--json` and
+  the word `install`, so for `npm` no option may stand there: write it after
+  the subcommand (`npm ls --json`). An `aws` read with `--endpoint-url`, under
+  any spelling aws takes for it, parks: the signed request goes to the host
+  that is named.
+  `npm view`/`outdated` are left out because they reach whatever
   registry a `.npmrc` in the channel tree names, a host nothing vets against
   `allow_domains`; install/ci/run/exec/publish and all of `npx` park. `vercel`
   parks entirely until it is a per-channel, project-scoped grant.
@@ -654,7 +664,21 @@ machine's channel layout is versioned separately from the token/key config:
   - `github_repos` -- git/gh limited to these `owner/repo` globs (e.g.
     `["your-org/*"]` or a single `["org/repo"]`). Omit for no repo restriction.
     It is the **read** scope, and the write scope too unless `github_write`
-    is set (#497).
+    is set (#497). A `gh` command that does not name its repository reaches
+    the checkout's, which then has to be in scope with every remote it has
+    (gh picks among them). A name counts as the
+    command's own only where gh is sure to read it: right after `gh repo
+    <action>`, as an issue or pull request URL right after the action, as the
+    `gh api` path, or as `-R OWNER/REPO` that does not directly follow another
+    option. Anywhere else, the name and the checkout's repository are both
+    checked, so put `-R OWNER/REPO` right after the subcommand. A bare name
+    (`gh repo view NAME`) is a repository of the token's owner: it is in scope
+    only under a pattern that admits `NAME` for every owner (`*/NAME`).
+    `gh repo list OWNER` needs a pattern that admits every repository of
+    `OWNER` (`OWNER/*`), and `gh repo list` alone one that admits everything.
+    A `gh api` call is held to the repository in its path. With an option the
+    check does not know it is refused, because the path cannot then be told
+    from the option's value (`gh api -iq <expression> <path>`).
   - `github_write` -- the repos a channel may change on GitHub, as `owner/repo`
     globs: `git push`, and `gh` subcommands and `gh api` calls that write (any
     method but GET, or any field). A `gh` subcommand that is not a known read
@@ -674,10 +698,24 @@ machine's channel layout is versioned separately from the token/key config:
     carded: gh nouns other than the built-in repository ones (`pr`, `issue`,
     `label`, `release`, `api`, `repo`, `run`, `workflow`, `secret`, `variable`,
     `ruleset`, `cache`), so aliases, extensions, `auth` and `config` card;
-    `issue transfer` and `repo fork`, whose second repository is unchecked; and
+    `issue transfer` and `repo fork`, whose second repository is unchecked; a
+    secret, a variable or a ruleset of an organization or a user (`--org`,
+    `--user`); and
     a push that also pushes submodules (`--recurse-submodules`,
-    `push.recurseSubmodules`, `submodule.recurse`). Without the key, every
-    GitHub write is carded, as before.
+    `push.recurseSubmodules`, `submodule.recurse`). Also carded, with or
+    without the key, is a `gh` command that names a repository or a host in a
+    form the check does not read: a host other than github.com, `-R` bundled
+    with other short flags (`-sdR`), `--branch-repo`, and a URL that is not
+    the first operand of `gh pr`, `gh issue` or `gh repo`. A `gh repo` write
+    also keeps its card unless its repository is the first operand and is
+    written `OWNER/REPO`. Write `-R OWNER/REPO` apart and put the repository
+    or the URL right after the action. So is a `gh` command with an option
+    before its subcommand, unless that option is `-R`, `--repo` or
+    `--hostname` or is written `--name=value`: gh takes the word after any
+    other as the option's value, so `gh pr --body view merge 5` is a merge and
+    not a `view`. Channel policy refuses such a command outright, approved or
+    not, because it cannot tell which repository it reaches. Without the key, every GitHub write is
+    carded, as before.
   - **Local git, and `clone_repo`.** Git reads (log, show, diff, status, ...)
     run without a card in any checkout the channel's sandbox can see: its own,
     a repo under an `allow_read` root, and a `clone_repo` clone. Repos under
@@ -714,14 +752,83 @@ machine's channel layout is versioned separately from the token/key config:
     **refused** while a whitelist is set, because "could not tell" has to mean
     no for the one command that reaches every repo the token does.
 
+    The check reads a command as the shell runs it: each command of the
+    line and its words, the reading the grant gate makes, and not the text.
+    A name inside a quoted message or a here-document is text, and a command
+    inside `$( )` is a command. Where that reading and `/bin/sh` are known to
+    differ, the command is not read at all. Nor is text that is handed to a
+    shell to run: `bash -c '...'`, a shell that reads its commands from its
+    input (`sh <<EOF`, `... | sh`), `eval`, `alias` and `trap`. While a scope
+    is set, a command that is not read and names `git` or `gh` anywhere is
+    **refused**, approved or not, and the reason says what to rewrite.
+
+    It follows the shell's directory through `cd`, `pushd` and `popd`, and
+    git's through `-C`, `--git-dir` and `GIT_DIR=` where git reads them,
+    before the subcommand. A command is checked in every directory it may
+    run in: after `cd a || cd b` that is both, and after a `cd` to a
+    directory that is not there, the one the shell stays in. Where the check
+    cannot tell -- a directory that the shell works out (`cd "$d"`), a `cd`
+    in a loop, a function, a `source`, `set` with an option that changes
+    what a line means (`-k`, `-a`, `-P`), a changed `HOME`, `CDPATH` or
+    `GIT_` variable, `env -i` -- a git command is refused, and so is a `gh`
+    command that does not name its repository.
+
+    A git command that contacts a remote is held to what it may contact.
+    `git fetch origin` and `git ls-remote origin` need `origin` in scope.
+    `git clone URL`, `git ls-remote URL` and `git fetch URL` need that URL.
+    `git fetch`, `git pull`, `git remote update`, a fetch with `--all` and a
+    submodule command may contact any remote of the checkout, so each one
+    has to be in scope. A checkout with an `upstream` outside the scope
+    therefore needs the remote's name on `git fetch` and `-R OWNER/REPO` on
+    `gh`. Refused outright, because each can send the command somewhere else
+    than the repository it names: an option before the git subcommand that
+    the check does not know, a `-c` setting on a command that contacts a
+    remote, and `git clone` with `-c`, `--config`, `--template` or
+    `--bundle-uri` (after the `--` of `gh repo clone` too).
+
+    A `gh` noun that works on one repository (`pr`, `issue`, `repo`, `run`,
+    `workflow`, `release`, `label`, `secret`, `variable`, `cache`, `ruleset`,
+    `browse`, `api`) is held to it, and to a second one where the command
+    has one: `--template`, `--source`, `--branch-repo`, the destination of
+    `issue transfer`, the source of `label clone`, an `--org` or an
+    `--owner`. `auth`, `config`, `alias`, `completion`, `help` and `version`
+    reach none. Any other noun -- `status`, `gist`, `search` with neither
+    `--repo` nor `--owner`, an extension -- reaches what the token does, and
+    passes only under a scope that admits everything (`*/*`).
+
+    A word that the shell works out when the command runs (`$n`, `"$(...)"`)
+    is refused where the target stands: the value of `-R`, the owner or the
+    name in a `gh api` path, the repository of `gh repo`, the directory of
+    `cd` or `git -C`, the git subcommand, the repository of `git clone`,
+    `fetch`, `pull` or `ls-remote`, a push destination, and any word of
+    `git remote`, `git submodule` or a git subcommand that the check does
+    not know. Anywhere else it is taken for an operand and is not read.
+
     **It is still a textual guard, at parity with `exclude`'s first half, and
     not containment.** It reads the command; it does not hold the credential.
-    A repo named through a spelling not listed above, a URL assembled at
-    runtime, or a redirect to somewhere else all pass it. There is no kernel
-    behind this one -- the sandbox confines the filesystem, never the network
-    (#116) -- so what bounds the blast radius is the token's own scope, and a
-    channel whose token can reach a repo it must not touch is a token problem
-    rather than a policy one.
+    It does not read:
+
+    - a command that another program runs: a script (`bash build.sh`), an
+      interpreter (`python3 -c`), a program on another host (`ssh`), a git
+      alias or a git setting that runs a program; nor one found through a
+      changed `PATH`, or under a name that the shell works out (`"$GIT"
+      push`);
+    - a word that the shell works out, outside the places named above, and
+      what `xargs` or `find -exec` adds to a command. A pull request URL in
+      a variable goes where the URL says, whatever `-R` says, and such a
+      word may bring an option of its own, or set a variable in arithmetic
+      (`$((n=5))`);
+    - what an ssh host alias rewrites; what git's `insteadOf` settings make
+      of a URL that a fetch or a clone names (a push is resolved through
+      them, and so are a checkout's remotes); the URLs of submodules; and a
+      fork's parent repository;
+    - a directory or a remote that an earlier part of the same command
+      creates or changes.
+
+    There is no kernel behind this one -- the sandbox confines the
+    filesystem, never the network (#116) -- so what bounds the blast radius
+    is the token's own scope, and a channel whose token can reach a repo it
+    must not touch is a token problem rather than a policy one.
 
     It grants nothing either. `gh`, and git over https through gh's credential
     helper, authenticate with `GH_TOKEN` from the channel's `env` or
@@ -732,7 +839,12 @@ machine's channel layout is versioned separately from the token/key config:
     `"env": {"GH_TOKEN": "${GH_TOKEN}"}`. git over ssh is no substitute: it
     reaches code only, never issues or pull requests.
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
-    overriding to another profile is blocked. Omit for no AWS.
+    overriding to another profile is blocked, under every spelling aws takes
+    (`--p prod` is `--profile prod`) and for every `--profile` it carries.
+    So is a command that sets or names a variable aws takes its account from
+    (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_CONFIG_FILE` and the like), and
+    one that names `aws` and cannot be read word for word or hands text to
+    a shell, as for `github_repos` above. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.
     `["~/src/myproject/private"]`. Enforced twice: a command whose (expanded) tokens
     resolve under an excluded path is blocked before it runs, with a reason

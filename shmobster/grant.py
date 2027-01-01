@@ -49,6 +49,7 @@ import tree_sitter_bash
 
 import re
 import shlex
+import urllib.parse
 
 from . import gitstate, policy as policy_mod, sandbox, trajectory, yolt_gate
 
@@ -847,20 +848,176 @@ _GH_AUTH_REFUSED_LETTERS = frozenset("t")
 def _second_namespace(words, texts):
     """Why a card-free gh write reaches past the one repository policy checks,
     or None (#507 review): an API call that forks, transfers or generates a
-    repository into another namespace, or a secret or variable set on an
+    repository into another namespace, or a secret, variable or ruleset of an
     organization or user rather than the repository."""
     if words[0] == "api":
         endpoint = policy_mod._gh_api_endpoint(["gh"] + [t if t is not None else "\x00" for t in texts]) or ""
-        if re.search(r"/(?:forks|transfer|generate)/?$", endpoint):
+        # The path the server routes on (GHSA-2mg2-67qh-j46g): a query or a
+        # fragment after it changes nothing, and `%74ransfer` is `transfer`.
+        path = re.split(r"[?#]", urllib.parse.unquote(endpoint), maxsplit=1)[0]
+        if re.search(r"/(?:forks|transfer|generate)/*$", path, re.IGNORECASE):
             return "gh api: this endpoint creates or moves a repository elsewhere"
-    if words[0] in ("secret", "variable"):
+    if words[0] in ("secret", "variable", "ruleset"):
         for t in texts:
             if t is None:
                 return f"gh {words[0]}: an argument is not a literal"
+            # `-o` or `-u` anywhere in a word of short options: `-po ORG`.
             if t.startswith(("--org", "--user")) or (len(t) > 1 and t[0] == "-" and t[1] != "-"
-                                                     and t[1] in "ou"):
+                                                     and set(t[1:]) & set("ou")):
                 return f"gh {words[0]}: an organization or user {words[0]} reaches past the repository"
     return None
+
+
+# The one host an uncarded gh command may name. `github_repos` and
+# `github_write` describe its namespace and no other (#253), and gh sends an
+# enterprise token to whatever other host a command names.
+_GH_HOST = "github.com"
+_GH_OTHER_HOST = "gh: another host is outside this channel's scope"
+_GH_BARE_URL = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|git@)\S*$")
+# Nouns whose first operand policy reads when it is a URL: an issue or a pull
+# request by its URL, a repository by its.
+_GH_URL_OPERAND_NOUNS = frozenset(("pr", "issue", "repo"))
+# Nouns under which gh reads a repository, or a host, from a URL among the
+# words: an item's URL, a repository's, an endpoint's.
+_GH_URL_NOUNS = frozenset(("pr", "issue", "repo", "api", "label"))
+
+
+def _gh_repo_host(value):
+    """The host a gh repository argument names: "" for a bare OWNER/REPO, and
+    None when this cannot read the argument as a repository."""
+    retval = None
+    if _GH_BARE_URL.match(value):
+        try:
+            host = (value[4:].split(":", 1)[0].split("/", 1)[0] if value.startswith("git@")
+                    else urllib.parse.urlsplit(value).hostname)
+        except ValueError:
+            host = None
+        retval = host.lower() if host else None
+    else:
+        parts = value.split("/")
+        if len(parts) in (2, 3) and all(re.fullmatch(r"[\w.-]+", part) for part in parts):
+            retval = "" if len(parts) == 2 else parts[0].lower()
+    return retval
+
+
+def _gh_repo_operands(texts, plain, slot, strict):
+    """Why a `gh repo` command names a repository that policy does not read,
+    or None. Policy reads the first operand after the action, past the options
+    it knows to take a value. A read is held to the host and, for `view` and
+    `list`, to one operand: with two, one may be the value of an option
+    neither layer knows, and policy would read the wrong one. A command that
+    may write is held to one operand right after the action, written
+    `OWNER/REPO`: a bare name is a repository of the token's owner, and a
+    second operand is a second repository."""
+    retval = None
+    action = plain[1][1] if len(plain) > 1 else None
+    flags = policy_mod._gh_repo_flags(action)
+    operands = [(i, t) for i, t in plain[2:] if texts[i - 1] not in flags]
+    if "--" in texts:
+        # `gh repo clone o/r -- --config=...` hands the rest to `git clone`,
+        # where a setting can run a program or send the clone elsewhere
+        # (GHSA-2mg2-67qh-j46g).
+        retval = "gh repo: what follows `--` goes to git, and this does not read it"
+    if action in policy_mod._GH_REPO_BY_FLAG:
+        # A new name, a path, a key: not a repository, and policy reads none.
+        operands = []
+    for i, t in operands:
+        host = _gh_repo_host(t) if "/" in t else ""
+        if retval:
+            break
+        if "/" not in t:
+            if strict:
+                retval = "gh repo: a bare name is not a repository the scope check reads"
+        elif host is None:
+            retval = "gh repo: an argument that this cannot read as a repository"
+        elif host not in ("", _GH_HOST):
+            retval = _GH_OTHER_HOST
+        elif strict and i != slot:
+            retval = "gh repo: a repository that is not the first operand"
+    if not retval and len(operands) > 1 and action in ("view", "list"):
+        # One of them may be the value of an option this does not know, and
+        # then policy reads the wrong one.
+        retval = "gh repo: more than the one operand the scope check reads"
+    if strict and not retval:
+        if slot < 0 or len(operands) > 1:
+            retval = "gh repo: more than the one operand the scope check reads"
+        elif any(t.split("=", 1)[0] in ("--source", "--template")
+                 or (t.startswith("-") and not t.startswith("--") and len(t) > 2) for t in texts):
+            retval = "gh repo: an option that may name a second repository"
+    return retval
+
+
+def _gh_unread_target(texts, strict):
+    """Why policy cannot have read every repository and host this gh command
+    names, or None (GHSA-2mg2-67qh-j46g). policy._check_github reads a
+    repository from `-R`/`--repo`, from the first operand of `gh repo
+    <action>`, and from an issue or pull request URL among the operands of
+    `gh issue|pr <action>`. Which word is an operand and which an option's
+    value depends on tables of gh's options, and gh takes a host with a
+    repository. So a command keeps its card unless it names both where no
+    table is needed: a URL only right after the action. `strict` is a command
+    that may write."""
+    retval = None
+    plain, repo_values, pending = [], [], None
+    for i, t in enumerate(texts):
+        if retval:
+            break
+        if t is None:
+            retval = "gh: an argument is not a literal"
+        elif pending:
+            if pending != "--hostname":
+                repo_values.append(t)
+            pending = None
+        elif t in GH_VALUE_FLAGS:
+            pending = t
+        elif t.startswith("--repo="):
+            repo_values.append(t.split("=", 1)[1])
+        elif t.split("=", 1)[0] == "--branch-repo":
+            retval = "gh --branch-repo: a second repository, which the scope check does not read"
+        elif t.startswith("--") or not t.startswith("-"):
+            if not t.startswith("-"):
+                plain.append((i, t))
+        elif t[1:2] == "R":
+            repo_values.append(t[2:].lstrip("="))
+        elif "R" in t[2:]:
+            retval = "gh: -R bundled with other short flags, where the scope check does not read it"
+    noun = plain[0][1] if plain else ""
+    slot = plain[1][0] + 1 if len(plain) > 1 and plain[1][0] == plain[0][0] + 1 else -1
+    for value in repo_values:
+        host = _gh_repo_host(value)
+        if retval:
+            break
+        if host is None:
+            retval = "gh -R: not a repository this can read"
+        elif host not in ("", _GH_HOST):
+            retval = _GH_OTHER_HOST
+    for i, t in plain[1:]:
+        if retval:
+            break
+        if not _GH_BARE_URL.match(t):
+            continue
+        if noun not in _GH_URL_NOUNS and texts[i - 1].startswith("-"):
+            # Under the other nouns gh reads no repository from a URL (gh
+            # 2.107 sends one given for a run or a release as a name, in the
+            # path of the request). Right after an option it is that option's
+            # value, as in `gh release create v1 --notes https://example.com/x`.
+            # Anywhere else it keeps the card, in case a later gh reads it.
+            continue
+        host = _gh_repo_host(t)
+        if noun == "repo" and texts[i - 1] in policy_mod._gh_repo_flags(plain[1][1]):
+            continue
+        if noun == "api":
+            # policy reads an endpoint given as a URL only on api.github.com.
+            retval = None if host == "api." + _GH_HOST else _GH_OTHER_HOST
+        elif host not in (_GH_HOST, "gist." + _GH_HOST):
+            retval = _GH_OTHER_HOST
+        elif noun in FREE_GH_NOUNS and (i != slot or noun not in _GH_URL_OPERAND_NOUNS):
+            # A read too: gh follows a pull request's or an issue's URL to its
+            # repository from any place among the options.
+            retval = "gh: a URL where the scope check does not read one"
+    if not retval and noun == "repo":
+        retval = _gh_repo_operands(texts, plain, slot, strict)
+    return retval
 
 
 def _gh_auth_refusal(texts):
@@ -1010,6 +1167,15 @@ _VERCEL_FLAGS = frozenset(("--prod", "--yes", "-y", "--debug", "-d", "--no-color
 AWS_VALUE_FLAGS = frozenset((
     "--profile", "--region", "--endpoint-url", "--output", "--query",
     "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout", "--color",
+))
+# Global aws options that take no value. Before the operation, an option that
+# is neither one of these nor in AWS_VALUE_FLAGS may be one that takes the
+# next word: aws accepts any unambiguous prefix of an option's name, so
+# `--quer` is `--query` and the spellings cannot be listed (`aws s3 --quer ls
+# rm s3://b/k` removes).
+AWS_LONE_FLAGS = frozenset((
+    "--debug", "--no-verify-ssl", "--no-paginate", "--no-sign-request",
+    "--no-cli-pager", "--no-cli-auto-prompt",
 ))
 
 # Local git writes that need no repository state.
@@ -2738,10 +2904,20 @@ class _Walker:
         retval = (True, f"git {sub}: unattended channel, remote {name} on {host}")
         return retval
 
-    def _words(self, args, value_flags=frozenset()):
+    def _words(self, args, value_flags=frozenset(), head=0, lone=frozenset(), eq=True):
         """Non-flag words, or None if any argument is not a literal. A verb
         whose subcommand this agent cannot read statically is not one it can
-        vouch for, so it falls through to YOLT and parks."""
+        vouch for, so it falls through to YOLT and parks.
+
+        `head` is how many leading words name the subcommand. An option that
+        stands before the last of them may take the next word as its value,
+        and then the subcommand read here is not the one that runs: `npm
+        --loglevel ls install x` installs (GHSA-2mg2-67qh-j46g). So before
+        those words only an option in `value_flags` (with its value), one in
+        `lone` (which takes none) or a `--name=value` may stand. Any other
+        gives None. `eq` False is a program for which `--name=value` does not
+        do either: npm reads `--json=install` as `--json` and the word
+        `install`."""
         retval = []
         skip = False
         for a in args:
@@ -2756,6 +2932,8 @@ class _Walker:
                 continue
             if not t.startswith("-"):
                 retval.append(t)
+            elif len(retval) < head and t not in lone and not (eq and t.startswith("--") and "=" in t):
+                return None
         return retval
 
     def _gh_api_words(self, args):
@@ -2782,6 +2960,20 @@ class _Walker:
                 retval.append(t)
         return retval
 
+    def _gh_texts(self, args):
+        """Each argument as gh gets it, or None for one that the shell works
+        out: the word after quote removal (GHSA-2mg2-67qh-j46g), or a pattern
+        as it is written. The checks read these. The text with only its outer
+        quotes taken off is not the word: `repos/o/r/tran"s"fer` is `transfer`."""
+        retval = []
+        for a in args:
+            t = None
+            if _static(a):
+                t = _literal_word(a, self.src)
+                t = _glob_text(a, self.src) if t is None else t
+            retval.append(t)
+        return retval
+
     def gh(self, args):
         """`gh <noun> <action>` when both only read. None otherwise, which falls
         through to YOLT -- and at 2.0.x that means the command parks."""
@@ -2791,6 +2983,9 @@ class _Walker:
             # (github_write_free), and its scoping is not this issue's.
             words = self._gh_api_words(args)
         retval = None
+        # Whether the command may write: the unattended and github_write_free
+        # grants below. The reads are held to less (_gh_unread_target).
+        strict = False
         # Output to a file is a write. An unattended channel already writes
         # its tree without a card, so there the redirect changes nothing (as
         # for `cat > f`, #617): `redirect_write` has held the target to a
@@ -2811,34 +3006,52 @@ class _Walker:
             # The rules below never took a redirect; they still do not.
             return retval
         elif self.unattended and words and words[0] in _UNATTENDED_GH_NOUNS:
-            texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            texts = self._gh_texts(args)
+            why = _second_namespace(words, texts)
             if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
                 # A different GitHub host is a different set of repos, and
                 # `github_repos` describes one host's namespace (#253).
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
+            elif why:
+                # Unattended too (GHSA-2mg2-67qh-j46g): the scope lists name
+                # repositories, and this reaches an owner past them.
+                retval = (False, why)
             else:
+                strict = True
                 retval = (True, f"gh {words[0]}: unattended channel")
         elif (words and words[0] in FREE_GH_NOUNS and self._github_write_free()
               and tuple(words[:2]) not in _NOT_FREE_GH_ACTIONS):
             # `github_write_free`: GitHub writes inside `github_write` need no
             # card. execute() still checks every target against that list;
             # what is safe to do in a repository is the repository's rules.
-            texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            texts = self._gh_texts(args)
             why = _second_namespace(words, texts)
             if any(t and t.split("=", 1)[0] == "--hostname" for t in texts):
                 retval = (False, "gh --hostname: another host is outside this channel's scope")
             elif why:
                 retval = (False, why)
             else:
+                strict = True
                 retval = (True, f"gh {words[0]}: a GitHub write; github_write decides where")
         elif len(words) >= 2 and words[0] == "auth" and words[1] == _GH_AUTH_READ:
             # Which account is logged in is a read; every other `gh auth`
             # subcommand changes the credential (#236). `--show-token` prints
             # it, and `_words` drops dashed tokens, so the flags are read from
             # the arguments themselves rather than from `words`.
-            texts = [_unquote(_text(a, self.src)) if _static(a) else None for a in args]
+            texts = self._gh_texts(args)
             why = _gh_auth_refusal(texts)
             retval = (False, why) if why else (True, "gh auth status: read-only")
+        if retval and retval[0]:
+            # Granted so far. It keeps its card all the same when it names a
+            # repository or a host in a way policy does not read.
+            texts = self._gh_texts(args)
+            if policy_mod._gh_head(["gh"] + [t or "" for t in texts]) is None:
+                # `gh pr --body view merge 5` reads as `pr view` and runs `pr merge`.
+                why = "gh: an option before the subcommand, which gh may read with the next word as its value"
+            else:
+                why = _gh_unread_target(texts, strict)
+            if why:
+                retval = (False, why)
         return retval
 
     def _github_write_free(self):
@@ -2879,7 +3092,7 @@ class _Walker:
 
     def npm(self, args):
         """`npm <cmd>` when NPM_READS names it. None otherwise, which parks."""
-        words = self._words(args)
+        words = self._words(args, head=1, eq=False)
         retval = None
         if words and not self.writes_file and words[0] in NPM_READS:
             retval = (True, f"npm {words[0]}: read-only")
@@ -3045,8 +3258,15 @@ class _Walker:
         """`aws <service> <operation>` when the operation only reads. The scope
         of what it may reach is policy's question, not this one: `_check_aws`
         runs on every granted command the same as on an auto-run one."""
-        words = self._words(args, AWS_VALUE_FLAGS)
+        words = self._words(args, AWS_VALUE_FLAGS, head=2, lone=AWS_LONE_FLAGS)
         retval = None
+        # Another endpoint is another service: the request, signed with this
+        # channel's credentials, goes to whatever host is named
+        # (GHSA-2mg2-67qh-j46g). aws takes any unambiguous prefix of the
+        # option's name, from `--e` on, with `=` or without.
+        named = [(_literal_word(a, self.src) or "").split("=", 1)[0] for a in args]
+        if any(len(n) >= 3 and "--endpoint-url".startswith(n) for n in named):
+            return retval
         if words is not None and len(words) >= 2 and not self.writes_file:
             op = words[1]
             if op in AWS_WRITES_OUTFILE or op in AWS_RETURNS_SECRET:
@@ -3290,6 +3510,707 @@ def _vercel_deployment_project(target, names, team):
     if m and m.group(1) in names:
         return m.group(1)
     return None
+
+
+# What stands, in the words `read` gives, for a part that the shell works out
+# when the command runs: inside double quotes, where the word stays one word,
+# and outside them, where it may become several words, or none.
+COMPUTED = policy_mod.COMPUTED
+SPLIT = policy_mod.SPLIT
+_READ_MARKS_RUN = re.compile("[" + COMPUTED + SPLIT + "]+")
+# What may stand between two parts of a command that `read` has accounted for.
+_READ_GAP = re.compile(rb"(?:[ \t\n]|\\\n)*")
+# A brace expansion: one unquoted word that the shell turns into several.
+_BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# An unquoted word that starts with a tilde the shell expands to a home.
+_READ_TILDE = re.compile(r"~[A-Za-z0-9_.-]*(?:/.*)?", re.DOTALL)
+_READ_SUBSTITUTIONS = frozenset(("command_substitution", "process_substitution"))
+# The lone dash that the parser leaves out of the tree before a here-document.
+_READ_DASH = re.compile(rb"[ \t]+-[ \t]*")
+# Statements that hold statements. Their keywords and separators say nothing
+# about which commands run, so `read` skips them.
+_READ_COMPOUND = frozenset((
+    "program", "list", "pipeline", "compound_statement", "do_group", "if_statement", "elif_clause",
+    "else_clause", "while_statement", "for_statement", "c_style_for_statement", "case_statement",
+    "case_item", "function_definition", "negated_command", "test_command"))
+_READ_STATEMENTS = _READ_COMPOUND | frozenset((
+    "command", "redirected_statement", "subshell", "variable_assignment", "variable_assignments",
+    "declaration_command", "unset_command"))
+# What stands where a word may: a word, an expansion, or an expression of
+# `[[ ]]` and `(( ))`, which can hold a substitution.
+_READ_WORDS = frozenset((
+    "word", "number", "string", "raw_string", "ansi_c_string", "concatenation", "simple_expansion",
+    "expansion", "command_substitution", "process_substitution", "arithmetic_expansion",
+    "extglob_pattern", "variable_name", "special_variable_name", "unary_expression",
+    "binary_expression", "ternary_expression", "parenthesized_expression", "postfix_expression",
+    "regex", "array", "subscript", "brace_expression", "test_operator"))
+# The parts of a word that the shell works out when the command runs.
+_READ_WORKED = frozenset(("simple_expansion", "expansion", "command_substitution",
+                          "process_substitution", "arithmetic_expansion"))
+# Leaves that the parser keeps as text. A substitution written in one is in
+# no node, so `read` takes no command that has one there.
+_READ_OPAQUE = frozenset(("regex", "extglob_pattern"))
+# The children of a command that are words of it, or hold one.
+_READ_TOUCH = _READ_WORDS | frozenset(("command_name", "variable_assignment"))
+# `\u` and `\U` in `$'...'`: bash 3.2, which is /bin/sh on macOS, leaves them
+# as written, and a later bash makes a character of them.
+_READ_UNICODE = re.compile(r"\\[uU]")
+_READ_HIDDEN = re.compile(r"\$\(|`|[<>]\(|\$\[")
+# `${NAME:=value}` and `${NAME=value}`, which give NAME a value.
+_READ_SETS = re.compile(r"\$\{(!?)([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=")
+# What `read` puts before the commands of a statement that may run them any
+# number of times, or none ("*"), and of a function, which runs them later
+# ("@"). ")" ends each.
+_READ_MARKS = {"if_statement": "*", "case_statement": "*", "while_statement": "*", "for_statement": "*",
+               "c_style_for_statement": "*", "function_definition": "@"}
+# Text that the parser keeps whole and that bash 3.2 reads on its way to the
+# `)` that ends a `$(`.
+_READ_SCANNED = frozenset(("comment", "heredoc_body", "regex", "extglob_pattern"))
+_READ_PLAIN = re.compile(r"[^()'\"`\\$]*")
+# Words that begin or end a compound statement. The parser reads `! if a; then
+# b; fi` as commands named `if`, `then` and `fi`, where the shell runs `b`.
+_READ_RESERVED = frozenset(("if", "then", "else", "elif", "fi", "do", "done", "case", "esac", "for",
+                            "while", "until", "select", "function", "in", "{", "}", "!", "[[", "]]"))
+# An unquoted word with a blank in it that no backslash precedes. The parser
+# gives `] ]` and `} }` as one such word; to the shell they are two.
+_READ_BLANK = re.compile(r"(?:[^\\ \t\n]|\\.)*[ \t\n]", re.DOTALL)
+# A double quote that no backslash escapes, and a `${` likewise.
+_READ_INNER_QUOTE = re.compile(r'(?:[^\\"]|\\.)*"', re.DOTALL)
+_READ_EXPANSION_OPEN = re.compile(r"(?<!\\)\$\{")
+
+
+def _scan_neutral(text):
+    """True when bash 3.2 passes over `text` on its way to the `)` of a `$(`
+    and is then where it was. /bin/sh on macOS finds that `)` by pairing
+    quotes and parentheses, and takes the text of a here-document, and of a
+    comment that no blank precedes, for more of the same. So every quote in
+    `text` has to close in it, its parentheses have to pair, and nothing in it
+    may open a `$(`, a `${` or a `$'`. A `#` after a blank may or may not
+    begin a comment there, so the rest of its line has to be plain."""
+    depth, i, n = 0, 0, len(text)
+    retval = True
+    while retval and i < n:
+        ch = text[i]
+        if ch == "\\":
+            retval = i + 1 < n
+            i += 2
+        elif ch == "$":
+            retval = text[i + 1:i + 2] not in ("(", "{", "[", "'", '"')
+            i += 1
+        elif ch in "'\"`":
+            j = text.find(ch, i + 1)
+            retval = j > i and (ch == "'" or not re.search(r"[\\$`]", text[i + 1:j]))
+            i = j + 1
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t\n"):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            retval = bool(_READ_PLAIN.fullmatch(text, i, j))
+            i = j
+        else:
+            depth += (ch == "(") - (ch == ")")
+            retval = depth >= 0
+            i += 1
+    retval = retval and depth == 0
+    return retval
+
+
+def _bash3_braces(text):
+    """Whether bash 3 may find a brace list in the word `text`, where the
+    parser shows quoted text. It looks for one with a scan of its own, which
+    this follows: a quote ends at the next one like it, wherever a
+    substitution began in between, and a backslash hides one character.
+
+    True at the first `{` that this scan meets outside quotes, when a `,` or
+    a `..` follows somewhere; and at a `$(` it meets there, past which bash
+    reads in a way this does not follow. Called for a word that has a double
+    quote inside a double-quoted part: in any other, the scan and the parser
+    agree."""
+    retval = False
+    quoted, i = "", 0
+    while i < len(text):
+        c = text[i]
+        if (c == "\\" or text.startswith("${", i)) and quoted != "'":
+            i += 2
+            continue
+        if quoted:
+            quoted = "" if c == quoted else quoted
+        elif c in "\"'`":
+            quoted = c
+        elif c == "{" or text.startswith("$(", i):
+            tail = _READ_EXPANSION_OPEN.sub("", text[i:])
+            retval = "{" in tail and ("," in tail or ".." in tail)
+            break
+        i += 1
+    return retval
+
+
+def _splits(root, src):
+    """Why /bin/sh would split `src` into other commands than the parser
+    does, or None. These are the places where the two are known to differ,
+    each one measured against bash 3.2.57, which is /bin/sh on macOS:
+
+    - a `$'...'` with a quote inside it. The parser takes a quote after a
+      backslash for part of the string, whatever stands before the backslash.
+      bash pairs the backslashes, so `$'\\\\'` ends at its second quote, and a
+      shell without `$'...'` ends every one at its first;
+    - an unquoted word that holds a blank: the parser reads `] ]` as one
+      word, and the shell as two;
+    - a command whose name is a word that begins or ends a compound
+      statement, which the parser did not read as one;
+    - a backquoted substitution with a backslash or a backquote inside it:
+      bash removes backslashes before it parses what is inside, and ends the
+      substitution at the first backquote, quoted or not;
+    - inside a `$(...)`, text that bash scans for the closing `)` and the
+      parser does not (see _scan_neutral), and a `case`, whose patterns end
+      in a `)` that bash takes for the closing one;
+    - a word with a double quote inside a double-quoted part and a brace
+      list after it, as `"$(echo "{a,b}")"` has. bash 3 looks for brace lists
+      before it knows where a substitution ends, and takes the inner quote
+      for the closing one (see _bash3_braces). So it makes two words of that
+      one, `"$(echo "a")"` and `"$(echo "b")"`, and what stands in one half
+      of the list is in only one of them.
+
+    What the parser then shows as a string, a comment or the text of a
+    here-document is, to the shell, commands that no reading of the tree
+    finds."""
+    retval = None
+    stack = [(root, False, False)]
+    while stack and retval is None:
+        node, inside, braced = stack.pop()
+        text = _text(node, src)
+        if node.type == "ansi_c_string" and text.find("'", 2) != len(text) - 1:
+            retval = "a $'...' with a quote inside it"
+        elif node.type in ("word", "number") and not node.children and not braced and _READ_BLANK.match(text):
+            # Not in `${x:-a b}`: what stands there is one word to the shell too.
+            retval = "a `]` or a `}` that stands alone"
+        elif node.type == "command_name" and text in _READ_RESERVED:
+            retval = "`%s` where a command's name stands" % text
+        elif node.type == "command_substitution" and text.startswith("`") and (
+                "`" in text[1:-1] or "\\" in text):
+            retval = "a backslash or a backquote between backquotes (write $( ) there)"
+        elif node.type in ("string", "translated_string") and _READ_INNER_QUOTE.match(
+                text[text.index('"') + 1:-1]):
+            word = node
+            while word.parent is not None and word.parent.type == "concatenation":
+                word = word.parent
+            if _bash3_braces(_text(word, src)):
+                retval = ("a `{` after a double quote inside double quotes (bash 3 takes it for a "
+                          "list: write the inner part in single quotes)")
+        elif inside and node.type == "case_statement":
+            retval = "a `case` inside $( )"
+        elif inside and node.type in _READ_SCANNED and not _scan_neutral(text):
+            retval = ("a here-document inside $( ) whose text holds a quote or a parenthesis without "
+                      "its pair, a backquote, a backslash or a `$(` (put the text in a file)"
+                      if node.type == "heredoc_body" else
+                      "a comment or a pattern inside $( ) that holds a quote, a parenthesis or a `$`")
+        inside = inside or (node.type in _READ_SUBSTITUTIONS and not text.startswith("`"))
+        braced = braced or node.type == "expansion"
+        stack.extend((c, inside, braced) for c in node.children)
+    return retval
+
+
+def _and_spine(node):
+    """How many `&&` join the commands of `node`, counted from its left end
+    on: 2 for `a && b && c`, 1 for `a || b && c`."""
+    retval = 0
+    while node.type == "list" and any(k.type == "&&" for k in node.children):
+        retval += 1
+        node = node.children[0]
+    return retval
+
+
+def _unquoted_part(text):
+    """(word, pattern) for an unquoted part of a word with no expansion in it:
+    the text, with each backslash giving the character after it (nothing, with
+    a newline), and whether a `*`, `?` or `[` stands in it unescaped."""
+    out, i, pattern = [], 0, False
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            out.append("" if text[i + 1] == "\n" else text[i + 1])
+            i += 2
+        else:
+            pattern = pattern or text[i] in "*?["
+            out.append(text[i])
+            i += 1
+    retval = ("".join(out), pattern)
+    return retval
+
+
+def _exact_word(node, src):
+    """The word the shell passes on for `node`, when removing quotes and
+    backslashes is all it takes to work out; else None. A word with an
+    expansion, a substitution or a brace list is None: its value is not in
+    the text.
+
+    A pattern (`*`, `?`, `[`) is kept as written, which is what the command
+    gets where no file matches it. Not in a word that starts with a dash or
+    with the pattern: only there can a file's name turn it into an option.
+
+    A leading `~` in the result is one the shell expands, and policy expands
+    it too. A tilde the shell leaves alone, because it is quoted or escaped,
+    is given as `./~`: the same file, under a name that nothing expands."""
+    retval = None
+    kids = node.children if node.type == "concatenation" else [node]
+    if not _static(node) or not kids or (node.type == "concatenation" and not _contiguous(node)):
+        return retval
+    parts = []          # (the part as the shell reads it, pattern in it, its text if unquoted)
+    for c in kids:
+        text = _text(c, src)
+        if c.type in ("word", "number"):
+            parts.append(_unquoted_part(text) + (text,))
+        elif c.type == "raw_string":
+            parts.append((text[1:-1], False, None))
+        elif c.type == "string" and all(k.type in ('"', "string_content") for k in c.children):
+            parts.append((_dq_unescape(text[1:-1]), False, None))
+        elif (c.type == "ansi_c_string" and text.startswith("$'") and text.endswith("'")
+              and not _READ_UNICODE.search(text)):
+            parts.append((_ansi_c_unescape(text[2:-1]), False, None))
+        else:
+            return retval
+    if any(p[0] is None for p in parts):
+        return retval
+    word = "".join(p[0] for p in parts)
+    head = parts[0][2] or ""           # empty when the word starts quoted
+    # In a word of several parts a brace may pair with one in another part.
+    # No brace list is without a comma or a `..`: `{owner}` and `{}` stay as
+    # they are written.
+    loose = "".join(p[2] or "" for p in parts)
+    braces = any(p[2] and (_BRACE_EXPANSION.search(p[2]) if len(parts) == 1
+                           else "{" in p[2] and ("," in loose or ".." in loose)) for p in parts)
+    pattern = any(p[1] for p in parts)
+    if braces or (pattern and (word[:1] == "-" or head[:1] in ("*", "?", "[", "{"))):
+        return retval
+    if word[:1] == "~":
+        # The shell expands a tilde only when all of its prefix, up to the
+        # first slash, is unquoted: `~/"a b"` yes, `~"x"/y` and `\~/x` no.
+        home = head[:1] == "~" and (_READ_TILDE.fullmatch(head) if len(parts) == 1
+                                    else re.match(r"~[A-Za-z0-9_.-]*/", head))
+        if head[:1] == "~" and len(parts) == 1 and not home:
+            return retval              # `~+`, `~-`, `~2`: the shell's own directories
+        if not home:
+            word = "./" + word
+    retval = word
+    return retval
+
+
+def _marks(word):
+    """`word` with each run of marks as one: SPLIT where one of them is."""
+    retval = _READ_MARKS_RUN.sub(lambda m: SPLIT if SPLIT in m.group() else COMPUTED, word)
+    return retval
+
+
+def _marked_word(node, src):
+    """A word that `_exact_word` does not give, as far as it is written: its
+    text with a mark in place of each part the shell works out, so that a
+    check still reads `repos/o/r/pulls/` before a `$n`. The mark is COMPUTED
+    for a part inside double quotes and SPLIT for one outside them. SPLIT
+    alone where the written parts are not what the command gets either:
+    beside a brace list, a tilde or a pattern that a file's name can turn into
+    an option, and in a shape this does not know."""
+    kids = node.children if node.type == "concatenation" else [node]
+    if node.type == "concatenation" and not _contiguous(node):
+        kids = []
+    parts = []
+    # No brace list is without a comma or a `..` (see _exact_word).
+    loose = "".join(_text(c, src) for c in kids if c.type in ("word", "number"))
+    bracey = "{" in loose and ("," in loose or ".." in loose)
+    for c in kids:
+        text = _text(c, src)
+        part = None
+        if c.type in ("word", "number"):
+            part, pattern = _unquoted_part(text)
+            lead = not parts and (text[:1] in ("~", "*", "?", "[") or (pattern and part[:1] == "-"))
+            if lead or bracey or (pattern and "".join(parts)[:1] == "-"):
+                part = None
+        elif c.type == "raw_string":
+            part = text[1:-1]
+        elif c.type == "string" and text[:1] == '"':
+            # What stands between the expansions of a string is its text. The
+            # parser gives no node to a blank there, so it is read from the bytes.
+            part, at = "", c.start_byte + 1
+            for k in [k for k in c.children if k.type in _READ_WORKED] + [None]:
+                end = c.end_byte - 1 if k is None else k.start_byte
+                part += _dq_unescape(src[at:end].decode("utf-8", "replace")) + ("" if k is None else COMPUTED)
+                at = end if k is None else k.end_byte
+        elif c.type == "ansi_c_string" and not _READ_UNICODE.search(text):
+            part = _ansi_c_unescape(text[2:-1])
+        elif c.type in _READ_WORKED or c.type == "$":
+            part = SPLIT
+        if part is None:
+            parts = []
+            break
+        parts.append(part)
+    retval = _marks("".join(parts)) or SPLIT
+    return retval
+
+
+def _ends_in_dollar(node):
+    """True when the parser ended `node` at a `$` that is no word's end to
+    the shell. It reads `$a/$b/c` as a word `$a/$` and a word `b/c` after it;
+    to the shell they are one word, and the `$` begins a variable."""
+    while node.children and node.type in ("concatenation", "variable_assignment", "command_name"):
+        node = node.children[-1]
+    retval = node.type == "$"
+    return retval
+
+
+def _read_put(words, word, node, before):
+    """Append `word`, the word of `node`, to `words`; or join it to the last
+    one, where `before`, the node of that one, is a word the parser cut short
+    (see _ends_in_dollar). The name of the variable is then left out: it is
+    part of what the shell works out."""
+    if (words and before is not None and not isinstance(before, str) and not isinstance(node, str)
+            and before.end_byte == node.start_byte and _ends_in_dollar(before)):
+        rest = word
+        if word[:1] not in (COMPUTED, SPLIT):
+            rest = re.sub(r"^(?:[A-Za-z_][A-Za-z0-9_]*|.)", "", word, flags=re.DOTALL)
+        words[-1] = _marks(words[-1] + rest)
+    else:
+        words.append(word)
+
+
+def _read_gap(gap):
+    """True when `gap`, the bytes between two parts of a command, separates
+    them the way the parse says. The shell removes a backslash with the
+    newline after it before it splits words, so a gap of nothing else joins
+    the words on its two sides into one."""
+    retval = bool(_READ_GAP.fullmatch(gap)) and not (gap and not gap.replace(b"\\\n", b""))
+    return retval
+
+
+def _read_gaps(node, src):
+    """True when nothing but blanks stands between the children of `node`, and
+    a blank between each two words. A word that the parser left out of the
+    tree would be a word this reading never saw, and two words that touch are
+    one word to the shell: the parser ends a word before a backslash that
+    follows a quote (`"x"\\a` is `xa`)."""
+    at = node.start_byte
+    retval = True
+    before = None
+    for c in node.children:
+        retval = retval and _read_gap(src[at:c.start_byte])
+        if (at == c.start_byte and before is not None and before.type in _READ_TOUCH
+                and c.type in _READ_TOUCH and not _ends_in_dollar(before)):
+            retval = False
+        at = c.end_byte
+        before = c
+    retval = retval and _read_gap(src[at:node.end_byte])
+    return retval
+
+
+def _read_sets(node, src, out):
+    """Append `NAME=` with COMPUTED after it to `out` where `node` is a
+    `${NAME:=value}` or a `${NAME=value}`: it gives the variable a value as
+    an assignment does, and no word of the command shows that. False for
+    `${!NAME:=value}`, where the variable it sets is not written."""
+    sets = _READ_SETS.match(_text(node, src)) if node.type == "expansion" else None
+    if sets and not sets.group(1):
+        out.append([sets.group(2) + "=" + COMPUTED])
+    retval = not (sets and sets.group(1))
+    return retval
+
+
+def _read_word(node, src, out):
+    """One word for `read`: its text, with a mark for what the shell works
+    out (see _marked_word). The commands of each
+    substitution in it are appended to `out` first, because they run first;
+    and so is `NAME=` with COMPUTED after it for each `${NAME:=value}`, which
+    gives a variable a value as an assignment does, and from then on.
+    None when one of those commands is a shape `read` does not take, or when
+    the word holds a part that the parser keeps as text without parsing it."""
+    retval = _exact_word(node, src)
+    if retval is None:
+        retval = _marked_word(node, src)
+        stack = [node]
+        while stack:
+            n = stack.pop(0)
+            if n.type in _READ_OPAQUE and _READ_HIDDEN.search(_text(n, src)):
+                return None
+            if not _read_sets(n, src, out):
+                return None
+            if n.type not in _READ_SUBSTITUTIONS:
+                stack[0:0] = n.children
+                continue
+            out.append("(")
+            if not _read_statements(n, src, out):
+                return None
+            out.append(")")
+    return retval
+
+
+def _read_assignment(node, src, out):
+    """`NAME=value` for a variable assignment, or None."""
+    name = node.child_by_field_name("name")
+    value = node.child_by_field_name("value")
+    rest = [c.type for c in node.children if c.id not in (name.id if name else 0, value.id if value else 0)]
+    word = None
+    if name is not None and name.type == "variable_name" and rest == ["="] and _read_gaps(node, src):
+        word = "" if value is None else _read_word(value, src, out)
+    # The shell splits no word it assigns: the value is one word.
+    retval = None if word is None else _text(name, src) + "=" + word.replace(SPLIT, COMPUTED)
+    return retval
+
+
+def _read_command(node, src, out):
+    """Append the words of one simple command to `out`: its variable
+    assignments as `NAME=value`, its name and its arguments. False for a part
+    this does not take, such as `$"..."`."""
+    words = []
+    before = None
+    for c in node.children:
+        word = None
+        if c.type == "command_name":
+            word = _read_word(c.children[0], src, out) if len(c.children) == 1 else None
+        elif c.type == "variable_assignment":
+            word = _read_assignment(c, src, out)
+        elif c.type == "herestring_redirect":
+            # What a herestring holds is the command's input, not an argument.
+            if not _read_input(c, src, out):
+                return False
+            before = None
+            continue
+        elif c.type in _READ_WORDS:
+            word = _read_word(c, src, out)
+        if word is None:
+            return False
+        _read_put(words, word, c, before)
+        before = c
+    out.append(words)
+    retval = _read_gaps(node, src)
+    return retval
+
+
+def _read_input(node, src, out):
+    """A herestring: one word, read for the commands it substitutes."""
+    kids = [k for k in node.children if k.is_named]
+    retval = len(kids) == 1 and _read_gaps(node, src) and _read_word(kids[0], src, out) is not None
+    return retval
+
+
+def _read_redirect(node, src, out, hung, tail):
+    """One redirect of a statement. The file it names is no argument; what the
+    parser hangs on the redirect after that is one, and goes to `hung`. What
+    follows a here-document's opening word on its line hangs under it too:
+    the statements among that go to `tail`."""
+    retval = _read_gaps(node, src)
+    if node.type == "herestring_redirect":
+        retval = _read_input(node, src, out)
+    elif node.type == "file_redirect":
+        dests = node.children_by_field_name("destination")
+        own = 1
+        while own < len(dests) and dests[own - 1].end_byte == dests[own].start_byte and _ends_in_dollar(dests[own - 1]):
+            own += 1                  # the rest of the file's name (see _ends_in_dollar)
+        retval = retval and all(_read_word(d, src, out) is not None for d in dests[:own])
+        hung += dests[own:]
+    elif node.type == "heredoc_redirect":
+        # Only where bash and the parser provably agree on where it ends, and
+        # nothing in its text runs: the rule the walk grants one by.
+        retval = retval and _heredoc_refusal(node, src) is None
+        for c in node.children if retval else ():
+            if c.type == "heredoc_body":
+                # The shell expands the text, and where the command is a
+                # builtin or a group, what that sets stays set.
+                inner = [c]
+                while inner and retval:
+                    n = inner.pop()
+                    retval = _read_sets(n, src, out)
+                    inner.extend(n.children)
+            elif c.type in _READ_WORDS:
+                hung.append(c)
+            elif c.type == "file_redirect":
+                retval = retval and _read_redirect(c, src, out, hung, tail)
+            elif c.type in _READ_STATEMENTS:
+                tail.append(c)
+            elif c.is_named and c.type not in _HEREDOC_OPEN:
+                retval = False
+    else:
+        retval = False
+    return retval
+
+
+def _read_redirected(node, src, out):
+    """A statement with redirects. An argument that the parser hangs on a
+    redirect belongs to the last command before it, which is where bash binds
+    a redirect that the parser puts on a whole list."""
+    body = node.child_by_field_name("body")
+    if body is None or body.type not in _READ_STATEMENTS:
+        return False
+    hung, tail = [], []
+    at = node.start_byte
+    for c in node.children:
+        gap = src[at:c.start_byte]
+        at = c.end_byte
+        if c.type == "heredoc_redirect" and _READ_DASH.fullmatch(gap):
+            # The parser leaves a lone `-` before `<<` out of the tree.
+            hung.append("-")
+        elif not _read_gap(gap):
+            return False
+        if c.id != body.id and not _read_redirect(c, src, out, hung, tail):
+            return False
+    rest = []
+    retval = _read_gap(src[at:node.end_byte]) and _read_node(body, src, rest)
+    last = next((it for it in reversed(rest) if isinstance(it, list)), None)
+    if retval and hung:
+        retval = last is not None and body.type in ("command", "list", "pipeline")
+    before = None
+    for h in hung if retval else ():
+        word = h if isinstance(h, str) else _read_word(h, src, out)
+        if word is None:
+            return False
+        _read_put(last, word, h, before)
+        before = h
+    if retval and tail and tail[0].type == "pipeline" and tail[0].children[0].type in ("|", "|&"):
+        # `cat <<EOF | grep x`: the statement is the first part of a pipeline,
+        # and of a list only its last command is (see _read_statements).
+        cut = 0
+        if body.type == "list":
+            cut = max([k for k, it in enumerate(rest) if isinstance(it, list)] or [0])
+        rest = rest[:cut] + ["("] + rest[cut:] + [")"]
+    out.extend(rest)
+    for t in tail if retval else ():
+        retval = retval and _read_node(t, src, out)
+    return retval
+
+
+def _read_statements(node, src, out):
+    """The statements under `node`, in the order they are written. A keyword
+    or a separator is skipped; a word that is no statement (the list of a
+    `for`, a pattern of a `case`, what `[[ ]]` tests) is read for the commands
+    it substitutes."""
+    retval = _read_gaps(node, src)
+    kids = node.children
+    for n, c in enumerate(kids):
+        if not retval:
+            break
+        if not c.is_named or c.type == "comment":
+            continue
+        part = []
+        if c.type in _READ_WORDS:
+            retval = _read_word(c, src, part) is not None
+        else:
+            retval = _read_node(c, src, part)
+        if node.type == "list" and n and kids[n - 1].type in ("&&", "||"):
+            # What stands after `&&` or `||` may not run. In `a && b && c` the
+            # third runs only where the second did, so it goes inside the part
+            # that the second opened.
+            spine = _and_spine(kids[0]) if kids[n - 1].type == "&&" else 0
+            retval = retval and out[len(out) - spine:] == [")"] * spine
+            del out[len(out) - spine:]
+            part = ["?"] + part + [")"] * (spine + 1)
+        # A part of a pipeline and a background job run in a shell of their own.
+        if node.type != "pipeline" and not (n + 1 < len(kids) and kids[n + 1].type == "&"):
+            out.extend(part)
+            continue
+        cut = 0
+        body = c.child_by_field_name("body") if c.type == "redirected_statement" else None
+        if retval and node.type == "pipeline" and n == 0 and body is not None and body.type == "list":
+            # The parser reads `cd d && git log 2>&1 | head` as `(cd d &&
+            # git log) 2>&1 | head`. bash runs `cd d` first, in this
+            # shell, and pipes only `git log 2>&1`.
+            cut = max([k for k, it in enumerate(part) if isinstance(it, list)] or [0])
+        out.extend(part[:cut] + ["("] + part[cut:] + [")"])
+    return retval
+
+
+def _read_node(node, src, out):
+    """Append the commands under `node` to `out`, in the order they are
+    written. False for a shape `read` does not take."""
+    t = node.type
+    retval = False
+    if t == "command":
+        retval = _read_command(node, src, out)
+    elif t == "redirected_statement":
+        retval = _read_redirected(node, src, out)
+    elif t == "subshell":
+        out.append("(")
+        retval = _read_statements(node, src, out)
+        out.append(")")
+    elif t in _READ_COMPOUND:
+        mark = [_READ_MARKS[t]] if t in _READ_MARKS else []
+        out.extend(mark)
+        name = node.child_by_field_name("variable") if t == "for_statement" else None
+        if name is not None:
+            # A loop gives its variable a value as an assignment does.
+            out.append([_text(name, src) + "=" + COMPUTED])
+        retval = _read_statements(node, src, out)
+        out.extend([")"] if mark else [])
+    elif t == "variable_assignment":
+        word = _read_assignment(node, src, out)
+        retval = word is not None
+        out.append([word])
+    elif t in ("variable_assignments", "declaration_command", "unset_command"):
+        words = []
+        before = None
+        retval = _read_gaps(node, src)
+        for c in node.children if retval else ():
+            if c.type == "variable_assignment":
+                word = _read_assignment(c, src, out)
+            elif not c.is_named or c.type == "variable_name":
+                word = _text(c, src)          # `export`, `unset`; a bare name
+            else:
+                word = _read_word(c, src, out) if c.type in _READ_WORDS else None
+            if word is None:
+                retval = False
+                break
+            _read_put(words, word, c, before)
+            before = c
+        out.append(words)
+    return retval
+
+
+def read(command):
+    """(items, why): the commands in `command` as the shell runs them, for
+    policy's scope checks (GHSA-2mg2-67qh-j46g). `items` is None for a command
+    this cannot read, and `why` then says what stands in the way.
+
+    `items` is a list, in the order the commands are written. An item is the
+    words of one command (its variable assignments first, as `NAME=value`), or
+    a mark. "(" stands before commands that run in a shell of their own: a
+    subshell, a substitution, a part of a pipeline, a background job. "?"
+    stands before what follows `&&` or `||`, which may not run; "*" before the
+    commands of an `if`, a `case` or a loop, which may run any number of
+    times; "@" before those of a function, which run where it is called. ")"
+    ends each. In a word, COMPUTED stands for a part that the shell works out
+    inside double quotes, and SPLIT for one outside them, which may turn the
+    word into several, or into none. The variable of a `for` is given as
+    `NAME=` with COMPUTED after it, and so is one that `${NAME:=value}` sets.
+
+    Policy used to split the text itself, with a lexer that is not the
+    shell's. A quoted `;` ended the command there, and the `-R` after it was
+    never read; a `#` inside a word began a comment; the text of a
+    here-document was read as commands. This reads the words from the same
+    parse the walk judges, so a command is checked on the words the shell
+    passes on.
+
+    Every command that runs with no card is rebuilt from the walk into simple
+    commands joined by `;`, `&&`, `||` and `|`, which this takes, and
+    tools.judge parks one that does not read back. What this does not read is
+    text the parser cannot parse, text that /bin/sh splits into other commands
+    than the parser does (see _splits), a here-document the walk would not
+    grant, and a part of the tree this does not know. No reading of such a
+    command is the shell's, so policy refuses it wherever a scope applies to
+    it.
+
+    This reads words, not what they do: the commands a loop or a function
+    holds are given where they are written."""
+    items = None
+    why = "it holds a control character or an unusual space"
+    odd = (policy_mod.CONTROL.search(command) or "\\\t" in command
+           or any(c.isspace() and c not in " \t\n" for c in command))
+    if not odd:
+        src = command.encode("utf-8")
+        root = tree_sitter.Parser(_LANG).parse(src).root_node
+        out = []
+        why = _splits(root, src)
+        if why is None and root.has_error:
+            why = "it does not parse as a shell command"
+        elif why is None:
+            why = "it has a construct this cannot read"
+            if (_READ_GAP.fullmatch(src[:root.start_byte]) and _READ_GAP.fullmatch(src[root.end_byte:])
+                    and _read_node(root, src, out) and [] not in out):
+                items, why = out, None
+    retval = (items, why)
+    return retval
 
 
 def check(command, policy, channel=None, thread_ts=None):

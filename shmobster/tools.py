@@ -348,6 +348,12 @@ def judge(command, policy, channel=None, user_id=None, thread_ts=None):
         # it could not rebuild is the walk's grant without a way to run it as
         # judged, so a human decides, as for any other card.
         granted, why = False, f"granted ({why}), but it cannot be run as judged: it has {unbuilt}"
+    elif granted and grant.read(rebuilt)[0] is None:
+        # What runs with no card is what the scope checks read word for word
+        # (GHSA-2mg2-67qh-j46g). A rebuilt command they could not read would
+        # only be refused when it runs.
+        granted, why = False, (f"granted ({why}), but it cannot be run as judged: "
+                               f"{grant.read(rebuilt)[1]}")
     retval = (granted, why, refused, effect, rebuilt)
     return retval
 

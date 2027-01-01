@@ -476,8 +476,10 @@ def child_env(policy):
         k: v for k, v in os.environ.items()
         if k in _BASE_ENV_NAMES or k.startswith(_BASE_ENV_PREFIXES)
     }
-    # Git over https with gh's keychain token, so no channel ever needs to
-    # read ~/.ssh (gitcfg.py). Per process: the operator's config is untouched.
+    # Git over https with the token gh has, so no channel ever needs to read
+    # ~/.ssh (gitcfg.py). That token is GH_TOKEN from the channel's env: the
+    # keychain login is out of reach inside the sandbox on macOS 27 (#799).
+    # Per process: the operator's config is untouched.
     retval.update(gitcfg.env())
     prof = policy.get("aws_profile")
     if prof:
@@ -697,6 +699,22 @@ def capabilities(policy, channel=None):
         "any public host" if "*" in (_read or []) else _listed(_read, "none")))
     lines.append("- credentials injected (names only, values never shown): " + _listed(
         sorted(policy.get("env") or {}), "none"))
+    if not {"GH_TOKEN", "GITHUB_TOKEN"} & (set(policy.get("env") or {}) | set(policy.get("env_passthrough") or [])):
+        # #799: without one, gh ran anonymous in the sandbox, each write
+        # answered 401, and the model took that for a broken token.
+        # A name that `user_env` gives per person is never taken from the
+        # channel's env (policy.for_user), so adding it there changes nothing.
+        _per_user = {"GH_TOKEN", "GITHUB_TOKEN"} & set(policy.get("per_user_env") or [])
+        lines.append("- GitHub login: " + (
+            "no GH_TOKEN for this turn's asker: this channel's `user_env` gives it per person, and "
+            "nothing there gives this person one"
+            if _per_user else "no GH_TOKEN in this channel's env")
+                     + ". On macOS 27 the sandbox hides "
+                     "the host's keychain login, and gh is then anonymous: a public repository reads, "
+                     "anything else answers 401, and `gh auth status` calls the token invalid. That is "
+                     "this missing setting, not a broken token; an operator adds GH_TOKEN to "
+                     + ("`user_env`, in this person's entry or in the `*` default"
+                        if _per_user else "the channel's env"))
     if policy.get("per_user_env"):
         # #338: the line above is the asker's set; someone else here may differ.
         lines.append("- resolved per requesting user, so the list above is this turn's "

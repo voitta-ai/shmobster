@@ -22,8 +22,9 @@ the global and system config. Four entries:
   The empty value resets the helper list; without it git also runs any
   helper configured system-wide -- Homebrew ships credential.helper
   osxkeychain, which hangs inside the sandbox waiting on a keychain prompt.
-  gh keeps its token in the keychain, which the sandbox does not restrict,
-  and gh itself already runs in every channel.
+  gh takes its token from GH_TOKEN in the channel's env, and gh itself
+  already runs in every channel. Its keychain login is out of reach inside
+  the sandbox on macOS 27 (#799).
 
 GIT_TERMINAL_PROMPT=0 goes with them: a git that would otherwise ask for a
 password now fails at once instead of holding the command until the timeout.
@@ -81,5 +82,6 @@ def preflight():
     if rc is None:
         retval.append("gh is not runnable; git over https has no credential helper")
     elif rc != 0:
-        retval.append("gh is not logged in to github.com; git push will fail in every channel")
+        retval.append("gh is not logged in to github.com on this host; git push will fail in every "
+                      "channel that has no GH_TOKEN in its env")
     return retval

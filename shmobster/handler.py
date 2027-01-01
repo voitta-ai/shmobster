@@ -697,7 +697,7 @@ def _handle(text, thread_context, channel, thread_ts, user_id, surface, attachme
                     # bot belongs to (#151).
                     result = slack_tools.dispatch(
                         name, args, surface.client if surface is not None else None,
-                        {"channel": channel, "policy": policy, "thread_ts": thread_ts},
+                        {"channel": channel, "policy": policy, "thread_ts": thread_ts, "user_id": user_id},
                     )
                 elif name == "withdraw_questions" and via_app:
                     # Taking a person's question card away is deciding for them (#752 review).

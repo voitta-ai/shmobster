@@ -75,6 +75,20 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "slack_member",
+            "description": "Say who a Slack member id (U... or W...) belongs to: the name, a person or an app, and whether the account is deleted. Use it when a message tags an id that nobody here answers to, or when someone asks whose id it is. It answers only in a turn that a trusted user started.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "user_id": {"type": "string", "description": "The member id, bare or as <@U...>."},
+                },
+                "required": ["user_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "slack_post",
             "description": "Post a message in another thread, in another channel, or at the top of this channel, outside any thread. Mention people and agents there with <@USERID>. Do NOT use it for the thread you are answering in, nor to deliver your answer: your reply is posted in that thread for you, and a <@USERID> in your reply pings that person or agent as a post would. To post into a thread, pass its thread_ts -- without it the message lands in the channel, outside the thread.",
             "parameters": {
@@ -140,6 +154,34 @@ _PAGE = 200               # messages per request, the most that Slack advises
 _ROOM_THREADS = 5
 _ROOM_PAGES = 5           # per thread
 _USER = re.compile(r"<@(\w+)(?:\|[^>]*)?>")
+
+
+def _member(client, user_id):
+    """One line on who a member id is (#799). A message that tags the id of a
+    deleted app reaches nobody, and without this the agent cannot say so.
+    Needs users:read; without it the line says that, and guesses nothing."""
+    text = str(user_id or "").strip()
+    tagged = _USER.fullmatch(text)
+    uid = tagged.group(1) if tagged else text
+    if not uid:
+        retval = "slack_member: no user_id given"
+        return retval
+    try:
+        user = client.users_info(user=uid)["user"]
+    except Exception as exc:
+        why = str(exc)
+        if "missing_scope" in why:
+            retval = "cannot look a member up: this Slack app lacks the users:read scope (docs/slack.md)"
+        elif "user_not_found" in why:
+            retval = f"{uid}: no such member in this workspace"
+        else:
+            retval = f"member lookup failed: {exc}"
+        return retval
+    profile = user.get("profile") or {}
+    name = profile.get("display_name") or user.get("real_name") or user.get("name") or "no name"
+    kind = "this agent" if uid == config.BOT_USER_ID else ("an app" if user.get("is_bot") else "a person")
+    retval = f"{uid}: {name} ({kind}{', deleted' if user.get('deleted') else ''})"
+    return retval
 
 
 def _mirrored(m):
@@ -386,6 +428,19 @@ def dispatch(name, args, client, ctx=None):
     # defaulting is a convenience, not the gate.
     target = args.get("channel_id") or here
     try:
+        if name == "slack_member":
+            # No channel in it: a member id is the workspace's, not a
+            # conversation's, so the scope check below has nothing to hold on
+            # to. Trust is the gate instead (#800 review): the id may belong to
+            # someone outside this conversation, whom a guest here could not
+            # look up in Slack, and the name that comes back is that member's
+            # own text.
+            if not config.is_trusted((ctx or {}).get("user_id"), here):
+                retval = ("slack_member: only a trusted user's request may look a member up, and this "
+                          "turn's asker is not one. Nothing was looked up.")
+                return retval
+            retval = _member(client, args.get("user_id", ""))
+            return retval
         if name == "slack_read_permalink":
             # The target is inside the URL rather than in an argument, so it is
             # parsed first and checked like any other (#151).

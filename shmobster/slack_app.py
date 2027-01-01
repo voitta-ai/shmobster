@@ -845,6 +845,8 @@ def _resume_thread(client, channel, thread_ts, req_id, req, approved, result, us
             return
         if reply:
             client.chat_postMessage(channel=channel, thread_ts=thread_ts, **_reply_payload(reply))
+            # Into the other members of its summit too (#781), after it went out here.
+            summits.copy(channel, None, None, slack_tools.plain(reply), thread=thread_ts)
         # The resumed turn can park the next step, so its cards need posting
         # too -- otherwise the task stops one command later, for the same
         # reason it used to stop here.
@@ -1139,8 +1141,12 @@ def _serve(event, say, client, logger, late):
         gateway_app.mirror_in(channel, event.get("text", ""), reply)
     # And into the other members of its summit (#781), as plain words.
     if reply and not failed:
-        who = identity.handle(f"slack:{asker}") if asker else "an app"
-        summits.copy(channel, who, slack_tools.plain(event.get("text", "")), slack_tools.plain(reply))
+        found, mentioned = slack_tools.summit_slack_people(channel), []
+        # Who asked by their `persons` name when they have one, as text: never a mention.
+        who = found.get(asker) or identity.handle(f"slack:{asker}") if asker else "an app"
+        summits.copy(channel, who, slack_tools.plain(event.get("text", ""), found, mentioned),
+                     slack_tools.plain(reply), thread=thread_ts, message=event.get("ts"), mentioned=mentioned,
+                     files=slack_tools.copy_files(event.get("files")))
 
 
 def _ask_again(event, client, age):
@@ -1198,9 +1204,36 @@ def on_message(event, say, client, logger):
     asking why nothing was happening reached every human in the channel and not
     the one participant able to answer."""
     slack_catchup.heard(event)
+    if event.get("subtype") in ("message_changed", "message_deleted"):
+        _summit_change(event, client)
+        return
     if not (identity.dm_turn(event) or identity.broadcast_turn(event)):
         return
     _admit(event, say, client, logger)
+
+
+def _summit_change(event, client):
+    """An edit or deletion of a message in a channel: when it is a question
+    whose copy went to its summit, the copies follow (#781 c2). Nothing else is
+    done with it, and a change of this app's own messages is not one."""
+    channel = event.get("channel")
+    if not channel or not policy_mod.summit(channel):
+        return
+    try:
+        if event.get("subtype") == "message_deleted":
+            if event.get("deleted_ts"):
+                summits.delete(channel, event["deleted_ts"])
+            return
+        msg, prev = event.get("message") or {}, event.get("previous_message") or {}
+        # An unfurl or a reply in its thread changes the message too, not its words.
+        if msg.get("bot_id") or not msg.get("user") or not msg.get("ts") or msg.get("text") == prev.get("text"):
+            return
+        found, mentioned = slack_tools.summit_slack_people(channel), []
+        who = found.get(msg["user"]) or identity.handle(f"slack:{msg['user']}")
+        summits.edit(channel, msg["ts"], who, slack_tools.plain(msg.get("text", ""), found, mentioned),
+                     mentioned=mentioned)
+    except Exception:  # noqa: BLE001 -- an event handler must not raise into Bolt
+        logging.exception("could not follow a change in %s to its summit", channel)
 
 
 def _resolve_label(client):
@@ -1520,8 +1553,18 @@ def main():
     summits.set_checker("slack", lambda channel: slack_privacy.closed(app.client, channel))
     # Escaped and unformatted: a copy's words are not this agent's, so they may not
     # @channel or disguise a link, in Slack's markup or in Markdown (#785 review).
-    summits.set_poster("slack", lambda channel, text: app.client.chat_postMessage(
-        channel=channel, text=text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), mrkdwn=False))
+    # In the exchange's thread when it has one there; the ts posted is its id.
+    # Files are named, not posted: this app has no files:write (#781 b3).
+    summits.set_poster("slack", lambda channel, text, place, people, files: [app.client.chat_postMessage(
+        channel=channel, text=slack_tools.mention_in_copy(app.client, channel, text, people)
+        + slack_tools.files_line(files), mrkdwn=False,
+        **({"thread_ts": place["thread"]} if (place or {}).get("thread") else {}))["ts"]])
+    # An edit or deletion of a question follows into its copy here (#781 c):
+    # the copy is this app's own message, so this needs no other scope.
+    summits.set_editor("slack", lambda channel, ts, text, people: bool(app.client.chat_update(
+        channel=channel, ts=ts, text=slack_tools.mention_in_copy(app.client, channel, text, people),
+        mrkdwn=False).get("ok")))
+    summits.set_deleter("slack", lambda channel, ts: app.client.chat_delete(channel=channel, ts=ts))
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:

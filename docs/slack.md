@@ -86,11 +86,24 @@ Every bot scope the loop actually uses, all granted by
 | `channels:read`, `groups:read` | list the public and private channels the bot is a member of (`users.conversations`), which is where the upgrade announcement goes, and what the agent reads after it was offline (#676); and read whether a channel is private before serving it (`conversations.info`, #524) |
 | `mpim:read` | the same privacy read for a group DM; without it a group DM is refused |
 
+### Channel messages arrive, and only mentions are answered
+
+The manifest subscribes `message.groups` (from v0.134.0), so Slack sends the app
+every message in the private channels it is in. The agent uses them for one
+thing: when a question it copied into its summit is edited or deleted, the copies
+follow (#781). A message is still answered only when it mentions the agent. An
+`@here` or `@channel` is a turn too only with `"broadcast_turns": true` under
+`slack` in the config (#260); it is off by default.
+
+An app made from an older manifest gets the event by adding `message.groups` under
+**Event Subscriptions > Subscribe to bot events** and saving. If Slack asks to
+reinstall, the tokens stay the same.
+
 ### Direct messages are off with this manifest
 
 The manifest grants `im:history`, but it does not turn direct messages on. The
-app's **Messages tab is read-only**, and the app subscribes only to
-`app_mention`, not `message.im`. Three things follow:
+app's **Messages tab is read-only**, and the app does not
+subscribe to `message.im`. Three things follow:
 
 - The agent can write to a person there. That is how a trusted user hears about
   a new release (#584).

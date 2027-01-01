@@ -87,7 +87,7 @@ platform:    macOS            # sandbox-exec is required, and fail-closed
 python:      "3.12+"          # CI pins 3.12
 entrypoint:  .venv/bin/python -m shmobster.slack_app
 check:       .venv/bin/python selfcheck.py    # offline; the repo's whole test surface
-service:     deploy/service.sh {install,restart,update,status,logs,uninstall}
+service:     deploy/service.sh {install,update,upgrade,restart,status,logs,secrets,uninstall}
 ingest:
   - slack socket mode, app_mention + DM events     # direct, required
   - voitta-gateway, Signal groups, Matrix rooms, DMs  # optional: gateway.url; gateway >= 0.6.5
@@ -96,10 +96,10 @@ files:
   policies:     shmobster-policies.json     # $SHMOBSTER_POLICIES     gitignored, chmod 600
   state:        shmobster-state.json        # $SHMOBSTER_STATE        gitignored, chmod 600
   trajectories: trajectories/<channel>/<date>.jsonl   # $SHMOBSTER_TRAJECTORIES
-  logs:         logs/shmobster.{out,err}.log
+  logs:         logging.path (the example sets logs/shmobster.log); logs/shmobster.{out,err}.log
   spine:        workspace/*.md              # $SHMOBSTER_WORKSPACE or agent.workspace
 needs:
-  - voitta-ai/voitta-yolt, pinned at v3.1.0   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
+  - voitta-ai/voitta-yolt, at the tag YOLT_PIN names in shmobster/yolt_gate.py   # a clone, not a package: exec classifier + secret_redact; boot refuses one that does not `reject` (#647)
   - a Slack app of your own          # created from deploy/slack-app-manifest.yaml
   - one model vendor key or more     # or a ChatGPT subscription, via the codex rung
 gates:       [yolt verdict, grant layer, channel policy, sandbox, human approval]
@@ -254,13 +254,15 @@ service. The long form is the sections below; this is the short form for
 someone who has done it before.
 
     git clone https://github.com/voitta-ai/shmobster && cd shmobster
+    git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # the latest release
     git clone https://github.com/voitta-ai/voitta-yolt ../voitta-yolt   # the exec classifier
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    git -C ../voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag this release pins
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt   # Python 3.12 or newer
     cp examples/shmobster-config-example.json shmobster-config.json
     cp examples/shmobster-policies-example.json shmobster-policies.json
     chmod 600 shmobster-config.json shmobster-policies.json
     # create the Slack app from deploy/slack-app-manifest.yaml, then fill both files
-    .venv/bin/python selfcheck.py                  # offline sanity
+    .venv/bin/python selfcheck.py                  # offline; ends with "selfcheck OK", exit 0
     .venv/bin/python -m shmobster.slack_app        # foreground; launchd for real use
 
 ### Talking to it
@@ -308,28 +310,41 @@ What that feels like in practice:
   that way; the trusted list is file-only.
 - **It knows which build it is.** Ask it.
 
-Not yet: arbitrary URLs (#62).
+How a pasted URL is read is in [Reading a URL (#62)](#reading-a-url-62); a channel that
+should read any public page sets `read_domains`.
 
 ### New instance setup
 
 One instance per machine (each its own Slack app + config). **Bringing one up
 on a second machine: [docs/NEW-MACHINE.md](docs/NEW-MACHINE.md)** -- the same
-steps plus what is true right now, which log lines to expect on first boot, the
-smoke test, and why the voitta-yolt pin is what it is.
+steps plus the config keys and hand steps that a first install needed, which log
+lines to expect on first boot, and the smoke test.
 
 One instance per machine (each its own Slack app + config):
 
-1. Clone this repo and [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
-   (the exec classifier), and check yolt out at the tag `yolt_gate.YOLT_PIN`
-   names: `git -C /path/to/voitta-yolt checkout --detach v3.1.0`.
-2. `python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`
+1. Clone this repo and check out its latest release tag, which is what the service
+   runs (`master` can be ahead of it):
+   `git checkout --detach "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"`.
+   Then clone [voitta-ai/voitta-yolt](https://github.com/voitta-ai/voitta-yolt)
+   (the exec classifier) beside it, and check yolt out at the tag that `YOLT_PIN` in
+   `shmobster/yolt_gate.py` names:
+   `git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"`.
+2. `python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt`.
+   The interpreter must be Python 3.12 or newer, because CI runs 3.12 and the lock is
+   resolved for it. The `python3` that ships with macOS is older, and pip then fails
+   with `No matching distribution found for` the first locked package that needs a
+   newer Python (`aiohappyeyeballs==2.7.1` when this was written). Install a newer
+   Python, for example with `brew install python@3.12`.
 3. Create the Slack app ([docs/slack.md](docs/slack.md)) -> bot + app tokens.
 4. `cp examples/shmobster-config-example.json shmobster-config.json` and fill:
    Slack tokens, `agent.label`, `channels`, `waterfall` keys, and
    `exec.yolt_classifier` (path to voitta-yolt's `hooks/grammar_classifier.py`).
    Then `chmod 600 shmobster-config.json`. For per-channel policy,
    `cp examples/shmobster-policies-example.json shmobster-policies.json` and fill.
-5. `.venv/bin/python selfcheck.py` (offline sanity).
+5. `.venv/bin/python selfcheck.py` (offline sanity). A pass prints one stdout line,
+   `selfcheck OK -- shmobster <version>+<commit>`, and exits 0. Stderr also carries
+   warnings and logged errors, some with tracebacks; a pass still shows them. A run with
+   no such stdout line, or with a non-zero exit, failed.
 6. Run under launchd (see below), after `deploy/service.sh secrets` has given
    launchd every `${VAR}` the two config files reference.
 
@@ -349,6 +364,14 @@ One JSON config, no `.env`. Copy the example and fill it in:
 
     cp examples/shmobster-config-example.json shmobster-config.json
     chmod 600 shmobster-config.json   # holds secrets; gitignored
+
+The example refers to environment variables that you may not have, and an unset one
+stops startup. A Slack-only install, or one without every provider key, deletes what it
+does not use before its first start: the `gateway` block (`SHMOBSTER_GATEWAY_TOKEN`); the
+`images` block (`OPENAI_API_KEY`; without it the agent cannot draw, and says so); each
+`waterfall` row whose `api_key` variable is not set, leaving at least one row (the first
+row is the primary); and each `env` entry of a channel in the policy file whose variable
+is not set (the example policy names `VERCEL_TOKEN` and `HEROKU_API_KEY`).
 
 `shmobster-config.json` fields:
 
@@ -454,9 +477,9 @@ One JSON config, no `.env`. Copy the example and fill it in:
   landed. CI runs `pip-audit` on every PR and once a day, which is what would
   notice the next one ([Dependency audit](#dependency-audit-586)).
 
-  **Supported range: >= 2.0.1.**
+  **Supported: only the tag `YOLT_PIN` names in `shmobster/yolt_gate.py`.**
 
-  The floor is 2.0.1 for two reasons, one inherited and one new.
+  The version floor first moved to 2.0.1 for two reasons, one inherited and one new.
 
   The inherited one is write targets. Four holes closed between 1.2.0 -- where
   `--no-user-allow` landed -- and 1.6.0, and one of them mattered here:
@@ -508,7 +531,17 @@ One JSON config, no `.env`. Copy the example and fill it in:
   short flags -- and such a command parks for a card.
 
   `npm` is admitted for `ls`/`list` only (`grant.NPM_READS`): local, no network,
-  no scripts. `npm view`/`outdated` are left out because they reach whatever
+  no scripts. An option before the subcommand parks it, for `npm` and for an
+  `aws` read alike: `npm --loglevel ls install x` installs, and `aws s3
+  --quer ls rm s3://b/k` removes, because the option takes `ls` as its value.
+  An `aws` read still runs with a global option there that the gate knows,
+  with its value or without one (`--region us-east-1`, `--no-cli-pager`), and
+  with one written `--name=value`. npm reads `--json=install` as `--json` and
+  the word `install`, so for `npm` no option may stand there: write it after
+  the subcommand (`npm ls --json`). An `aws` read with `--endpoint-url`, under
+  any spelling aws takes for it, parks: the signed request goes to the host
+  that is named.
+  `npm view`/`outdated` are left out because they reach whatever
   registry a `.npmrc` in the channel tree names, a host nothing vets against
   `allow_domains`; install/ci/run/exec/publish and all of `npx` park. `vercel`
   parks entirely until it is a per-channel, project-scoped grant.
@@ -574,9 +607,9 @@ for why that matters.
 
 **macOS launchd caveat:** launchd does **not** read `~/.bash_profile`, so a
 service-run shmobster won't see your shell's exports and `${VAR}` expansion fails
-loudly at boot. Put the vars in the launchctl environment (`launchctl setenv VAR
-value`, or a sync tool such as osx-env-sync) or in the plist's
-`EnvironmentVariables`. Four things about that are easy to get wrong, and each
+loudly at boot. Put the vars in the launchctl environment (`deploy/service.sh
+secrets` asks for each one and sets it there, or `launchctl setenv VAR value`) or in
+the plist's `EnvironmentVariables`. Four things about that are easy to get wrong, and each
 one looks like a missing variable:
 
 - **A running service does not see a later `setenv`.** Its environment is a
@@ -627,11 +660,25 @@ machine's channel layout is versioned separately from the token/key config:
   - `cwd` -- commands run here (a channel scoped to a project points at that
     project's dir). A *free-for-all* channel is just `{ "cwd": ... }` with no
     further keys -- nothing to restrict. `~` and `$VARS` are expanded at
-    exec-time, so `"~/g/project"` works.
+    exec-time, so `"~/src/myproject"` works.
   - `github_repos` -- git/gh limited to these `owner/repo` globs (e.g.
     `["your-org/*"]` or a single `["org/repo"]`). Omit for no repo restriction.
     It is the **read** scope, and the write scope too unless `github_write`
-    is set (#497).
+    is set (#497). A `gh` command that does not name its repository reaches
+    the checkout's, which then has to be in scope with every remote it has
+    (gh picks among them). A name counts as the
+    command's own only where gh is sure to read it: right after `gh repo
+    <action>`, as an issue or pull request URL right after the action, as the
+    `gh api` path, or as `-R OWNER/REPO` that does not directly follow another
+    option. Anywhere else, the name and the checkout's repository are both
+    checked, so put `-R OWNER/REPO` right after the subcommand. A bare name
+    (`gh repo view NAME`) is a repository of the token's owner: it is in scope
+    only under a pattern that admits `NAME` for every owner (`*/NAME`).
+    `gh repo list OWNER` needs a pattern that admits every repository of
+    `OWNER` (`OWNER/*`), and `gh repo list` alone one that admits everything.
+    A `gh api` call is held to the repository in its path. With an option the
+    check does not know it is refused, because the path cannot then be told
+    from the option's value (`gh api -iq <expression> <path>`).
   - `github_write` -- the repos a channel may change on GitHub, as `owner/repo`
     globs: `git push`, and `gh` subcommands and `gh api` calls that write (any
     method but GET, or any field). A `gh` subcommand that is not a known read
@@ -651,10 +698,24 @@ machine's channel layout is versioned separately from the token/key config:
     carded: gh nouns other than the built-in repository ones (`pr`, `issue`,
     `label`, `release`, `api`, `repo`, `run`, `workflow`, `secret`, `variable`,
     `ruleset`, `cache`), so aliases, extensions, `auth` and `config` card;
-    `issue transfer` and `repo fork`, whose second repository is unchecked; and
+    `issue transfer` and `repo fork`, whose second repository is unchecked; a
+    secret, a variable or a ruleset of an organization or a user (`--org`,
+    `--user`); and
     a push that also pushes submodules (`--recurse-submodules`,
-    `push.recurseSubmodules`, `submodule.recurse`). Without the key, every
-    GitHub write is carded, as before.
+    `push.recurseSubmodules`, `submodule.recurse`). Also carded, with or
+    without the key, is a `gh` command that names a repository or a host in a
+    form the check does not read: a host other than github.com, `-R` bundled
+    with other short flags (`-sdR`), `--branch-repo`, and a URL that is not
+    the first operand of `gh pr`, `gh issue` or `gh repo`. A `gh repo` write
+    also keeps its card unless its repository is the first operand and is
+    written `OWNER/REPO`. Write `-R OWNER/REPO` apart and put the repository
+    or the URL right after the action. So is a `gh` command with an option
+    before its subcommand, unless that option is `-R`, `--repo` or
+    `--hostname` or is written `--name=value`: gh takes the word after any
+    other as the option's value, so `gh pr --body view merge 5` is a merge and
+    not a `view`. Channel policy refuses such a command outright, approved or
+    not, because it cannot tell which repository it reaches. Without the key, every GitHub write is
+    carded, as before.
   - **Local git, and `clone_repo`.** Git reads (log, show, diff, status, ...)
     run without a card in any checkout the channel's sandbox can see: its own,
     a repo under an `allow_read` root, and a `clone_repo` clone. Repos under
@@ -691,14 +752,83 @@ machine's channel layout is versioned separately from the token/key config:
     **refused** while a whitelist is set, because "could not tell" has to mean
     no for the one command that reaches every repo the token does.
 
+    The check reads a command as the shell runs it: each command of the
+    line and its words, the reading the grant gate makes, and not the text.
+    A name inside a quoted message or a here-document is text, and a command
+    inside `$( )` is a command. Where that reading and `/bin/sh` are known to
+    differ, the command is not read at all. Nor is text that is handed to a
+    shell to run: `bash -c '...'`, a shell that reads its commands from its
+    input (`sh <<EOF`, `... | sh`), `eval`, `alias` and `trap`. While a scope
+    is set, a command that is not read and names `git` or `gh` anywhere is
+    **refused**, approved or not, and the reason says what to rewrite.
+
+    It follows the shell's directory through `cd`, `pushd` and `popd`, and
+    git's through `-C`, `--git-dir` and `GIT_DIR=` where git reads them,
+    before the subcommand. A command is checked in every directory it may
+    run in: after `cd a || cd b` that is both, and after a `cd` to a
+    directory that is not there, the one the shell stays in. Where the check
+    cannot tell -- a directory that the shell works out (`cd "$d"`), a `cd`
+    in a loop, a function, a `source`, `set` with an option that changes
+    what a line means (`-k`, `-a`, `-P`), a changed `HOME`, `CDPATH` or
+    `GIT_` variable, `env -i` -- a git command is refused, and so is a `gh`
+    command that does not name its repository.
+
+    A git command that contacts a remote is held to what it may contact.
+    `git fetch origin` and `git ls-remote origin` need `origin` in scope.
+    `git clone URL`, `git ls-remote URL` and `git fetch URL` need that URL.
+    `git fetch`, `git pull`, `git remote update`, a fetch with `--all` and a
+    submodule command may contact any remote of the checkout, so each one
+    has to be in scope. A checkout with an `upstream` outside the scope
+    therefore needs the remote's name on `git fetch` and `-R OWNER/REPO` on
+    `gh`. Refused outright, because each can send the command somewhere else
+    than the repository it names: an option before the git subcommand that
+    the check does not know, a `-c` setting on a command that contacts a
+    remote, and `git clone` with `-c`, `--config`, `--template` or
+    `--bundle-uri` (after the `--` of `gh repo clone` too).
+
+    A `gh` noun that works on one repository (`pr`, `issue`, `repo`, `run`,
+    `workflow`, `release`, `label`, `secret`, `variable`, `cache`, `ruleset`,
+    `browse`, `api`) is held to it, and to a second one where the command
+    has one: `--template`, `--source`, `--branch-repo`, the destination of
+    `issue transfer`, the source of `label clone`, an `--org` or an
+    `--owner`. `auth`, `config`, `alias`, `completion`, `help` and `version`
+    reach none. Any other noun -- `status`, `gist`, `search` with neither
+    `--repo` nor `--owner`, an extension -- reaches what the token does, and
+    passes only under a scope that admits everything (`*/*`).
+
+    A word that the shell works out when the command runs (`$n`, `"$(...)"`)
+    is refused where the target stands: the value of `-R`, the owner or the
+    name in a `gh api` path, the repository of `gh repo`, the directory of
+    `cd` or `git -C`, the git subcommand, the repository of `git clone`,
+    `fetch`, `pull` or `ls-remote`, a push destination, and any word of
+    `git remote`, `git submodule` or a git subcommand that the check does
+    not know. Anywhere else it is taken for an operand and is not read.
+
     **It is still a textual guard, at parity with `exclude`'s first half, and
     not containment.** It reads the command; it does not hold the credential.
-    A repo named through a spelling not listed above, a URL assembled at
-    runtime, or a redirect to somewhere else all pass it. There is no kernel
-    behind this one -- the sandbox confines the filesystem, never the network
-    (#116) -- so what bounds the blast radius is the token's own scope, and a
-    channel whose token can reach a repo it must not touch is a token problem
-    rather than a policy one.
+    It does not read:
+
+    - a command that another program runs: a script (`bash build.sh`), an
+      interpreter (`python3 -c`), a program on another host (`ssh`), a git
+      alias or a git setting that runs a program; nor one found through a
+      changed `PATH`, or under a name that the shell works out (`"$GIT"
+      push`);
+    - a word that the shell works out, outside the places named above, and
+      what `xargs` or `find -exec` adds to a command. A pull request URL in
+      a variable goes where the URL says, whatever `-R` says, and such a
+      word may bring an option of its own, or set a variable in arithmetic
+      (`$((n=5))`);
+    - what an ssh host alias rewrites; what git's `insteadOf` settings make
+      of a URL that a fetch or a clone names (a push is resolved through
+      them, and so are a checkout's remotes); the URLs of submodules; and a
+      fork's parent repository;
+    - a directory or a remote that an earlier part of the same command
+      creates or changes.
+
+    There is no kernel behind this one -- the sandbox confines the
+    filesystem, never the network (#116) -- so what bounds the blast radius
+    is the token's own scope, and a channel whose token can reach a repo it
+    must not touch is a token problem rather than a policy one.
 
     It grants nothing either. `gh`, and git over https through gh's credential
     helper, authenticate with `GH_TOKEN` from the channel's `env` or
@@ -714,9 +844,14 @@ machine's channel layout is versioned separately from the token/key config:
     has none. git over ssh is no substitute: it reaches code only, never
     issues or pull requests.
   - `aws_profile` -- sets `AWS_PROFILE` for the channel's commands; a command
-    overriding to another profile is blocked. Omit for no AWS.
+    overriding to another profile is blocked, under every spelling aws takes
+    (`--p prod` is `--profile prod`) and for every `--profile` it carries.
+    So is a command that sets or names a variable aws takes its account from
+    (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, `AWS_CONFIG_FILE` and the like), and
+    one that names `aws` and cannot be read word for word or hands text to
+    a shell, as for `github_repos` above. Omit for no AWS.
   - `exclude` -- paths under `cwd` to keep off-limits, e.g.
-    `["~/g/OneDrive"]`. Enforced twice: a command whose (expanded) tokens
+    `["~/src/myproject/private"]`. Enforced twice: a command whose (expanded) tokens
     resolve under an excluded path is blocked before it runs, with a reason
     the agent can read; and the path is denied in the channel's sandbox
     profile (#116), which is what catches a symlink or a path the shell
@@ -1242,7 +1377,7 @@ a policy is `set_policy`, trusted users only.
 
 #### Run
 
-    python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
+    python3.12 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py            # offline sanity check
     .venv/bin/python -m shmobster.slack_app  # start the agent (foreground)
 
@@ -1258,11 +1393,17 @@ your own (gitignored) plist from the sample and set the paths:
 
 Then:
 
-    deploy/service.sh restart       # after `git pull`, to load new code (kickstart)
+    deploy/service.sh upgrade       # take this checkout to the latest release, then restart
+    deploy/service.sh restart       # load the code already in this checkout (kickstart)
     deploy/service.sh update        # after editing the plist, re-copy + full reload
     deploy/service.sh status        # pid / state
-    deploy/service.sh logs          # tail logs/shmobster.err.log
+    deploy/service.sh logs          # tail logs/shmobster.err.log (launchd's stderr)
     deploy/service.sh uninstall     # stop + remove
+
+`logs` shows launchd's stderr. When `logging.path` is set, as the example config sets it
+(`logs/shmobster.log`), the agent writes its own log to that file, and the boot banner is
+there rather than in `logs/shmobster.err.log`. An error that stops startup before logging
+is set up goes to stderr, so to see whether the agent started, read both files.
 
 #### An always-on machine, or a laptop (#676)
 
@@ -1280,7 +1421,8 @@ of the message.
 | over 24 hours ago | writes a line to its log, and nothing in Slack |
 
 - **By the same rules as always.** It takes mentions, in a channel or in a
-  thread, and DMs, and an `@here` or `@channel` where the app receives those. It
+  thread, and DMs, and an `@here` or `@channel` where the app receives those and
+  `slack.broadcast_turns` is `true`. It
   does so in private conversations only, under the policy and the
   `trusted_users` of now.
 - **Once.** A message whose turn had started is not run again, even if the agent
@@ -1313,17 +1455,18 @@ repos at runtime -- voitta-yolt's classifier and redactor
 (`exec.yolt_classifier`) and the skills directories in `skills.paths` (skillz,
 and any private catalog) -- so the code that actually runs after a restart is
 whatever those checkouts hold, and a release note that says "needs yolt >=
-X" means their `git pull`, not this repo's. In that order:
+X" means their `git pull`, not this repo's. This repo goes first, because its
+release names the yolt tag. In that order:
 
-    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach v3.1.0   # yolt_gate.YOLT_PIN
+    git fetch --tags origin && git merge --ff-only --no-overwrite-ignore "$(git for-each-ref --count=1 --sort=-v:refname --format='%(refname:short)' 'refs/tags/v[0-9]*')"   # this repo, to its latest release
+    git -C /path/to/voitta-yolt fetch --tags && git -C /path/to/voitta-yolt checkout --detach "$(sed -n 's/^YOLT_PIN = "\(.*\)"$/\1/p' shmobster/yolt_gate.py)"   # the tag yolt_gate.py pins
     git -C /path/to/skillz pull            # and each other skills.paths entry
-    git -C /path/to/skillz-private pull    # learned skills land there (#129, #130)
-    git pull && .venv/bin/pip install --require-hashes -r requirements.txt
+    .venv/bin/pip install --require-hashes -r requirements.txt
     .venv/bin/python selfcheck.py
     deploy/service.sh restart
 
-Same order for a reinstall on a fresh machine: yolt and skillz first, then
-this repo, then the config.
+Same order for a reinstall on a fresh machine: this repo's release first, then
+yolt and skillz, then the config.
 
 `deploy/service.sh upgrade` does this repo's part in one command (#585), for an
 operator other than the maintainer. The script in v0.108.0 to v0.110.0 can stop
@@ -1444,9 +1587,9 @@ file and restart, and they are one summit:
 
 ```json
 "channel_policies": {
-  "C0123456789": {"cwd": "~/g/project", "summit": "studio"},
+  "C0123456789": {"cwd": "~/src/myproject", "summit": "studio"},
   "signal:team": {"link": "C0123456789", "summit": "studio"},
-  "matrix:team": {"cwd": "~/g/project", "summit": "studio"}
+  "matrix:team": {"cwd": "~/src/myproject", "summit": "studio"}
 }
 ```
 
@@ -1456,8 +1599,38 @@ Two things then cross between the members:
   others**, marked `↪ mirrored from Slack #studio` (or `Signal "team"`, or
   `Matrix "team"`), with who asked. Nothing else said in a member is posted elsewhere. A
   turn that failed is not copied, and nor is a turn for an edited message. Copies are
-  plain text: mentions become names and links show their address. They are posted at the
-  top level, not in a thread.
+  plain text, and links show their address. A real mention in a question of one of the
+  operator's people (a `persons` entry in voitta-gateway that is not an agent) is a real
+  mention of them in each member they are a person in: on Slack through the `slack`
+  address of their `persons` entry, so add it there. Anyone else, an agent included, is
+  named and not mentioned, and so is anything typed as `@name`. The answer's mentions
+  are names. Who asked is their `persons` name when they have one. An answer the agent
+  gives after an approval is copied too, marked `after an approval`.
+- **Files go with their copy.** The files sent with a question, and the ones the
+  agent's answer sends (an image it made, a file), are posted with that copy into each
+  Signal and Matrix member, within the same 5 MB cap a turn's files have; one that
+  cannot be had is named instead. Slack copies name the files and do not post them:
+  this app has no `files:write`, on purpose. A file from Matrix is copied only when
+  the gateway downloaded it, which it does up to its own size cap.
+- **An edit or a deletion follows.** When a question asked in Slack, Signal or Matrix is
+  edited, every member's copy of it is rewritten, marked `(edited)`, and the answer
+  to the edit is copied too; a copy that cannot be edited is deleted and posted
+  again. When it is deleted, every copy of it is deleted, and one not posted yet is
+  not posted. A deletion follows while the summit is stopped too; an edit does not.
+  In Slack an edit only rewrites the copies: Slack does not ask the agent again.
+  This needs the `message.groups` event in the app's manifest (from v0.134.0).
+  Questions copied before v0.133.0, or before v0.134.0 for Slack edits, have no
+  record of their copies, so theirs do not follow.
+- **A conversation goes on in the same place in every member.** A follow-up in the
+  thread of a question, or in the thread of a copy, or on Signal and Matrix a reply that
+  quotes a copy or the agent's answer, is copied where that exchange is in each member:
+  in Slack, the thread the first copy started (the answer's copy goes in the question
+  copy's thread); in a Matrix thread, in that thread; elsewhere on Signal and Matrix, as
+  a reply quoting the agent's newest message of the exchange there. A copy quotes only
+  the agent's own messages, since a quote of someone else's would wake them. What is
+  kept for this is message ids and thread ids, for the last 300 exchanges, in the state
+  file; never words or names. A follow-up that quotes nothing on Signal starts a new
+  exchange, and so does an answer after an approval there.
 - **A turn in one member also sees the newest messages of the others**, with the place,
   the time and the speaker. For each member that is at most 25 messages, 1500 characters
   of any one, and about 12000 characters together. Copies are left out of what is read,
@@ -1658,7 +1831,7 @@ A reject does not hide a refusal. 3.0.0 returned `reject` before running its
 git-state checks, so `cd repo && git push origin main 2>&1 | tail` lost the
 `deny` a plain push to the default branch gets, and a `github_write_free`
 channel would have pushed it uncarded. 3.1.0 runs those checks on a rejected
-command and lets `deny` outrank `reject`, which is why the pin is 3.1.0.
+command and lets `deny` outrank `reject`, which is why the pin moved to 3.1.0.
 
 What the pin buys is a tested classifier: the boot asks it about such a shape
 and requires `reject`, rather than trusting the tag the clone is on. It
@@ -1864,7 +2037,8 @@ consumed the request. Unlike the
 own, because a button press can only have come from a human. Note that a click
 bypasses the model entirely: the command output is posted raw, not summarized.
 
-Every command's disposition is logged to `logs/shmobster.err.log` (#97), so a
+Every command's disposition is logged (#97), to the agent's own log when `logging.path`
+is set and to `logs/shmobster.err.log` otherwise, so a
 parked command survives the loss of its card and "did it try that and get
 blocked, or never try?" has an answer:
 

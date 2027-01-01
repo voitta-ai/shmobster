@@ -12,8 +12,8 @@ environment at load time (e.g. "api_key": "${GEMINI_API_KEY}"). A referenced
 variable that is unset fails startup loudly (never sends an empty key).
 
 macOS note: launchd does NOT read ~/.bash_profile. A launchd-run shmobster only
-sees ${VAR} if the variable is in the launchctl environment (export it via
-`launchctl setenv` / osx-env-sync) or the plist's EnvironmentVariables."""
+sees ${VAR} if the variable is in the launchctl environment (`deploy/service.sh
+secrets` gives it there) or the plist's EnvironmentVariables."""
 import json
 import os
 import re
@@ -52,8 +52,8 @@ def _interpolate(obj: Any) -> Any:
             raise SystemExit(
                 "config references unset or empty environment variable(s): "
                 + ", ".join(sorted(set(missing)))
-                + "\nmacOS launchd does not read ~/.bash_profile; export them via "
-                "`launchctl setenv` (osx-env-sync) or the plist EnvironmentVariables."
+                + "\nExport them in this shell. A launchd service does not read ~/.bash_profile, "
+                "so for it run deploy/service.sh secrets to give launchd the ones it lacks."
             )
         retval = expanded
     else:
@@ -176,6 +176,11 @@ _agent = _cfg.get("agent", {})
 
 SLACK_BOT_TOKEN = _slack.get("bot_token", "")
 SLACK_APP_TOKEN = _slack.get("app_token", "")
+# An @here/@channel in a channel is a turn only when this is on (#260). Off by
+# default: the manifest subscribes `message.groups` so that an edit or deletion
+# of a summit question can follow (#781 c2), and that alone must not change
+# which channel messages the agent answers.
+SLACK_BROADCAST_TURNS = _slack.get("broadcast_turns") is True
 # channels: list of {name, id}. name is for humans; id is what Slack matches.
 _channels = _slack.get("channels", [])
 CHANNELS = {c["id"] for c in _channels}

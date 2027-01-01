@@ -3465,6 +3465,11 @@ try:
     # everyone in the room and the agent is in the room (#260). The live case:
     # an @here asking why nothing was happening reached every human in the
     # channel and not the one participant able to answer it.
+    # Only with slack.broadcast_turns: message.groups is subscribed for summit
+    # edits, and that alone must not make an @here a turn (#781 c2).
+    config.SLACK_BROADCAST_TURNS = False
+    assert not identity.broadcast_turn({"channel_type": "channel", "user": "UHUMAN", "text": "<!here> anyone?"})
+    config.SLACK_BROADCAST_TURNS = True
     for _bcast in ("<!here>", "<!channel>", "<!everyone>", "<!here|@here>"):
         assert identity.broadcast_turn(
             {"channel_type": "channel", "user": "UHUMAN", "text": f"{_bcast} anyone?"}), _bcast
@@ -3504,6 +3509,13 @@ try:
             {"type": "rich_text_section", "elements": [
                 {"type": "text", "text": "no broadcast here"}]}]}]})
     assert not identity.broadcast_turn({})
+    config.SLACK_BROADCAST_TURNS = False
+    # an edit or deletion goes to the summit, never to a turn, and an unfurl is no edit (#781 c2)
+    _sa781 = open(os.path.join("shmobster", "slack_app.py")).read()
+    _om781 = _sa781.split("def on_message(")[1].split("\ndef ")[0]
+    assert _om781.index('("message_changed", "message_deleted")') < _om781.index("if not (identity.dm_turn"), "routed before a turn"
+    assert 'msg.get("text") == prev.get("text")' in _sa781 and 'msg.get("bot_id")' in _sa781
+    assert "- message.groups" in open(os.path.join("deploy", "slack-app-manifest.yaml")).read()
     assert not identity.dm_turn(None)
     # a sibling agent's DM is still not ours to answer -- it carries bot_id
     assert not identity.dm_turn({"channel_type": "im", "user": "UOTHER", "bot_id": "B2"})
@@ -6932,7 +6944,8 @@ state._PATH, config.TRUSTED_USERS = _saved_q
 # crosses either way and the turn is told why. `room` is retired.
 from shmobster import summits as _sm  # noqa: E402
 _savedsm = (config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS, dict(_sm._READERS), dict(_sm._CHECKERS),
-            dict(_sm._POSTERS))
+            dict(_sm._POSTERS), state._PATH)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
 config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": " acme "},
                            "matrix:acme": {"summit": "acme"}, "CS9": {"room": "acme"}}
 config.ALLOW_OPEN_CHANNELS = []
@@ -6940,7 +6953,7 @@ _postsm, _readsm, _opensm = [], [], {}
 for _med in ("slack", "signal", "matrix"):
     _sm.set_reader(_med, lambda c, asker: (_readsm.append(c), ([(1.0, "Bob", "said in " + c, [])], None))[1])
     _sm.set_checker(_med, lambda c: _opensm.get(c))
-    _sm.set_poster(_med, lambda c, t: _postsm.append((c, t)))
+    _sm.set_poster(_med, lambda c, t, place, people=(), files=(): (_postsm.append((c, t)), [f"id{len(_postsm)}"])[1])
 assert policy.summit("signal:acme") == "acme" and policy.summit("CS9") is None, "room is read by nothing"
 _sm.copy("CS1", "Alice", "what broke?", "the build")
 assert sorted({c for c, _ in _postsm}) == ["matrix:acme", "signal:acme"] and len(_postsm) == 4, _postsm
@@ -6996,12 +7009,108 @@ logging.getLogger().removeHandler(_hsm)
 assert "`room` is retired in CS9" in _logsm.getvalue() and "are one" in _logsm.getvalue(), _logsm.getvalue()
 assert slack_tools.plain("see <https://x.test/a|the doc> in <#C1|ops> &amp; <https://y.test>") == \
     "see the doc (https://x.test/a) in #ops & https://y.test"
-assert "summits.copy(channel, who, slack_tools.plain(" in open("shmobster/slack_app.py").read()
-assert "summits.copy(channel, who, said, reply)" in open("shmobster/gateway_app.py").read()
+assert "summits.copy(channel, who, slack_tools.plain(event" in open("shmobster/slack_app.py").read()
+assert "summits.copy(channel, who, said, answer.replace(summits.MENTION" in open("shmobster/gateway_app.py").read()
 assert 'who = identity.mention(user, channel).lstrip("@")' in open("shmobster/gateway_app.py").read()
 
+# 781b) Where each exchange went is recorded, ids only, so a follow-up in its thread
+# or a reply that quotes a copy goes on in the same place in every member.
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+_placesm = []
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"},
+                           "CS2": {"summit": "acme"}}
+for _med in ("slack", "signal"):
+    _sm.set_poster(_med, lambda c, t, place, people=(), files=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+_sm.copy("CS1", "Alice", "what broke?", "the build", thread="T1", message="T1")
+assert [(c, p) for c, _, p in _placesm] == [
+    ("CS2", None), ("CS2", {"thread": "CS2-1", "ids": ["CS2-1"], "last": "CS2-1"}),
+    ("signal:acme", None), ("signal:acme", None)], "Slack threads the answer under its question; Signal quotes no fresh copy"
+_cs2 = [None, {"thread": "CS2-1"}]
+_sigids = ["signal:acme-3", "signal:acme-4"]
+# a follow-up in the same Slack thread: Signal quotes this agent's newest copy, Slack stays in its thread
+_placesm.clear()
+_sm.copy("CS1", "Alice", "and now?", "fixed", thread="T1", message="T1b")
+_p = {c: p for c, _, p in _placesm[::2]}
+assert _p["signal:acme"]["last"] == _sigids[-1] and _p["CS2"]["thread"] == _cs2[1]["thread"], _placesm
+# someone on Signal quotes a copy: the answer goes into Slack's thread
+_placesm.clear()
+_sm.copy("signal:acme", "Bob", "why?", "a flaky test", message="m9", quoted=_sigids[0], answer_ids=["m10"])
+assert {c: (p or {}).get("thread") for c, _, p in _placesm} == {"CS1": "T1", "CS2": _cs2[1]["thread"]}, _placesm
+# and the next Slack follow-up quotes this agent's own answer there, not Bob's question
+_placesm.clear()
+_sm.copy("CS1", "Alice", "ok?", "ok", thread="T1", message="T1c")
+assert [p["last"] for c, _, p in _placesm if c == "signal:acme"][0] == "m10", _placesm
+# an answer after an approval: one copy, said to be one, in the same place
+_placesm.clear()
+_sm.copy("CS1", None, None, "done", thread="T1")
+assert [t.split(": ", 1)[0] for _, t, _ in _placesm] == [identity.MIRRORED + " from Slack channel CS1, after an approval"] * 2
+assert all(p and p.get("thread") or p.get("last") for _, _, p in _placesm), _placesm
+# a member that left: its record routes nowhere; a new exchange starts fresh, and no words are kept
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.copy("CS1", "Alice", "x", "y", thread="T1", message="T1d")
+assert {c for c, _, _ in _placesm} == {"signal:acme"}, _placesm
+_placesm.clear()
+_sm.copy("CS1", "Alice", "x", "y", thread="T7", message="T7")
+assert [p for _, _, p in _placesm] == [None, None], _placesm
+assert "broke" not in open(state._PATH).read() and "Alice" not in open(state._PATH).read()
+# the gateway's poster quotes only its own message, and drops a refused quote, not the copy
+_gwcalls781 = []
+_gwsend781 = _gw566.send
+def _gwfake781(channel, text, reply_to=None, sent=None, **kw):
+    _gwcalls781.append(reply_to)
+    if reply_to:
+        return "rejected"
+    sent.append("g1")
+    return "ok"
+_gw566.send = _gwfake781
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10", "thread": None}) == ["g1"] and _gwcalls781 == ["m10", None]
+_gwcalls781.clear()
+assert _gw566._copy_post("signal:acme", "t", None) == ["g1"] and _gwcalls781 == [None]
+_gwcalls781.clear()
+_gw566.send = lambda channel, text, reply_to=None, sent=None, **kw: (_gwcalls781.append(reply_to), "retry")[1]
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10"}) == [] and _gwcalls781 == ["m10"], "a maybe-sent copy is not sent again"
+def _gwfake796(channel, text, reply_to=None, sent=None, **kw):
+    _gwcalls781.append(reply_to)
+    sent.append(None)      # the first piece may have gone out; the second was refused
+    return "rejected"
+_gwcalls781.clear()
+_gw566.send = _gwfake796
+assert _gw566._copy_post("signal:acme", "t", {"last": "m10"}) == [] and _gwcalls781 == ["m10"], "nor after a later refusal"
+# a member that opens while the copies are posted stops the rest
+_opened796 = []
+_sm.set_checker("signal", lambda c: ["opened"] if _opened796 else None)
+_sm.set_checker("slack", lambda c: None)
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_placesm.append((c, t, place)), _opened796.append(1), ["s"])[2])
+_sm.copy("CS1", "Alice", "q", "a", thread="T9", message="T9")
+assert [c for c, _, _ in _placesm] == ["CS2"], "not even the answer once a member opened"
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_sm.set_checker("signal", lambda c: None)
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+# a member taken out of the summit while copies are posted gets nothing more
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_placesm.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_placesm.append((c, t, place)),
+                                             config.CHANNEL_POLICIES.pop("signal:acme", None), ["s"])[2])
+_sm.copy("CS1", "Alice", "q", "a", thread="T10", message="T10")
+assert [c for c, _, _ in _placesm] == ["CS2", "CS2"], _placesm
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_placesm.append((c, t, place)), [f"{c}-{len(_placesm)}"])[1])
+_gw566.send = _gwsend781
+# an answer that never went out leaves the asker's message unquotable
+_placesm.clear()
+_sm.copy("signal:acme", "Bob", "q", "a", message="m20", answer_ids=[])
+_t20 = [p for c, _, p in _placesm if c == "CS1"][1]["thread"]
+_placesm.clear()
+_sm.copy("CS1", "Alice", "q2", "a2", thread=_t20, message="z")
+assert [p for c, _, p in _placesm if c == "signal:acme"] == [{"thread": None, "ids": ["m20"], "last": None}] * 2, _placesm
+assert "summits.copy(channel, None, None, slack_tools.plain(reply), thread=thread_ts)" in open("shmobster/slack_app.py").read()
+
 config.CHANNEL_POLICIES, config.ALLOW_OPEN_CHANNELS = _savedsm[:2]
-for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:]):
+state._PATH = _savedsm[5]
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedsm[2:5]):
     _reg.clear()
     _reg.update(_was)
 
@@ -7018,10 +7127,213 @@ identity._NAMERS.pop("acme789")
 # 791) a summit copy into the gateway mentions nobody, and no @name in it addresses an agent
 _gwsent791 = []
 _gwsend791 = _gw566.send
-_gw566.send = lambda channel, text, **kw: _gwsent791.append((text, kw))
+_gw566.send = lambda channel, text, **kw: _gwsent791.append((text, {"mentions": kw["mentions"]}))
 _sm791 = __import__("shmobster.summits", fromlist=["_POSTERS"])
-_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test")
+_sm791._POSTERS["matrix"]("matrix:acme", "ask @ada or @**ada** or mail a@b.test", None, [], [])
 _gw566.send = _gwsend791
-assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": False})], _gwsent791
+assert _gwsent791 == [("ask @\u2060ada or @\u2060**ada** or mail a@\u2060b.test", {"mentions": []})], _gwsent791
+
+# 781 b3) A copy's files: one on the gateway is posted again as it is, any other
+# is fetched once, capped, and stored; one that cannot be had is named. Slack names them.
+_up781c = []
+_savedup781c = _gw566._upload
+_gw566._upload = lambda blob, mime, name: (_up781c.append((len(blob), mime, name)), {"type": "file", "attachment_id": "up1"})[1]
+_f781c = [{"name": "a.png", "part": {"type": "file", "attachment_id": "g1"}, "fetch": None},
+          {"name": "b.pdf", "mime": "application/pdf", "part": None, "fetch": lambda: b"pdf"},
+          {"name": "c.zip", "part": None, "fetch": lambda: b"x" * (attachments._MAX_BYTES + 1)},
+          {"name": "d.mov", "part": None, "fetch": None}]
+assert _gw566._copy_parts(_f781c) == ([{"type": "file", "attachment_id": "g1"}, {"type": "file", "attachment_id": "up1"}],
+                                      ["c.zip", "d.mov"]), _f781c
+assert _gw566._copy_parts(_f781c)[0][1] == {"type": "file", "attachment_id": "up1"} and len(_up781c) == 1, "stored once"
+_calls806 = []
+_savedsend806 = _gw566.send
+def _send806(channel, text, reply_to=None, sent=None, files=None, **kw):
+    _calls806.append((reply_to, files, text))
+    if reply_to:
+        return "rejected"
+    sent.append("g2")
+    return "ok"
+_gw566.send = _send806
+_saved_cr806 = _gw566._copy_rendered
+_gw566._copy_rendered = lambda channel, text, people: (text, [])
+assert _gw566._copy_post("signal:acme", "t", {"last": "m1"}, [], [{"name": "a.png", "part": {"type": "file", "attachment_id": "g1"}}]) == ["g2"]
+assert _calls806[1][1] is None and _calls806[1][2].endswith("[files not copied: a.png]"), "the retry after a refusal carries no file"
+_calls806.clear()
+def _send806b(channel, text, reply_to=None, sent=None, files=None, **kw):
+    _calls806.append((reply_to, files, text))
+    if files:
+        return "rejected"
+    sent.append("g3")
+    return "ok"
+_gw566.send = _send806b
+assert _gw566._copy_post("signal:acme", "t", None, [], [{"name": "a.png", "part": {"type": "file", "attachment_id": "g1"}}]) == ["g3"]
+assert [c[1] for c in _calls806] == [[{"type": "file", "attachment_id": "g1"}], None] and _calls806[1][2].endswith("[files not copied: a.png]")
+assert "_take_sent(channel, thread)   # whatever is left" in open("shmobster/gateway_app.py").read()
+_gw566.send, _gw566._copy_rendered = _savedsend806, _saved_cr806
+_gw566._upload = _savedup781c
+assert slack_tools.files_line([{"name": "a<b>.png"}]) == "\n[files, not copied here: a&lt;b&gt;.png]"
+assert slack_tools.files_line([]) == ""
+# an image the answer sent goes with its copy, and is taken once
+_gw566._sent_in_turn("matrix:acme", "main", "p.png", "image/png", {"type": "file", "attachment_id": "s1"}, "here")
+assert [f["part"]["attachment_id"] for f in _gw566._take_sent("matrix:acme", "main")] == ["s1"]
+assert _gw566._take_sent("matrix:acme", "main") == []
+assert "sent_files = _take_sent(channel, thread)\n    if reply is None:" in open("shmobster/gateway_app.py").read()
+
+# 781 b2) A real mention of one of the operator's people crosses as a mention of
+# them where they are a person in the conversation, and as their name elsewhere.
+# An agent is never mentioned, and a typed @name stays text.
+_members781b = {"members": [{"id": "@ann:x.test", "person_id": "ann", "agent": False, "self": False},
+                            {"id": "@bot:x.test", "person_id": "botty", "agent": True, "self": False},
+                            {"id": "@me:x.test", "person_id": None, "agent": False, "self": True}]}
+_saved781b = (_gw566.members, _gw566._group)
+_gw566.members = lambda channel, fresh=False: _members781b
+_gw566._group = lambda channel: "acme"
+_got = []
+_said781b = _gw566._mentioned("hi \ufffc and \ufffc and \ue781", [{"start": 3, "id": "@ann:x.test"},
+                                                                     {"start": 9, "id": "@bot:x.test"}],
+                                "matrix:acme", _got)
+assert _said781b == "hi \ue781 and @botty and \ufffd" and _got == ["ann"], (_said781b, _got)
+_got = []
+_said781b = _gw566._mentioned("\ue781\ufffc\ufffc", [{"start": 1, "id": "@bot:x.test"}, {"start": 2, "id": "@ann:x.test"}],
+                                "matrix:acme", _got)
+assert _said781b == "\ufffd@botty\ue781" and _got == ["ann"], "a typed mark moves no mention"
+_txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "ask \ue781 and \ue781, @ann typed", ["ann", "zed"])
+assert _txt781b == "ask \ufffc and @\u2060zed, @\u2060ann typed" and _ids781b == ["@ann:x.test"], (_txt781b, _ids781b)
+_txt781b, _ids781b = _gw566._copy_rendered("matrix:acme", "for \ue781", ["botty"])
+assert _ids781b == [] and _txt781b == "for @\u2060botty", "an agent is named, never mentioned"
+_savedcall781b = _gw566._call
+_gw566._IDENTITIES["ann"] = (0, {"slack": ["UA1"]})
+_gw566._call = lambda *a, **k: (_ for _ in ()).throw(OSError("down"))
+assert _gw566._identity("ann") == {} and "ann" not in _gw566._IDENTITIES, "a failed read keeps no stale address"
+_gw566._call = _savedcall781b
+_gw566.members, _gw566._group = _saved781b
+assert _sm.people([]) == {} or isinstance(_sm.people([]), dict)
+# Slack: a mention of a mapped person crosses; anyone else is a name
+_m781b = []
+assert slack_tools.plain("<@UA1> and <@UB2>", {"UA1": "ann"}, _m781b).startswith("\ue781 and @") and _m781b == ["ann"]
+_m781b = []
+assert "\ue781" not in slack_tools.plain("<@U\ue781A1>", {"UA1": "ann"}, _m781b) and _m781b == [], "a typed mark joins no id"
+class _Cl781b:
+    def conversations_members(self, channel, limit):
+        return [{"members": ["UA1", "UBOT1"]}]
+    def users_info(self, user):
+        return {"user": {"is_bot": user == "UBOT1"}}
+_savedpeople781b = _sm.people
+_sm.people = lambda channels: {"ann": {"slack": ["UA1"]}, "bob": {"slack": ["UB2"]}, "botty": {"slack": ["UBOT1"]}}
+assert slack_tools.mention_in_copy(_Cl781b(), "CS1", "ask \ue781, \ue781 <x>", ["ann", "bob"]) == \
+    "ask <@UA1>, @bob &lt;x&gt;", "only a person who is in the channel is mentioned"
+_sm.people = _savedpeople781b
+# a scrub that takes a mark mentions nobody, rather than the wrong person
+_placesm.clear() if "_placesm" in globals() else None
+_cp781b = []
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
+_saved781c = (dict(_sm._READERS), dict(_sm._CHECKERS), dict(_sm._POSTERS), state._PATH, config.CHANNEL_POLICIES)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
+_sm.set_reader("slack", lambda c, asker: ([], None))
+_sm.set_checker("slack", lambda c: None)
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_cp781b.append((t, list(people))), ["s1"])[1])
+_sm.copy("CS1", "Al", "ping \ue781", "ok \ue781", thread="T81", message="T81", mentioned=["ann"])
+assert len(_cp781b) == 2 and all(ids == [] and "\ue781" not in t for t, ids in _cp781b), _cp781b
+_cp781b.clear()
+_sm.copy("CS1", "Al", "ping \ue781", "ok", thread="T82", message="T82", mentioned=["ann"])
+assert [ids for _, ids in _cp781b] == [["ann"], []], _cp781b
+# files travel with their own copy: the question's with the question, the answer's with the answer
+_cpf781c = []
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_cpf781c.append([f["name"] for f in files]), ["s2"])[1])
+_sm.copy("CS1", "Al", "see", "", thread="T83", message="T83", files=[{"name": "q.png"}], answer_files=[{"name": "a.png"}])
+assert _cpf781c == [["q.png"], ["a.png"]], "an answer that is only an image is still copied"
+# a file is readied first, then the summit is checked, then it is posted (#806 review)
+_order806 = []
+_sm.set_preparer("slack", lambda files: _order806.append("ready"))
+_sm.set_checker("slack", lambda c: _order806.append("check"))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_order806.append("post"), ["s3"])[1])
+_sm.copy("CS1", "Al", "see", "ok", thread="T84", message="T84", files=[{"name": "q.png"}])
+assert _order806 == ["check", "check", "ready", "check", "check", "post", "check", "check", "post"], _order806
+_sm._PREPARERS.pop("slack", None)
+_sm.set_checker("slack", lambda c: None)
+# 781 c) an edit of a question follows to its copy: in place, else deleted and posted again
+_log781d, _n781d = [], iter(range(100))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)), [f"p{next(_n781d)}"])[1])
+_sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
+_sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
+_sm.copy("CS1", "Al", "first words", "ok", thread="T85", message="M85")
+_q781d = _log781d[0]
+_log781d.clear()
+_sm.edit("CS1", "M85", "Al", "second words")
+assert _log781d == [("edit", "CS2", "p0", _q781d[2].replace("Al asked:", "Al asked (edited):").replace("first", "second"))], _log781d
+_log781d.clear()
+_sm.set_editor("slack", lambda c, i, t, people: False)
+_sm.edit("CS1", "M85", "Al", "third words")
+assert [x[0] for x in _log781d] == ["post", "delete"] and _log781d[1][2] == "p0" and "third words" in _log781d[0][2], _log781d
+_log781d.clear()
+_sm.edit("CS1", "M85", "Al", "fourth")
+assert _log781d[1] == ("delete", "CS2", "p2"), "the copy posted again is the one an edit finds next"
+_log781d.clear()
+# nothing follows while the summit is stopped
+_sm.set_checker("slack", lambda c: ["not private"])
+_sm.edit("CS1", "M85", "Al", "fifth")
+assert _log781d == [], _log781d
+_sm.set_checker("slack", lambda c: None)
+# a deletion takes every copy, and a question deleted first is never copied
+_sm.delete("CS1", "M85")
+assert _log781d == [("delete", "CS2", "p3")], _log781d
+_log781d.clear()
+_sm.delete("CS1", "M86")
+_sm.copy("CS1", "Al", "gone", "ok", thread="T86", message="M86")
+assert _log781d == [], "a question deleted before its copy went is not copied"
+_sm.edit("CS1", "M999", "Al", "never copied")
+assert _log781d == [], "an edit of a question with no copy posts nothing"
+# a question deleted while its new copy was going out loses that copy too (#808 review)
+_sm.copy("CS1", "Al", "x", "ok", thread="T87", message="M87")
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_sm.gone("CS1", "M87"), _log781d.append(("post", c, t)), ["p99"])[2])
+_log781d.clear()
+_sm.edit("CS1", "M87", "Al", "y")
+assert [x[0] for x in _log781d] == ["post", "delete", "delete"] and _log781d[-1][2] == "p99", _log781d
+assert "summits.edit(channel" in open("shmobster/gateway_app.py").read().split("asked = (handler.BARE_ADDRESS")[0][-900:], \
+    "an edit follows before the turn, which the spending cap can end"
+# a deletion that fails is tried again at the next summit event (#808 review)
+_sm.set_deleter("slack", lambda c, i: (_ for _ in ()).throw(RuntimeError("503")))
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): ["p50"])
+_sm.copy("CS1", "Al", "z", "ok", thread="T88", message="M88")
+_sm.delete("CS1", "M88")
+assert state.get("summit_undeleted") == [["CS2", "p50"]], state.get("summit_undeleted")
+_log781d.clear()
+_sm.set_deleter("slack", lambda c, i: _log781d.append(("delete", c, i)))
+_sm.delete("CS1", "M-none")
+assert _log781d == [("delete", "CS2", "p50")] and state.get("summit_undeleted") == [], _log781d
+# an edit made while the turn ran is the text its copy goes out with (#810 review)
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)), ["p70"])[1])
+_sm.edit("CS1", "M89", "Al", "as edited")
+_sm.copy("CS1", "Al", "as first typed", "ok", thread="T89", message="M89")
+assert "Al asked (edited):_ as edited" in _log781d[0][2] and "first typed" not in _log781d[0][2], _log781d
+# and one that comes while the copy is being posted is followed right after it
+_log781d.clear()
+_sm.set_poster("slack", lambda c, t, place, people=(), files=(): (_log781d.append(("post", c, t)),
+                                                                _sm.edit("CS1", "M90", "Al", "late words"), ["p71"])[2])
+_sm.set_editor("slack", lambda c, i, t, people: (_log781d.append(("edit", c, i, t)), True)[1])
+_sm.copy("CS1", "Al", "early words", "ok", thread="T90", message="M90")
+assert ("edit", "CS2", "p71") == _log781d[-1][:3] and "late words" in _log781d[-1][3], _log781d
+# an edit while a later member's copy is going out reaches every member (#810 review)
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}, "CS3": {"summit": "acme"}}
+_log781d.clear()
+_n781e = iter(range(100))
+def _post781e(c, t, place, people=(), files=()):
+    _log781d.append(("post", c, t))
+    if c == "CS3" and "asked" in t:
+        _sm.edit("CS1", "M91", "Al", "mid fan-out")
+    return [f"q{next(_n781e)}"]
+_sm.set_poster("slack", _post781e)
+_sm.copy("CS1", "Al", "before", "ok", thread="T91", message="M91")
+assert sorted(x[1] for x in _log781d if x[0] == "edit" and "mid fan-out" in x[3]) == ["CS2", "CS3"], _log781d
+config.CHANNEL_POLICIES = {"CS1": {"summit": "acme"}, "CS2": {"summit": "acme"}}
+_sm._EDITORS.pop("slack", None)
+_sm._DELETERS.pop("slack", None)
+assert len(_cp781b) == 2
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _saved781c[:3]):
+    _reg.clear()
+    _reg.update(_was)
+state._PATH, config.CHANNEL_POLICIES = _saved781c[3:]
 
 print(f"selfcheck OK -- shmobster {_b}")

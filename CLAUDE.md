@@ -121,6 +121,22 @@ does:
   than guess. Skipping it does not break anything visibly: a `roast` in such a
   conversation's entry does nothing. Do not keep a schedule or a record yourself --
   `roast` strikes each one off before it is posted, so that a restart cannot repeat it.
+- **Summits (#781)** -- register `summits.set_reader`, `set_checker` and
+  `set_poster` for the mode's conversations, and after a turn's answer is out,
+  call `summits.copy(channel, who, question, answer, thread=, message=, quoted=,
+  answer_ids=, mentioned=)`; after a resumed answer, `summits.copy(channel, None,
+  None, answer, thread=)`. A real mention in the question of one of the
+  operator's people is `summits.MENTION` in the text, with their `persons` id in
+  `mentioned`; the poster gets them as `people` and mentions only such a person
+  who is in its conversation. Pass the question's files as `files=` and what the
+  answer sent as `answer_files=` (`{"name", "mime", "part", "fetch"}`); a poster
+  that cannot post a file names it. The poster returns every id it posted and quotes
+  only this agent's own messages. Register `summits.set_editor` and
+  `set_deleter` for its own messages, and when a question of the mode is edited
+  or deleted, call `summits.edit(channel, message, who, text)` or
+  `summits.delete(channel, message)`. Skipping it does not look broken: the mode's
+  conversations simply never join a summit, or a follow-up lands outside its
+  exchange. `summits` owns the closed check and the record; do not repeat either.
 - **Identity** -- resolve the agent label and self id before serving, so history
   can be labelled by real speaker (#60).
 - **Version reporting** -- the build string comes from `shmobster.build()`; do

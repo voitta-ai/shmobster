@@ -411,7 +411,7 @@ def unsigned(text):
 
 
 def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, files=None, thread=_THREAD,
-         mentions=True):
+         mentions=True, sent=None):
     """Post a Markdown reply as final text, split to the channel's limit. Returns
     "ok", "retry" (may pass), "rejected" (the gateway refused it for good) or
     "withheld" (the group is not closed; see below).
@@ -425,7 +425,11 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     piece quotes `reply_to`, or the thread's newest message, so none of them
     lands outside the thread. With `mentions` off, `@name` stays text, so the
     post notifies nobody (a summit copy, #781: an agent reacts only where it was
-    mentioned).
+    mentioned). With `mentions` a list of member ids, those are the only
+    mentions: one for each U+FFFC already in the text, in order, and no name
+    is read (#781 b2). With `sent`, a list, the gateway id of each piece accepted is
+    appended to it, in order, and None for a piece that may or may not have
+    gone out.
 
     Nothing reaches a Signal group that is not closed (CLAUDE.md), whatever the
     path -- a reply, command output after an approval, a card, an alert -- so
@@ -452,8 +456,15 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
     elif files and not (markdown or "").strip():
         pieces = [list(files)]
     else:
-        plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
-        text, ids = _to_mentions(channel, plain) if mentions else (plain, [])
+        if isinstance(mentions, list):
+            plain = unsigned(for_signal(markdown.replace(_MARK, summits.MENTION))).replace(_MARK, "")
+            text, ids = plain.replace(summits.MENTION, _MARK), list(mentions)
+            if text.count(_MARK) != len(ids):  # never a mention of the wrong person
+                text, ids = plain.replace(summits.MENTION, "@\u2060someone"), []
+            plain = text.replace(_MARK, "@\u2060someone")
+        else:
+            plain = unsigned(for_signal(markdown)).replace(_MARK, "")   # after the marker is gone
+            text, ids = _to_mentions(channel, plain) if mentions else (plain, [])
         pieces = gateway_text.parts(text, limit)
         marks = sum(p.get("text", "").count(_MARK) for parts in pieces for p in parts)
         if marks != len(ids):             # rendering moved or dropped one: no mention beats a wrong one
@@ -468,15 +479,21 @@ def send(channel, markdown, reply_to=None, key=None, raw=None, force=False, file
         if key:
             body["idempotency_key"] = f"{key}:{i}"
         try:
-            _call("POST", "/v1/messages", body)
+            answer = _call("POST", "/v1/messages", body)
+            if sent is not None and isinstance(answer, dict) and answer.get("message_id"):
+                sent.append(answer["message_id"])
         except urllib.error.HTTPError as exc:
             logging.warning("gateway: send to %s refused: %s %s", channel, exc.code, _error_code(exc))
             if exc.code < 500 and exc.code != 429:
                 return "rejected"
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
         except Exception as exc:  # noqa: BLE001
             logging.warning("gateway: send to %s failed: %s", channel, type(exc).__name__)
             retval = "retry"
+            if sent is not None:
+                sent.append(None)
     return retval
 
 
@@ -1083,6 +1100,25 @@ def _upload(blob, mime, filename):
     return retval
 
 
+# (channel, thread) -> the files this agent sent in the turn under way, for its
+# summit copy (#781 b3): refs to what is already on the gateway, never bytes.
+_SENT_IN_TURN = {}
+_SENT_IN_TURN_LOCK = threading.Lock()
+
+
+def _sent_in_turn(channel, thread, name, mime, part, caption):
+    with _SENT_IN_TURN_LOCK:
+        _SENT_IN_TURN.setdefault((channel, thread), []).append(
+            {"name": name, "mime": mime, "part": part, "fetch": None, "caption": caption or ""})
+
+
+def _take_sent(channel, thread):
+    """The files sent in this thread's turn, once; [] when none."""
+    with _SENT_IN_TURN_LOCK:
+        retval = _SENT_IN_TURN.pop((channel, thread), [])
+    return retval
+
+
 def send_image(channel, path, caption="", thread=_THREAD):
     """The send_image tool: a status line for the model, never raising."""
     image, why = _image_file(channel, path)
@@ -1106,6 +1142,7 @@ def send_image(channel, path, caption="", thread=_THREAD):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
+    _sent_in_turn(channel, thread, filename, mime, part, redact.scrub(caption or ""))
     kept, why = _keep_sent(channel, blob, path, part.get("attachment_id"))
     retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation; "
               + (f"a copy of what was sent is at {kept}" if kept else f"no copy was kept: {why}")
@@ -1145,6 +1182,7 @@ def send_file(channel, path, caption="", thread=_THREAD):
                "retry": ("the gateway did not confirm the message, so it may or may not have "
                          "arrived; ask before sending it again")}
         return f"could not send: {why.get(outcome, outcome)}"
+    _sent_in_turn(channel, thread, filename, mime, part, redact.scrub(caption or ""))
     retval = (f"sent {filename} ({len(blob)} bytes, {mime}) into this conversation as a file. "
               "The file and its caption are your message. End the turn with an empty answer "
               "unless you have more to say than the caption did; never a reply that only "
@@ -1579,14 +1617,19 @@ def _attach_mentions(pieces, ids):
     return pieces
 
 
-def _mentioned(text, mentions, channel=None):
+def _mentioned(text, mentions, channel=None, people=None):
     """Signal puts each @mention on one U+FFFC. A mention of this account reads as
     @<agent label> -- the account's profile name is shared by every agent on it, and
     the model knows itself by its label -- and anyone else by the name _name gives
     them in this conversation, or by their stable handle when there is no
     conversation to ask (#453: "@someone" read as nobody in particular, and the
-    model filled the gap). @someone only for a mention that names no one."""
-    units = text.encode("utf-16-le")
+    model filled the gap). @someone only for a mention that names no one.
+    With `people`, a list, a mention of one of the operator's people (a member
+    with a `persons` id who is not an agent) is summits.MENTION instead, and
+    their id is put in `people`, in order (#781 b2)."""
+    # A typed MENTION is replaced one unit for one, so every offset still holds (#804 review).
+    units = text.replace(summits.MENTION, "\ufffd").encode("utf-16-le")
+    found = []
     valid = [m for m in mentions if isinstance(m, dict) and type(m.get("start")) is int and m["start"] >= 0]
     for m in sorted(valid, key=lambda m: m["start"], reverse=True):
         at = m["start"]
@@ -1594,14 +1637,27 @@ def _mentioned(text, mentions, channel=None):
             continue
         if m.get("self") or (m.get("id") and (_member(channel, m["id"]) or {}).get("self")):
             name = f"@{config.AGENT_LABEL or 'me'}"
+        elif people is not None and _person(channel, m.get("id")):
+            name = summits.MENTION
+            found.append(_person(channel, m["id"]))
         else:
             name = f"@{_name(channel, m['id'])}" if m.get("id") else "@someone"
         units = units[:2 * at] + name.encode("utf-16-le") + units[2 * at + 2:]
     retval = units.decode("utf-16-le").replace(_MARK, "@someone")
+    if people is not None:
+        people.extend(reversed(found))     # placed from the end, so found last to first
     return retval
 
 
-def _text(data, channel=None, names=True, files=True):
+def _person(channel, member_id):
+    """The `persons` id of a member who is one of the operator's people, or None:
+    not this account, and not an agent, whom a mention would wake."""
+    m = _member(channel, member_id) if member_id else None
+    retval = m["person_id"] if m and m.get("person_id") and not m.get("agent") and not m.get("self") else None
+    return retval
+
+
+def _text(data, channel=None, names=True, files=True, people=None):
     """The message as text: text parts, and voice notes by their transcript.
     `channel` names other people's mentions; an event carries its own. With
     `names` off (the poll thread's parsing) nobody is looked up. With `files`
@@ -1616,7 +1672,7 @@ def _text(data, channel=None, names=True, files=True):
         if p.get("type") == "text":
             # A person's message carries its mentions beside the parts; a tool
             # post and this account's own messages carry them in the part (#453).
-            pieces.append(_mentioned(p.get("text", ""), p.get("mentions") or mentions, channel))
+            pieces.append(_mentioned(p.get("text", ""), p.get("mentions") or mentions, channel, people))
             mentions = []                         # offsets are into the message's one text part
         elif p.get("transcript"):
             pieces.append(f"[voice note] {p['transcript']}")
@@ -1964,8 +2020,183 @@ for _m in _CHECKED_MEDIA:
     # adapter addresses its agent by `@localpart` typed as text (#791 review), so
     # a word joiner after every @ keeps it readable and addressed to nobody,
     # whatever Markdown follows it (`@**ada**`) and wherever a split falls.
-    summits.set_poster(_m, lambda channel, text: send(
-        channel, text.replace("@", "@\u2060"), mentions=False))
+    summits.set_poster(_m, lambda channel, text, place, people, files: _copy_post(channel, text, place, people, files))
+
+
+_IDENTITIES = {}          # person id -> (when read, its addresses), for summit mentions
+_IDENTITY_SEC = 600
+_IDENTITY_LOCK = threading.Lock()   # one read at a time, so an older answer cannot undo a newer failure
+
+
+def _identity(pid):
+    """A person's addresses as the gateway knows them ({medium: [address]}), read
+    at most every ten minutes; {} when it cannot tell."""
+    with _IDENTITY_LOCK:
+        retval = _identity_read(pid)
+    return retval
+
+
+def _identity_read(pid):
+    when, found = _IDENTITIES.get(pid, (0, None))
+    if found is None or time.time() - when > _IDENTITY_SEC:
+        try:
+            got = _call("GET", f"/v1/identities/{urllib.parse.quote(pid, safe='')}", timeout=5)
+            found = got.get("addresses") if isinstance(got, dict) and isinstance(got.get("addresses"), dict) else {}
+        except Exception as exc:  # noqa: BLE001 -- a mention is worth less than the copy
+            logging.warning("gateway: could not read a person's addresses (%s)", type(exc).__name__)
+            # Not the old answer: the operator may have taken an address away (#804 review).
+            _IDENTITIES.pop(pid, None)
+            return {}
+        _IDENTITIES[pid] = (time.time(), found)
+    return found
+
+
+def summit_people(channels):
+    """The operator's people in these gateway conversations, never their agents,
+    with their addresses on every medium (summits.set_people, #781 b2)."""
+    pids = []
+    for channel in channels:
+        if _medium(channel) in _CHECKED_MEDIA and _group(channel):
+            for m in (members(channel) or {}).get("members") or []:
+                pid = _person(channel, m.get("id"))
+                if pid and pid not in pids:
+                    pids.append(pid)
+    retval = {pid: _identity(pid) for pid in pids}
+    return retval
+
+
+summits.set_people(summit_people)
+
+
+def _copy_rendered(channel, text, people):
+    """A copy's text for this conversation, and the member ids of its mentions
+    (#781 b2). A person mentioned in the original is mentioned here when they
+    are one of the operator's people in it, and named otherwise. Every other @
+    gets a word joiner, which keeps it readable and addressed to nobody: another
+    gateway's Matrix adapter takes a typed `@localpart` for its agent (#791)."""
+    info = members(channel) if _group(channel) else None
+    here = {}
+    for m in (info or {}).get("members") or []:
+        pid = _person(channel, m.get("id"))
+        if pid and pid not in here:
+            here[pid] = m["id"]
+    out, ids, people = [], [], list(people)
+    for i, chunk in enumerate(text.replace("@", "@\u2060").split(summits.MENTION)):
+        if i:
+            pid = people.pop(0) if people else None
+            if pid in here:
+                out.append(_MARK)
+                ids.append(here[pid])
+            else:
+                out.append("@\u2060" + (pid or "someone"))
+        out.append(chunk)
+    retval = ("".join(out), ids)
+    return retval
+
+
+def _ready_files(files):
+    """summits.set_preparer: fetch and store what is not on the gateway yet."""
+    _copy_parts(files)
+
+
+def _copy_edit(channel, message_id, text, people=()):
+    """summits.set_editor: rewrite one of this agent's copies in place (#781 c).
+    False when it cannot be one message, or the gateway would not edit it: the
+    copy is then posted again. Withheld like any post while the group is not closed."""
+    if not _READY or (_group(channel) is not None and not _may_post(channel)):
+        return False
+    rendered, ids = _copy_rendered(channel, text, people)
+    plain = unsigned(for_signal(rendered.replace(_MARK, summits.MENTION))).replace(_MARK, "")
+    marked = plain.replace(summits.MENTION, _MARK)
+    if marked.count(_MARK) != len(ids):      # never a mention of the wrong person
+        marked, ids = plain.replace(summits.MENTION, "@\u2060someone"), []
+    pieces = gateway_text.parts(marked, _text_limit(channel))
+    if len(pieces) != 1:
+        return False
+    if sum(p.get("text", "").count(_MARK) for p in pieces[0]) != len(ids):
+        pieces, ids = gateway_text.parts(plain.replace(summits.MENTION, "@\u2060someone"), _text_limit(channel)), []
+    parts = _attach_mentions(pieces, ids)[0]
+    try:
+        _call("POST", f"/v1/messages/{message_id}/edit", {"parts": parts})
+    except Exception as exc:  # noqa: BLE001 -- the copy is posted again instead
+        logging.warning("gateway: could not edit a summit copy in %s: %s", channel, type(exc).__name__)
+        return False
+    return True
+
+
+def _copy_delete(channel, message_id):
+    """summits.set_deleter: delete one of this agent's copies (#781 c). Not
+    withheld in an open group: a deletion shows nobody anything."""
+    try:
+        _call("POST", f"/v1/messages/{message_id}/delete", {})
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:          # gone already is done
+            raise
+
+
+for _m in _CHECKED_MEDIA:
+    summits.set_preparer(_m, _ready_files)
+    summits.set_editor(_m, _copy_edit)
+    summits.set_deleter(_m, _copy_delete)
+
+
+def _copy_parts(files):
+    """(gateway file parts, the names of those that could not be had) for a
+    copy's files (#781 b3). One already on the gateway is sent again as it is;
+    any other is fetched, capped like a turn's, and stored once, so the next
+    member gets the same part."""
+    parts, missing = [], []
+    for f in files or []:
+        if not f.get("part") and f.get("fetch"):
+            try:
+                blob = f["fetch"]()
+                if len(blob) > attachments._MAX_BYTES:
+                    raise ValueError("too large")
+                f["part"] = _upload(blob, f.get("mime") or "application/octet-stream", f.get("name") or "file")
+            except Exception as exc:  # noqa: BLE001 -- named, not lost, and the copy still goes
+                logging.warning("summit: could not copy a file into the gateway: %s", type(exc).__name__)
+                f["fetch"] = None
+        if f.get("part"):
+            parts.append(f["part"])
+        else:
+            missing.append(redact.scrub(f.get("name") or "a file"))
+    retval = (parts, missing)
+    return retval
+
+
+def _copy_post(channel, text, place, people=(), files=()):
+    """A summit copy into a gateway conversation: the ids posted. It quotes this
+    agent's newest message of the exchange there, which keeps it in a Matrix
+    thread or on a Signal quote chain, and nothing else: the gateway routes an
+    answer to a quote back to the quoted message's sender. A quote the gateway
+    refuses, as of a message it has since forgotten, is dropped, not the copy."""
+    sent = []
+    last = (place or {}).get("last")
+    thread = (place or {}).get("thread") or _THREAD
+    text, ids = _copy_rendered(channel, text, people)
+    parts, missing = _copy_parts(files)
+    if missing:
+        text += "\n[files not copied: " + ", ".join(missing).replace("@", "@\u2060") + "]"
+    if last:
+        outcome = send(channel, text, reply_to=last, thread=thread, mentions=ids, sent=sent, files=parts or None)
+        # Posted again only when its first piece was refused, so nothing of it is
+        # out: a piece that may have gone through would be posted twice (#796 review).
+        if outcome != "rejected" or sent:
+            return [i for i in sent if i]
+    # No message of its own to quote, or the quote was refused: in the
+    # conversation's timeline, outside any thread, rather than not at all.
+    # After a refusal, the words only, with the files named: the refusal may be
+    # for a file, and no file goes out but right after the summit's check (#806 review).
+    names = [redact.scrub(f.get("name") or "a file") for f in files or [] if f.get("part")]
+    bare = text + ("\n[files not copied: " + ", ".join(names).replace("@", "@\u2060") + "]" if names else "")
+    if last and parts:
+        text, parts = bare, []
+    outcome = send(channel, text, mentions=ids, sent=sent, files=parts or None)
+    # A refused post with files: the words again, the files named (#806 review).
+    if outcome == "rejected" and not sent and parts:
+        send(channel, bare, mentions=ids, sent=sent)
+    retval = [i for i in sent if i]
+    return retval
 
 
 def _people(channel):
@@ -2129,10 +2360,12 @@ def _turn(data):
     user = f"{medium}:{sender.get('id')}"
     surface = GatewaySurface(medium)
     text = _text(data, files=False)
-    # As typed, for a copy into its summit (#781). Not an edit's: its copy would
-    # be a second question there.
+    # As typed, for a copy into its summit (#781). An edit's rewrites the copy
+    # the question already has there instead of making a second one (#781 c).
     edit = data.get("edit_event")         # a follow-up for an edit to a message already taken (#404)
-    said = None if edit else text
+    mentioned = []                        # the people its real mentions name, for its copy (#781 b2)
+    said = _text(data, files=False, people=mentioned)
+    edited, said = (said, None) if edit else (None, said)
     if edit:
         text = "[They edited a message you already answered (the quoted one); it now reads:]\n" + text
     elif data.get("followup_of"):         # files sent a moment after their message (#473)
@@ -2160,6 +2393,12 @@ def _turn(data):
     context = _history(data["conversation_id"], data["message_id"], channel=channel,
                        unaddressed=data.get("unaddressed_context"),
                        thread=data["message_id"] if thread != _THREAD else None)
+    failed = False
+    if edited is not None:
+        # Before the answer, and whatever becomes of it: past the spending cap
+        # the turn ends early, and the copies must still read as the question does (#808 review).
+        summits.edit(channel, data["message_id"], identity.mention(user, channel).lstrip("@") if user else "an app",
+                     edited, mentioned=mentioned)
     try:
         asked = (handler.BARE_ADDRESS + "\n" + text) if _bare(data) else text   # not mirrored
         reply = handler.handle(asked, thread_context=context, channel=channel, thread_ts=thread,
@@ -2168,20 +2407,41 @@ def _turn(data):
                                    data, channel, thread=data["message_id"] if thread != _THREAD else None))
     except Exception as exc:  # one short line; the exception goes to the log only (#352)
         logging.exception("gateway: handler failed: channel=%s message=%s", channel, data["message_id"])
-        reply, said = handler.failure_line(exc), None
+        reply, said, failed = handler.failure_line(exc), None, True
+    # Taken whatever the turn's outcome, so none is left to a later turn's copy.
+    sent_files = _take_sent(channel, thread)
     if reply is None:    # past the spending cap, and told so this hour (#496)
         return
     key = f"reply:{data['message_id']}" + (f":{edit}" if edit else "")
+    answer_ids = []       # where the answer went, so a summit follow-up can quote it (#781)
     if reply:             # "": the answer went out as an image and its caption (#471)
-        send(channel, reply, reply_to=data["message_id"], key=key, thread=thread)
+        send(channel, reply, reply_to=data["message_id"], key=key, thread=thread, sent=answer_ids)
     _post_pending(channel, surface, thread)
     # Who asked, by the name this conversation knows them by: the operator's
     # `persons` name or a Matrix id, else the handle; never a profile name.
     who = identity.mention(user, channel).lstrip("@") if user else "an app"
     if reply:
         mirror_out(channel, who, text, reply)
-    if reply and said is not None:
-        summits.copy(channel, who, said, reply)
+    # What the answer sent as files, an image say, goes with its copy, the
+    # captions as its words when it said nothing else (#781 b3).
+    answer = reply or "\n".join(f["caption"] for f in sent_files if f["caption"])
+    if edited is not None:
+        if (reply or sent_files) and not failed:
+            summits.copy(channel, None, None, answer.replace(summits.MENTION, ""),
+                         thread=None if thread == _THREAD else thread, quoted=data["message_id"],
+                         answer_ids=answer_ids, answer_files=sent_files, after="an edit")
+    if (reply or sent_files) and said is not None:
+        # Sent on only when the gateway says how large it is, within a turn's cap (#806 review).
+        asked_files = [{"name": p.get("filename") or "a file", "mime": p.get("content_type"),
+                        "part": {"type": "file", "attachment_id": p["attachment_id"]}, "fetch": None}
+                       if p.get("attachment_id") and not p.get("missing")
+                       and isinstance(p.get("size"), int) and 0 <= p["size"] <= attachments._MAX_BYTES else
+                       {"name": p.get("filename") or "a file", "part": None, "fetch": None}
+                       for p in _files(data)]
+        summits.copy(channel, who, said, answer.replace(summits.MENTION, ""),
+                     thread=None if thread == _THREAD else thread,
+                     message=data["message_id"], quoted=data.get("reply_to"), answer_ids=answer_ids,
+                     mentioned=mentioned, files=asked_files, answer_files=sent_files)
 
 
 def _resolve_text(approved, req_id, channel, user, surface, said_in=_THREAD, mid=None):
@@ -2287,12 +2547,22 @@ def _resume(channel, req_id, req, approved, result, user, surface):
                 if waiting:   # named, so a stale one is visible (#350); one with no card here only counted
                     _post_waiting(channel, req_id, details, waiting, thread)
                 return
+            answer_ids = []
+            sent_files = _take_sent(channel, thread)
+            outcome = "ok"
             if reply:         # "": the answer went out as an image and its caption (#471)
-                send(channel, reply, thread=thread)
+                outcome = send(channel, reply, thread=thread, sent=answer_ids)
+            # Copied only when it went out here: a withheld answer goes nowhere (#781).
+            if outcome == "ok" and (reply or sent_files):
+                summits.copy(channel, None, None,
+                             reply or "\n".join(f["caption"] for f in sent_files if f["caption"]),
+                             thread=None if thread == _THREAD else thread,
+                             answer_ids=answer_ids, answer_files=sent_files)
             _post_pending(channel, surface, thread)
         except Exception:
             logging.exception("gateway: could not resume after [%s]", req_id)
     finally:
+        _take_sent(channel, thread)   # whatever is left goes to no later turn's copy (#806 review)
         _pin(channel, thread, -1)
 
 
@@ -2794,6 +3064,16 @@ def _edited(e, started):
     return retval
 
 
+def _deleted(e):
+    """A `message.deleted` event: a question's copies in its summit go too (#781 c)."""
+    medium = str(e.get("source") or "").rpartition("/")[2] or "gateway"   # source is /gateway/<medium>
+    data = {**e["data"], "channel": e["data"].get("channel") or medium}
+    try:
+        summits.delete(channel_of(data), data["message_id"])
+    except Exception:  # noqa: BLE001 -- the poll goes on
+        logging.exception("gateway: could not follow a deletion (%s)", e.get("id"))
+
+
 def _gateway_version():
     """The gateway's version as (major, minor, patch); None when it reports none.
     Raises when it cannot be asked."""
@@ -2863,7 +3143,7 @@ def _loop():
             if acked != state.get(_CURSOR):
                 state.put(_CURSOR, acked)     # persisting the cursor is the ack (gateway README)
             q = urllib.parse.urlencode({"after": fetched, "wait": 25,
-                                        "types": "message.received,message.edited"})
+                                        "types": "message.received,message.edited,message.deleted"})
             body = _call("GET", f"/v1/events/poll?{q}", timeout=40)
             if not isinstance(body, dict):
                 raise ValueError("poll answered with something other than an object")
@@ -2902,6 +3182,9 @@ def _loop():
                     fut = _approvals_pool.submit(_guarded, _interrupted, data, mid, mid)
                 elif e.get("type") == "ai.voitta.message.edited.v1":
                     fut = folded_into.get(e.get("id")) or _edited(e, started)
+                elif (e.get("type") == "ai.voitta.message.deleted.v1" and isinstance(mid, str)
+                        and isinstance(e.get("id"), str) and _first_time(e["id"])):
+                    fut = _approvals_pool.submit(_deleted, e)
                 if isinstance(e.get("id"), str):
                     inflight.append((e["id"], fut))
             if isinstance(body.get("next"), str):

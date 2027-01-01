@@ -2407,13 +2407,18 @@ class _Walker:
             # Asked for the reason a card shows. This layer vouches by its own
             # rules, so a segment none of them covers parks.
             if retval is None:
-                # Only an objection is the classifier's to state. `safe` and
-                # `unknown` describe its own ruleset (`no objection: builtin:
-                # printf`, `no rule: x`), and on a card they read as a reason
-                # to wait that is none (#799). Any other verdict objects, one
-                # that no version has given yet included, so its reason stays.
-                objects = decision not in ("safe", "unknown")
-                retval = (False, shadowed or (reason if objects else f"no grant rule: {verb}"))
+                # Only an objection is the classifier's to state. `safe`, and an
+                # `unknown` that only describes its own ruleset (`no objection:
+                # builtin: printf`, `no rule: x`), read on a card as a reason to
+                # wait that is none (#799). An `unknown` that names what it read
+                # (`aws s3 rm: unclassified`, `bash -c -> gh pr: no rule`) stays:
+                # it shows the approver which subcommand the words come to, and
+                # that is not always the one they seem to name. Any other
+                # verdict objects, one that no version has given yet included,
+                # so its reason stays.
+                own = decision == "safe" or (
+                    decision == "unknown" and (not reason or reason.startswith(("no objection", "no rule:"))))
+                retval = (False, shadowed or (f"no grant rule: {verb}" if own else reason))
         if retval[0] and self.reads_only and not _read_grant(verb, retval[1]):
             # Checked on the grant this layer gave, never on a classifier
             # verdict, which cannot reach here as a grant anyway (#373).

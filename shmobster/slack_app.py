@@ -930,10 +930,10 @@ def on_question(ack, body, client, action):
         _questions_answered(client, done)
 
 
-def _vote(set_id, channel, at, choice):
+def _vote(set_id, channel, showing, choice, still):
     """A vote on a question's poll elsewhere in the summit (#781 d): summit_questions.set_answer.
     The answers go on in a thread of their own, since they may start a turn."""
-    done = slack_questions.vote(app.client, set_id, channel, at, choice)
+    done = slack_questions.vote(app.client, set_id, channel, showing, choice, still)
     if done is not None:
         threading.Thread(target=_questions_answered, args=(app.client, done), name="question-answers",
                          daemon=True).start()

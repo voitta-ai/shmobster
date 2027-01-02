@@ -2144,13 +2144,15 @@ for _m in _CHECKED_MEDIA:
     summits.set_deleter(_m, _copy_delete)
 
 
-def _poll_post(channel, text, question, options, key):
+def _poll_post(channel, text, question, options, key, still):
     """summit_questions.set_poller: `text`, when there is one, and then the poll."""
     if _medium(channel) not in _POLL_MEDIA:
         return None
     outcome, sent = "ok", []
     if text:
         outcome = send(channel, text, key=f"{key}:text", mentions=False)
+        if outcome == "ok" and not still():
+            return None         # the text stays; the poll follows it once the summit runs again
     if outcome == "ok":
         part = {"type": "poll", "question": question, "options": options, "multiple": False}
         outcome = send(channel, "", key=key, files=[part], sent=sent)

@@ -15,6 +15,8 @@ A set waits for a person, often for hours, so unlike a parked command it is kept
 in the state file and its cards go on working after a restart. That is safe for
 the same reason: a press can only add an answer to the set its id names, and the
 ids are random, so an old card can never reach a newer set."""
+import hashlib
+import json
 import logging
 import re
 import secrets
@@ -335,6 +337,13 @@ def answered(s, at, picked, note):
 def next_at(s):
     """The first question without an answer, or len(items) for the summary."""
     retval = next((i for i, a in enumerate(s["answers"]) if a is None), len(s["items"]))
+    return retval
+
+
+def showing(s):
+    """What the set's card shows now: its step, and the answers it stands on. A vote counts
+    only for what its poll showed, and the same step can come back with other answers."""
+    retval = hashlib.sha256(json.dumps([s["at"], s["answers"]], sort_keys=True).encode()).hexdigest()[:16]
     return retval
 
 

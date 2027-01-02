@@ -527,21 +527,21 @@ def press(body, client, action):
     return confirmed
 
 
-def vote(client, set_id, channel, at, choice):
+def vote(client, set_id, channel, showing, choice, still):
     """A vote on a poll of this set in another member of its summit (#781 d), as a press by
-    the person it is for: `summit_questions` has checked that it is theirs. Returns what
-    press() does."""
+    the person it is for: `summit_questions` has checked that it is theirs. It counts only
+    while the card shows what the poll did and `still()` is true. Returns what press() does."""
     s = questions.get(set_id, channel)
     if s is None or not s.get("card_ts"):
         return None
-    body = {"channel": {"id": channel}, "user": {"id": s["person"]}, "step": at,
+    body = {"channel": {"id": channel}, "user": {"id": s["person"]}, "vote": (showing, still),
             "message": {"ts": s["card_ts"], "thread_ts": None if s.get("in_channel") else s["thread_ts"]}}
     if choice == summit_questions.SEND:
         action = {"action_id": "question_confirm", "value": set_id}
     elif choice == summit_questions.AGAIN:
         action = {"action_id": "question_restart", "value": set_id}
     else:
-        action = {"action_id": f"question_pick_{choice}", "value": f"{set_id}:{at}:{choice}"}
+        action = {"action_id": f"question_pick_{choice}", "value": f"{set_id}:{s['at']}:{choice}"}
     retval = press(body, client, action)
     return retval
 
@@ -582,9 +582,11 @@ def _pressed(body, client, kind, set_id, rest):
     if s.get("waiting") or replaced:
         _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing
-    # A vote is for the step its poll showed. A press that came first has done that step.
-    if body.get("step") not in (None, s["at"]):
-        logging.info("questions: a vote on [%s] came after its step was done", set_id)
+    # A vote is for what its poll showed: a press that came first has changed that. And the
+    # summit may have stopped while the vote waited for the set (#816 review).
+    showing, still = body.get("vote") or (None, None)
+    if still and (showing != questions.showing(s) or not still()):
+        logging.info("questions: a vote on [%s] changes nothing: the card moved on, or the summit stopped", set_id)
         return nothing
     # Whatever comes of the press, somebody is on this card, so it stays where it is (#766).
     s = {**s, "touched": time.time()}

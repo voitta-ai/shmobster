@@ -24,15 +24,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import identity, questions, redact, state, summits
 
-# [{"set", "channel", "member", "at", "key", "poll", "over"}]: one row for each showing of a
-# step in a member. `key` makes its post idempotent, `poll` is its message id once it is
+# [{"set", "channel", "member", "showing", "key", "poll", "over"}]: one row for each
+# questions.showing() in a member. `key` makes its post idempotent, `poll` is its message id once it is
 # out, False when it was refused for good, and `over` a poll that is done but not yet ended.
 _KEY = "summit_polls"
-_MAX = 200
-_POLLERS = {}               # medium -> fn(member, text, question, options, key): the poll's id, None, or False
+_MAX = 200                  # rows; at that many no more polls go out, rather than losing track of one
+_POLLERS = {}               # medium -> fn(member, text, question, options, key, still): its id, None, or False
 _ENDERS = {}                # medium -> fn(member, poll id): True when there is nothing left to end
 _PRESENT = {}               # medium -> fn(member, person id): whether that person is in it
-_ANSWER = []                # [fn(set_id, channel, at, choice)]: the vote, as a press on the card
+_ANSWER = []                # [fn(set_id, channel, showing, choice, still)]: the vote, as a press on the card
 _LOCK = threading.Lock()    # one reconciliation at a time, so a poll is never posted twice
 _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="summit-polls")
 
@@ -43,8 +43,9 @@ MAX_QUESTION, MAX_OPTION = 200, 100
 
 
 def set_poller(medium, fn):
-    """How a transport posts a poll: `fn(member, text, question, options, key)` posts
-    `text`, when there is one, and then a poll that takes one answer. It returns the
+    """How a transport posts a poll: `fn(member, text, question, options, key, still)`
+    posts `text`, when there is one, and then a poll that takes one answer, if `still()`
+    says that it may go out: the text can have been slow (#816 review). It returns the
     poll's id; None when it may go out later; False when it was refused for good.
     The same `key` never posts twice."""
     _POLLERS[medium] = fn
@@ -59,8 +60,9 @@ def set_present(medium, fn):
 
 
 def set_answer(fn):
-    """How a vote becomes a press: `fn(set_id, channel, at, choice)`, where `choice` is
-    an option's index, or SEND or AGAIN at the last step."""
+    """How a vote becomes a press: `fn(set_id, channel, showing, choice, still)`, where
+    `choice` is an option's index, or SEND or AGAIN at the last step. It counts only while
+    the card shows `showing` and `still()` is true, both read while the set is held."""
     _ANSWER[:] = [fn]
 
 
@@ -129,7 +131,7 @@ def _poll_of(s, pid):
 
 def _on_show(row, s):
     """Whether the row's poll is of the step that the set's card shows now."""
-    retval = s is not None and not s.get("waiting") and row["at"] == s["at"] and not row.get("over")
+    retval = s is not None and not s.get("waiting") and row["showing"] == questions.showing(s) and not row.get("over")
     return retval
 
 
@@ -146,7 +148,7 @@ def follow(set_id, channel):
             elif row["poll"] and not _end(row):
                 kept.append({**row, "over": True})
         if kept != rows:
-            state.put(_KEY, kept[-_MAX:])
+            state.put(_KEY, kept)
         if s is not None and s.get("card_ts") and not s.get("waiting") and others:
             _post(s, name, others, kept)
 
@@ -158,6 +160,17 @@ def _end(row):
     except Exception as exc:  # noqa: BLE001 -- an old poll left open takes no vote: its step is done
         logging.warning("summit: could not end a poll in %s: %s", row["member"], type(exc).__name__)
         retval = False
+    return retval
+
+
+def _runs(name, channel, member):
+    """Whether `member` is still in this summit of `channel` and the summit is not stopped."""
+    now, members = summits._members(channel)
+    why = ("the summit changed" if not now or now != name or member not in members
+           else summits._stopped([channel, *members]))
+    if why:
+        logging.warning("summit %s: no poll or vote passes between %s and %s: %s", name, channel, member, why)
+    retval = not why
     return retval
 
 
@@ -174,23 +187,23 @@ def _post(s, name, others, rows):
             if not _PRESENT[summits._medium(c)](c, pid):
                 continue
             # Right before each post: a member may have opened or left while the one before was slow.
-            now, members = summits._members(s["channel"])
-            why = ("the summit changed" if now != name or c not in members
-                   else summits._stopped([s["channel"], *members]))
-            if why:
-                logging.warning("summit %s: no poll for [%s]: %s", name, s["id"], why)
+            if not _runs(name, s["channel"], c):
                 return
             row = step.get(c)
             if row is None:
-                row = {"set": s["id"], "channel": s["channel"], "member": c, "at": s["at"],
+                if len(rows) >= _MAX:
+                    logging.warning("summit %s: no poll for [%s]: %d are still open", name, s["id"], len(rows))
+                    return
+                row = {"set": s["id"], "channel": s["channel"], "member": c, "showing": questions.showing(s),
                        "key": f"poll:{s['id']}:{secrets.token_hex(4)}", "poll": None}
                 rows.append(row)
                 # Saved first: a post whose answer never came back is repeated with the same key.
-                if not state.put(_KEY, rows[-_MAX:]):
+                if not state.put(_KEY, rows):
                     rows.remove(row)
                     return
-            row["poll"] = _POLLERS[summits._medium(c)](c, *poll, row["key"])
-            state.put(_KEY, rows[-_MAX:])
+            row["poll"] = _POLLERS[summits._medium(c)](
+                c, *poll, row["key"], lambda c=c: _runs(name, s["channel"], c))
+            state.put(_KEY, rows)
             if row["poll"]:
                 logging.info("summit %s: a poll for [%s], step %d, in %s", name, s["id"], s["at"] + 1, c)
         except Exception:  # noqa: BLE001 -- one member's failure must not cost the others
@@ -229,17 +242,14 @@ def voted(member, poll_id, pid, options):
     if row is None or not pid or not _ANSWER:
         return False
     s = questions.get(row["set"], row["channel"])
-    _, others = summits._members(row["channel"])
+    name, others = summits._members(row["channel"])
     if not _on_show(row, s) or member not in others or _person(s, others) != pid:
         logging.info("summit: a vote in %s answers nothing: not the asked person's, or its step is done", member)
         return False
-    last = row["at"] >= len(s["items"])
-    count = len(_LAST) if last else len(s["items"][row["at"]]["options"])
+    last = s["at"] >= len(s["items"])
+    count = len(_LAST) if last else len(s["items"][s["at"]]["options"])
     if len(options) != 1 or type(options[0]) is not int or not 0 <= options[0] < count:
         return False        # a vote taken back, or not one of this poll's
-    why = summits._stopped([row["channel"], *others])
-    if why:
-        logging.warning("summit: a vote in %s is not taken: %s", member, why)
-        return False
-    _ANSWER[0](s["id"], row["channel"], row["at"], (SEND, AGAIN)[options[0]] if last else options[0])
+    _ANSWER[0](s["id"], row["channel"], row["showing"], (SEND, AGAIN)[options[0]] if last else options[0],
+               lambda: _runs(name, row["channel"], member))
     return True

@@ -202,7 +202,8 @@ def _post(s, name, others, rows):
                     rows.remove(row)
                     return
             row["poll"] = _POLLERS[summits._medium(c)](
-                c, *poll, row["key"], lambda c=c: _runs(name, s["channel"], c))
+                c, *poll, row["key"], lambda c=c, row=row: (
+                    _on_show(row, questions.get(s["id"], s["channel"])) and _runs(name, s["channel"], c)))
             state.put(_KEY, rows)
             if row["poll"]:
                 logging.info("summit %s: a poll for [%s], step %d, in %s", name, s["id"], s["at"] + 1, c)

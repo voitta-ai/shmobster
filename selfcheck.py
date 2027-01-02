@@ -7441,6 +7441,12 @@ assert _pollsp == [] and not state.get("summit_polls")
 _sp._MAX = _maxp
 _sp.follow_all()
 assert len(_pollsp) == 1
+# a card that moved on while the poll's text went out gets no poll of the step before (#816 review)
+assert _pollsp[0][5]() is True
+_nowp = _qs.shown("CQ")[0]
+_qs.save({**_qs.answered(_nowp, 0, [0], ""), "at": 1})
+assert not _pollsp[0][5]()
+_qs.save(_nowp)
 # the gateway's side: a gateway that does not route votes gets no polls, and a vote is never a turn
 from shmobster import gateway_app as _gwp  # noqa: E402
 _savedg = (_gwp._call, _gwp.send, set(_gwp._POLL_MEDIA), _gwp._person)
@@ -7488,7 +7494,7 @@ _gwp._voted(_votep)
 _gwp._voted({**_votep, "sender": {"id": "t", "kind": "tool"}})
 assert _gotp == [("signal:acme", "m1", "ann", [1]), ("signal:acme", "m1", None, [1])], "a tool post is nobody's vote"
 _sp.voted = _votedp
-assert "_run, _guard, mid, started, _voted, data, data" in open("shmobster/gateway_app.py").read()
+assert "_votes_pool.submit(_run, _guard, mid, started, _voted, data, data)" in open("shmobster/gateway_app.py").read()
 assert "summit_questions.set_answer(_vote)" in open("shmobster/slack_app.py").read()
 _gwp._call, _gwp.send, _, _gwp._person = _savedg
 _gwp._POLL_MEDIA.clear()

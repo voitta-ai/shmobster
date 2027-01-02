@@ -78,6 +78,8 @@ _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IG
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gateway-turn")
 # Approvals get their own lane, so `approve <id>` never waits behind long turns.
 _approvals_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gateway-approve")
+# Votes wait while polls are being posted, so they never take an approval's worker (#816 review).
+_votes_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gateway-vote")
 _CONVERSATIONS = {}         # channel -> gateway conversation_id, for history on resume
 _MIRRORED = identity.MIRRORED   # marks a mirrored post, so history never reads it as the agent's own
 _SEEN = {}
@@ -3226,7 +3228,7 @@ def _loop():
                     approval = None if vote else _approval(data)
                     # Every lane goes through _guard: no open group is served (CLAUDE.md).
                     if vote:                      # never a turn
-                        fut = _approvals_pool.submit(_run, _guard, mid, started, _voted, data, data)
+                        fut = _votes_pool.submit(_run, _guard, mid, started, _voted, data, data)
                     elif approval:                  # its own lane: never behind long turns
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _resolve_text, data, *approval)
                     elif (help_in := _help(data)):   # no model: the same lane, it is as quick

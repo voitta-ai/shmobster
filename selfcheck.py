@@ -7336,4 +7336,176 @@ for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _saved781c[:3
     _reg.update(_was)
 state._PATH, config.CHANNEL_POLICIES = _saved781c[3:]
 
+# 781 d) a question card is answered from the other members of its summit, as a poll
+from shmobster import summit_questions as _sp  # noqa: E402
+_savedp = (dict(_sm._READERS), dict(_sm._CHECKERS), dict(_sm._POSTERS), list(_sm._PEOPLE), state._PATH,
+           config.CHANNEL_POLICIES, dict(_sp._POLLERS), dict(_sp._ENDERS), dict(_sp._PRESENT), list(_sp._ANSWER),
+           _sp.follow_soon)
+state._PATH = os.path.join(tempfile.mkdtemp(), "state.json")
+config.CHANNEL_POLICIES = {"CQ": {"summit": "acme"}, "signal:acme": {"summit": "acme"}}
+_openp, _pollsp, _endsp, _confirmedp, _endokp = [], [], [], [], [True]
+for _m in ("slack", "signal"):
+    _sm.set_reader(_m, lambda c, asker: ([], None))
+    _sm.set_checker(_m, lambda c: ["open"] if c in _openp else None)
+    _sm.set_poster(_m, lambda *a: [])
+_sm.set_people(lambda channels: {"ann": {"slack": ["UASKED"]}, "bob": {"slack": ["UBOB"]}}
+               if "signal:acme" in channels else {})
+_sp.set_poller("signal", lambda *a: (_pollsp.append(a), f"poll{len(_pollsp)}")[1])
+_sp.set_ender("signal", lambda c, i: (_endsp.append(i), _endokp[0])[1])
+_sp.set_present("signal", lambda c, pid: pid == "ann")
+_sp.follow_soon = _sp._followed       # at once, not on the worker
+_cp = _SlackQ()
+_sp.set_answer(lambda *a: (lambda done: _confirmedp.append(done) if done else None)(_sq.vote(_cp, *a)))
+_askp = {"person": "UASKED", "title": "Release", "questions": [
+    {"question": "When?", "options": [{"label": "Today"}, {"label": "Next week"}]},
+    {"question": "Which?", "options": [{"label": "One"}, {"label": "Two"}], "multiSelect": True},
+    {"question": "W" * 300, "options": [{"label": "L" * 150, "description": "more"}, {"label": "@you"}]}]}
+_ctxp = {"channel": "CQ", "thread_ts": "t", "user_id": "UTRUSTQ"}
+assert _sq.dispatch("ask_questions", _askp, _cp, _ctxp).startswith("Asked")
+_idp = next(iter(state.get("questions")))
+_firstp = _qs.showing(_qs.get(_idp, "CQ"))
+assert len(_pollsp) == 1 and _pollsp[0][1] is None and "question 1 of 3 (Release): When?" in _pollsp[0][2], _pollsp
+assert identity.MIRRORED in _pollsp[0][2] and _pollsp[0][3] == ["A. Today", "B. Next week"], _pollsp
+_sp.follow_all()
+assert len(_pollsp) == 1, "a poll that is up is not posted again"
+# not the asked person, nobody known, a poll of another conversation, no such poll, a vote taken back
+for _v in (("signal:acme", "poll1", "bob", [1]), ("signal:acme", "poll1", None, [1]), ("signal:other", "poll1", "ann", [1]),
+           ("signal:acme", "pollX", "ann", [1]), ("signal:acme", None, "ann", [1]), ("signal:acme", "poll1", "ann", []),
+           ("signal:acme", "poll1", "ann", [2]), ("signal:acme", "poll1", "ann", [0, 1])):
+    assert not _sp.voted(*_v), _v
+_openp.append("signal:acme")
+_sp.voted("signal:acme", "poll1", "ann", [1])      # a stopped summit takes no vote
+_openp.clear()
+assert _qs.get(_idp, "CQ")["answers"] == [None] * 3
+# the vote is the press: the card moves on and the poll ends. Several answers are only for the card
+assert _sp.voted("signal:acme", "poll1", "ann", [1])
+assert _qs.get(_idp, "CQ")["answers"][0]["picked"] == [1] and _qs.get(_idp, "CQ")["at"] == 1
+assert _endsp == ["poll1"] and len(_pollsp) == 1 and "Which?" in _cp.posts[-1]["text"], (_endsp, _pollsp)
+assert not _sp.voted("signal:acme", "poll1", "ann", [0]), "the step is done"
+# a vote that lost the race to a press changes nothing, whatever the card shows by then
+_sq.vote(_cp, _idp, "CQ", _firstp, 0, lambda: True)
+assert _qs.get(_idp, "CQ")["answers"][0]["picked"] == [1]
+_pressq(_cp, "question_send", ticks=(0, 1))
+# what Signal would refuse goes in a message before the poll, and no @ in it addresses anyone
+_, _textp, _qp, _optp, _, _ = _pollsp[1]
+assert "W" * 300 in _textp and "more" in _textp and "@you" not in _textp, _textp
+assert "written above" in _qp and _sp._units(_qp) <= 200 and all(_sp._units(o) <= 100 for o in _optp), (_qp, _optp)
+assert _sp._units(_sp._fit("\U0001f600" * 200, 100)) <= 100
+# the last step: start over clears the answers, send confirms them
+assert _sp.voted("signal:acme", "poll2", "ann", [0])
+assert _pollsp[2][3] == _sp._LAST and "1. When?\nB. Next week" in _pollsp[2][1], _pollsp[2]
+# a list of answers that was changed on the card is another showing: the old poll sends nothing (#816 review)
+_revp = _qs.get(_idp, "CQ")
+_qs.save(_qs.answered(_revp, 0, [0], ""))
+assert not _sp.voted("signal:acme", "poll3", "ann", [0]) and not _confirmedp
+_qs.save(_revp)
+# nor does a vote that waited while the summit stopped
+assert _sq.vote(_cp, _idp, "CQ", _qs.showing(_revp), _sp.SEND, lambda: False) is None and _qs.get(_idp, "CQ")
+assert _sp.voted("signal:acme", "poll3", "ann", [1]) and not _confirmedp
+assert _qs.get(_idp, "CQ")["answers"] == [None] * 3 and "When?" in _pollsp[3][2], _pollsp[3]
+assert _pollsp[3][4] != _pollsp[0][4], "a step shown again is a new poll, not a repeat of the first"
+assert _sp.voted("signal:acme", "poll4", "ann", [0])
+_pressq(_cp, "question_send", ticks=(0,))
+assert _sp.voted("signal:acme", "poll5", "ann", [1])
+_endokp[0] = False
+assert _sp.voted("signal:acme", "poll6", "ann", [0]) and _confirmedp[0]["id"] == _idp, _confirmedp
+assert not _qs.get(_idp, "CQ")
+# a poll that could not be ended is tried again until it is, and takes no vote meanwhile
+assert [r["over"] for r in state.get("summit_polls")] == [True] and not _sp.voted("signal:acme", "poll6", "ann", [0])
+_endokp[0] = True
+_sp.follow_all()
+assert state.get("summit_polls") == [] and _endsp[-1] == "poll6"
+# a post that may have gone out is repeated with the same key; one refused for good is not repeated
+_pollsp.clear()
+_outp = [None]
+_sp.set_poller("signal", lambda *a: (_pollsp.append(a), _outp[0])[1])
+assert _sq.dispatch("ask_questions", {**_askp, "questions": _askp["questions"][:1]}, _cp, _ctxp).startswith("Asked")
+_outp[0] = False
+_sp.follow_all()
+_sp.follow_all()
+assert len(_pollsp) == 2 and _pollsp[0][4] == _pollsp[1][4], _pollsp
+assert _sq.dispatch("withdraw_questions", {}, _cp, _ctxp).startswith("Withdrawn") and state.get("summit_polls") == []
+# no poll while a member is open, nor when two people claim the address
+_pollsp.clear()
+_openp.append("signal:acme")
+assert _sq.dispatch("ask_questions", _askp, _cp, _ctxp).startswith("Asked")
+_openp.clear()
+_sm.set_people(lambda channels: {"ann": {"slack": ["UASKED"]}, "eve": {"slack": ["UASKED"]}})
+_sp.follow_all()
+assert _pollsp == [], _pollsp
+# at the most rows, no poll goes out and none on record is lost (#816 review)
+_sm.set_people(lambda channels: {"ann": {"slack": ["UASKED"]}})
+_maxp, _sp._MAX = _sp._MAX, 0
+_sp.follow_all()
+assert _pollsp == [] and not state.get("summit_polls")
+_sp._MAX = _maxp
+_sp.follow_all()
+assert len(_pollsp) == 1
+# a card that moved on while the poll's text went out gets no poll of the step before (#816 review)
+assert _pollsp[0][5]() is True
+_nowp = _qs.shown("CQ")[0]
+_qs.save({**_qs.answered(_nowp, 0, [0], ""), "at": 1})
+assert not _pollsp[0][5]()
+_qs.save(_nowp)
+# the gateway's side: a gateway that does not route votes gets no polls, and a vote is never a turn
+from shmobster import gateway_app as _gwp  # noqa: E402
+_savedg = (_gwp._call, _gwp.send, set(_gwp._POLL_MEDIA), _gwp._person)
+_verp = ["0.6.6"]
+_gwp._call = lambda method, path, body=None, timeout=30: {"gateway_version": _verp[0], "channels": [
+    {"channel": "signal", "messaging": {"polls": True}}, {"channel": "matrix", "messaging": {"polls": False}}]}
+_gwp._gateway_version()
+assert _gwp._POLL_MEDIA == set() and _gwp._poll_post("signal:acme", None, "q", ["a", "b"], "k", lambda: True) is None
+_verp[0] = ".".join(map(str, _gwp.POLLS_MIN))
+_gwp._gateway_version()
+assert _gwp._POLL_MEDIA == {"signal"}
+_sendsp, _outcomep = [], ["ok"]
+def _sendp(channel, markdown, key=None, files=None, sent=None, mentions=True):
+    _sendsp.append((markdown, key, files))
+    if sent is not None and _outcomep[0] == "ok":
+        sent.append("m1")
+    return _outcomep[0]
+_gwp.send = _sendp
+assert _gwp._poll_post("signal:acme", "before", "q", ["a", "b"], "k", lambda: True) == "m1"
+assert [x[:2] for x in _sendsp] == [("before", "k:text"), ("", "k")], _sendsp
+assert _sendsp[1][2] == [{"type": "poll", "question": "q", "options": ["a", "b"], "multiple": False}], _sendsp
+_sendsp.clear()
+assert _gwp._poll_post("signal:acme", "before", "q", ["a", "b"], "k", lambda: False) is None
+assert [x[:2] for x in _sendsp] == [("before", "k:text")], "stopped while the text went out: no poll"
+_sendsp.extend([None])
+_outcomep[0] = "rejected"
+assert _gwp._poll_post("signal:acme", None, "q", ["a", "b"], "k", lambda: True) is False
+_outcomep[0] = "withheld"
+assert _gwp._poll_post("signal:acme", "before", "q", ["a", "b"], "k", lambda: True) is None and len(_sendsp) == 4, "no poll without its text"
+def _refusep(code):
+    def fn(*a, **k):
+        raise urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b"{}"))
+    return fn
+_gwp._call = _refusep(409)
+assert _gwp._poll_end("signal:acme", "m1") is False, "still on its way out: later"
+_gwp._call = _refusep(404)
+assert _gwp._poll_end("signal:acme", "m1") is True
+_votep = {"channel": "signal", "conversation": "acme", "sender": {"id": "u1", "kind": "human"},
+          "parts": [{"type": "poll_vote", "poll_message_id": "m1", "options": [1]}]}
+_gotp, _votedp = [], _sp.voted
+_sp.voted = lambda *a: _gotp.append(a)
+_gwp._person = lambda channel, member_id: "ann"
+assert _gwp._is_vote(_votep) and not _gwp._is_vote({"parts": [{"type": "text", "text": "x"}]})
+_gwp._voted(_votep)
+_gwp._voted({**_votep, "sender": {"id": "t", "kind": "tool"}})
+assert _gotp == [("signal:acme", "m1", "ann", [1]), ("signal:acme", "m1", None, [1])], "a tool post is nobody's vote"
+_sp.voted = _votedp
+assert "_votes_pool.submit(_run, _guard, mid, started, _voted, data, data)" in open("shmobster/gateway_app.py").read()
+assert "summit_questions.set_answer(_vote)" in open("shmobster/slack_app.py").read()
+_gwp._call, _gwp.send, _, _gwp._person = _savedg
+_gwp._POLL_MEDIA.clear()
+_gwp._POLL_MEDIA.update(_savedg[2])
+for _reg, _was in zip((_sm._READERS, _sm._CHECKERS, _sm._POSTERS), _savedp[:3]):
+    _reg.clear()
+    _reg.update(_was)
+_sm._PEOPLE[:], state._PATH, config.CHANNEL_POLICIES = _savedp[3:6]
+for _reg, _was in zip((_sp._POLLERS, _sp._ENDERS, _sp._PRESENT), _savedp[6:9]):
+    _reg.clear()
+    _reg.update(_was)
+_sp._ANSWER[:], _sp.follow_soon = _savedp[9:]
+
 print(f"selfcheck OK -- shmobster {_b}")

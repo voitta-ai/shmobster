@@ -48,7 +48,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, roast, sandbox, spine, state, summits
+from . import admin_tools, approvals, attachments, config, gateway_text, handler, identity, images, mascot, policy, proposals, redact, reissue, roast, sandbox, spine, state, summit_questions, summits
 from .surface import Surface
 
 # The oldest voitta-gateway this code is written against. An older one ignores
@@ -78,6 +78,8 @@ _APPROVAL = re.compile(r"^\s*(approve|deny)\s+\[?([\w-]+)\]?\s*[.!]?\s*$", re.IG
 _pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gateway-turn")
 # Approvals get their own lane, so `approve <id>` never waits behind long turns.
 _approvals_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="gateway-approve")
+# Votes wait while polls are being posted, so they never take an approval's worker (#816 review).
+_votes_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gateway-vote")
 _CONVERSATIONS = {}         # channel -> gateway conversation_id, for history on resume
 _MIRRORED = identity.MIRRORED   # marks a mirrored post, so history never reads it as the agent's own
 _SEEN = {}
@@ -369,6 +371,10 @@ def _remember_thread(message_id, thread):
 # checks again after: the agent label's real UTF-8 size, and never under
 # _LABEL_ROOM, since the gateway's label is its config and may differ.
 _TEXT_LIMITS = {}
+# The media this gateway sends polls on and routes their votes back from (#781 d). An older
+# one may have polls on Signal, but the votes reach nobody, so none is posted through it.
+POLLS_MIN = (0, 7, 0)
+_POLL_MEDIA = set()
 _LABEL_ROOM = 100
 
 
@@ -2140,6 +2146,61 @@ for _m in _CHECKED_MEDIA:
     summits.set_deleter(_m, _copy_delete)
 
 
+def _poll_post(channel, text, question, options, key, still):
+    """summit_questions.set_poller: `text`, when there is one, and then the poll."""
+    if _medium(channel) not in _POLL_MEDIA:
+        return None
+    outcome, sent = "ok", []
+    if text:
+        outcome = send(channel, text, key=f"{key}:text", mentions=False)
+        if outcome == "ok" and not still():
+            return None         # the text stays; the poll follows it once the summit runs again
+    if outcome == "ok":
+        part = {"type": "poll", "question": question, "options": options, "multiple": False}
+        outcome = send(channel, "", key=key, files=[part], sent=sent)
+    retval = False if outcome == "rejected" else next((i for i in sent if i), None)
+    return retval
+
+
+def _poll_end(channel, message_id):
+    """summit_questions.set_ender. Not withheld in an open group: it shows nobody anything."""
+    try:
+        _call("POST", f"/v1/messages/{message_id}/end_poll", {})
+        retval = True
+    except urllib.error.HTTPError as exc:
+        # 409 is a poll still on its way out; any other refusal will not change.
+        retval = exc.code < 500 and exc.code not in (409, 429)
+        logging.warning("gateway: could not end a poll in %s: %s %s", channel, exc.code, _error_code(exc))
+    return retval
+
+
+def _present(channel, pid):
+    """summit_questions.set_present: whether this person is in the conversation."""
+    retval = any(_person(channel, m.get("id")) == pid for m in (members(channel) or {}).get("members") or [])
+    return retval
+
+
+for _m in _CHECKED_MEDIA:
+    summit_questions.set_poller(_m, _poll_post)
+    summit_questions.set_ender(_m, _poll_end)
+    summit_questions.set_present(_m, _present)
+
+
+def _is_vote(data):
+    """Whether the message is a vote on a poll, anyone's: never a question for the model."""
+    retval = any(isinstance(p, dict) and p.get("type") == "poll_vote" for p in data.get("parts") or [])
+    return retval
+
+
+def _voted(data):
+    """A vote, handed on when it answers a question of a summit (#781 d)."""
+    channel = channel_of(data)
+    pid = None if _tool(data) else _person(channel, (data.get("sender") or {}).get("id"))
+    for p in data["parts"]:
+        if isinstance(p, dict) and p.get("type") == "poll_vote":
+            summit_questions.voted(channel, p.get("poll_message_id"), pid, p.get("options") or [])
+
+
 def _copy_parts(files):
     """(gateway file parts, the names of those that could not be had) for a
     copy's files (#781 b3). One already on the gateway is sent again as it is;
@@ -3084,6 +3145,10 @@ def _gateway_version():
             _TEXT_LIMITS[str(c.get("channel"))] = limit
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)", str((body or {}).get("gateway_version") or ""))
     retval = tuple(int(x) for x in m.groups()) if m else None
+    polls = {str(c.get("channel")) for c in (body or {}).get("channels") or []
+             if isinstance(c, dict) and (c.get("messaging") or {}).get("polls") is True}
+    _POLL_MEDIA.clear()
+    _POLL_MEDIA.update(polls if retval and retval >= POLLS_MIN else ())
     return retval
 
 
@@ -3159,9 +3224,12 @@ def _loop():
                 mid = data.get("message_id")
                 if (e.get("type") == "ai.voitta.message.received.v1" and isinstance(mid, str)
                         and mid not in started and _first_time(mid)):
-                    approval = _approval(data)
+                    vote = _is_vote(data)
+                    approval = None if vote else _approval(data)
                     # Every lane goes through _guard: no open group is served (CLAUDE.md).
-                    if approval:                  # its own lane: never behind long turns
+                    if vote:                      # never a turn
+                        fut = _votes_pool.submit(_run, _guard, mid, started, _voted, data, data)
+                    elif approval:                  # its own lane: never behind long turns
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _resolve_text, data, *approval)
                     elif (help_in := _help(data)):   # no model: the same lane, it is as quick
                         fut = _approvals_pool.submit(_run, _guard, mid, started, _describe, data, help_in, mid)

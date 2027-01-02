@@ -35,7 +35,8 @@ _DEADLINE = 10            # seconds, all members together: the most that a trans
 _HEADER = (
     "## The other conversations of this summit\n"
     "The operator made this conversation and the ones below one summit, \"{name}\". Each question put "
-    "to you in one of them, and your answer, is copied into the others; nothing else said in one is "
+    "to you in one of them, and your answer, is copied into the others, and a question card's questions are also put as "
+    "polls to the same person there; nothing else said in one is "
     "copied, though you are shown it. This is what was said there most recently, read just now "
     "(times are {tz}). If an answer of yours above says that you cannot see one of them, that no "
     "longer holds. Use this when the message you are answering is about it, and say where and when "

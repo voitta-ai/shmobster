@@ -13,7 +13,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 from slack_sdk.errors import SlackApiError
 
-from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, questions, redact, reissue, releases, roast, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_questions, slack_tools, summits, trajectory, watchdog, yolt_gate
+from . import admin_tools, announce, approvals, attachments, build, config, diag, gateway_app, gitcfg, handler, identity, learning, llm, logsetup, mascot, network, peers, policy as policy_mod, policy_notice, proposals, questions, redact, reissue, releases, roast, sandbox, skills, slack_blocks, slack_catchup, slack_privacy, slack_questions, slack_tools, summit_questions, summits, trajectory, watchdog, yolt_gate
 from .surface import SlackSurface
 
 # Installed here, at import, before ANY statement that can log (#72). The App()
@@ -930,6 +930,15 @@ def on_question(ack, body, client, action):
         _questions_answered(client, done)
 
 
+def _vote(set_id, channel, at, choice):
+    """A vote on a question's poll elsewhere in the summit (#781 d): summit_questions.set_answer.
+    The answers go on in a thread of their own, since they may start a turn."""
+    done = slack_questions.vote(app.client, set_id, channel, at, choice)
+    if done is not None:
+        threading.Thread(target=_questions_answered, args=(app.client, done), name="question-answers",
+                         daemon=True).start()
+
+
 @app.action("approve_command")
 def on_approve(ack, body, client, action):
     _resolve(ack, body, client, action, admin_tools.run_approved)
@@ -1565,6 +1574,7 @@ def main():
         channel=channel, ts=ts, text=slack_tools.mention_in_copy(app.client, channel, text, people),
         mrkdwn=False).get("ok")))
     summits.set_deleter("slack", lambda channel, ts: app.client.chat_delete(channel=channel, ts=ts))
+    summit_questions.set_answer(_vote)
     summits.report()
     # Said at boot either way (#608), so an install that left it out knows.
     if config.OWNER:

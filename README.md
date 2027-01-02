@@ -1593,7 +1593,7 @@ file and restart, and they are one summit:
 }
 ```
 
-Two things then cross between the members:
+These things then cross between the members:
 
 - **Each question put to the agent in one member, and its answer, are posted into the
   others**, marked `↪ mirrored from Slack #studio` (or `Signal "team"`, or
@@ -1631,6 +1631,18 @@ Two things then cross between the members:
   kept for this is message ids and thread ids, for the last 300 exchanges, in the state
   file; never words or names. A follow-up that quotes nothing on Signal starts a new
   exchange, and so does an answer after an approval there.
+- **A question card can be answered from the other members, as a poll (#781).** When the
+  agent asks someone on a card in Slack and that person is also in a Signal or Matrix
+  member, the question on show is posted there as a poll, and their vote answers it: the
+  card moves on and the next question's poll follows. After the last one a poll asks to
+  send the answers or start over. Only the asked person's vote counts: they need a
+  `persons` entry in voitta-gateway with their `slack` address and the one they vote
+  from. Everyone in that member sees the questions, the answers so far, and the name of
+  the person asked. Three things stay on the card: an answer in one's own words, changing
+  one answer, and a question that takes several answers or has only one option. What does
+  not fit Signal's limits (200 characters for a question, 100 for an option) goes in a
+  message just before the poll. This needs voitta-gateway 0.7.0 or newer; with an older
+  one no poll is posted. Approval cards are not part of this.
 - **A turn in one member also sees the newest messages of the others**, with the place,
   the time and the speaker. For each member that is at most 25 messages, 1500 characters
   of any one, and about 12000 characters together. Copies are left out of what is read,

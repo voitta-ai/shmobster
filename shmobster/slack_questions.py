@@ -11,7 +11,7 @@ import re
 import threading
 import time
 
-from . import config, peers, policy as policy_mod, questions, redact, slack_blocks, slack_privacy
+from . import config, peers, policy as policy_mod, questions, redact, slack_blocks, slack_privacy, summit_questions
 
 _CHANNEL = re.compile(r"^(?:<#)?([CG][A-Z0-9]+)(?:\|[^>]*)?>?$")
 _USER = re.compile(r"^(?:<@)?([UW][A-Z0-9]+)(?:\|[^>]*)?>?$")
@@ -160,6 +160,7 @@ def _ask(client, args, ctx):
             questions.release(line)
         questions.release(slot)
     logging.info("questions: asked [%s] in %s, %d question(s)", s["id"], channel, len(items))
+    summit_questions.follow_soon(s["id"], channel)
     where = (f"go to session '{session}'" if session else "arrive in this thread as a new turn" if then else
              "are posted in this thread for whoever asked, and you do nothing with them")
     place = f"in <#{channel}>" if away else "in the channel" if s["in_channel"] else "in this thread"
@@ -196,6 +197,7 @@ def _withdraw(client, args, ctx):
                 s, "These questions were withdrawn. Nothing more is needed here."))
     finally:
         questions.release(set_id)
+    summit_questions.follow_soon(set_id, s["channel"])
     advance(client, s["channel"])
     retval = f"Withdrawn. The answers so far:\n{questions.as_text(s)}"
     return retval
@@ -267,6 +269,7 @@ def _post_waiting(client, set_id, channel):
     finally:
         questions.release(set_id)
     logging.info("questions: the queued set [%s] is up in %s", set_id, channel)
+    summit_questions.follow_soon(set_id, channel)
     return True
 
 
@@ -411,6 +414,10 @@ def look(client):
         except Exception:  # noqa: BLE001 -- one channel must not cost the others
             logging.exception("questions: could not look at the queue of %s", channel)
         advance(client, channel)
+    try:
+        summit_questions.follow_all()
+    except Exception:  # noqa: BLE001 -- this loop also keeps the queues going
+        logging.exception("questions: could not look at the polls")
 
 
 _LOOK = 60      # seconds between looks; a confirmed or withdrawn card goes on at once
@@ -512,11 +519,31 @@ def press(body, client, action):
         if not moved and s.get("in_channel"):
             _whisper(client, body, "I could not show the next step. If the card does not change, please press "
                                    "the button again.")
+    summit_questions.follow_soon(set_id, channel)
     if confirmed is not None and confirmed.get("in_channel"):
         _list_in_thread(client, confirmed)
     if confirmed is not None:
         advance(client, channel)
     return confirmed
+
+
+def vote(client, set_id, channel, at, choice):
+    """A vote on a poll of this set in another member of its summit (#781 d), as a press by
+    the person it is for: `summit_questions` has checked that it is theirs. Returns what
+    press() does."""
+    s = questions.get(set_id, channel)
+    if s is None or not s.get("card_ts"):
+        return None
+    body = {"channel": {"id": channel}, "user": {"id": s["person"]}, "step": at,
+            "message": {"ts": s["card_ts"], "thread_ts": None if s.get("in_channel") else s["thread_ts"]}}
+    if choice == summit_questions.SEND:
+        action = {"action_id": "question_confirm", "value": set_id}
+    elif choice == summit_questions.AGAIN:
+        action = {"action_id": "question_restart", "value": set_id}
+    else:
+        action = {"action_id": f"question_pick_{choice}", "value": f"{set_id}:{at}:{choice}"}
+    retval = press(body, client, action)
+    return retval
 
 
 def _list_in_thread(client, s):
@@ -555,11 +582,15 @@ def _pressed(body, client, kind, set_id, rest):
     if s.get("waiting") or replaced:
         _whisper(client, body, "This card is closed. The questions come on a new card, with your answers so far.")
         return nothing
+    # A vote is for the step its poll showed. A press that came first has done that step.
+    if body.get("step") not in (None, s["at"]):
+        logging.info("questions: a vote on [%s] came after its step was done", set_id)
+        return nothing
     # Whatever comes of the press, somebody is on this card, so it stays where it is (#766).
     s = {**s, "touched": time.time()}
     questions.save(s)
     last = len(s["items"])
-    shown = last if kind in ("question_change", "question_confirm") else int(rest.partition(":")[0])
+    shown = last if kind in ("question_change", "question_confirm", "question_restart") else int(rest.partition(":")[0])
     # Or the next one due: its card can be up without this process knowing,
     # when Slack posted it but its answer never came back. The one card in a
     # channel is always the newest, so whatever it shows can be answered.
@@ -576,6 +607,10 @@ def _pressed(body, client, kind, set_id, rest):
         questions.drop(set_id)
         logging.info("questions: [%s] is confirmed", set_id)
         return (s, None)
+    if kind == "question_restart":      # only from a vote: no card has this button
+        old = _go(client, body, {**s, "answers": [None] * last}, 0, lambda n: slack_blocks.question_note(
+            n, "Starting over. The questions come again, from the first one."))
+        return (None, old)
     if kind == "question_change":
         old = _go(client, body, s, int(rest), lambda n: slack_blocks.question_note(
             n, f"Changing the answer to question {n['at'] + 1}. The list comes again after it."))
